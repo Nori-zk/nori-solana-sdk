@@ -38,7 +38,7 @@ import {
 } from 'rxjs';
 import { TOKEN_PROGRAM_ADDRESS } from '../program/programs/token.js';
 import * as tokenErrors from '../program/errors/token.js';
-import { type ConnectedReadClients, type ProofRequestConnections, type ReadNeed } from '../proofRequest/connectedRead.js';
+import { type ConnectedReadClients, type ProofRequestConnections, type RpcConnection } from '../proofRequest/connectedRead.js';
 import { ConnectionNotReadyError } from '../rpc/connection/connectionNotReady.js';
 import { forSolana$, type Solana, solanaSubscriptionsOf } from '../rpc/connection/connections.js';
 import { type ReadRetryBackoff, type ReadThroughConnectionsRead } from '../rpc/connection/readThroughConnections.impl.js';
@@ -191,7 +191,7 @@ export interface SentSolanaTransactionTransitionsOptions {
     /** Whether what sends the transaction (the wallet, or Solana's connection) is usable, as it changes. */
     usable$: Observable<boolean>;
     /** What a send request waits on while it is not usable. */
-    waitingOn: ReadNeed[];
+    waitingOn: RpcConnection[];
     /** The commitment it is followed to. */
     commitment: Commitment;
     /** The programs' custom error names. */

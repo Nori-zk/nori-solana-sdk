@@ -1,5 +1,5 @@
 import { getBase64Decoder, type Instruction } from '@solana/kit';
-import { type ReadNeed } from '../proofRequest/connectedRead.js';
+import { type RpcConnection } from '../proofRequest/connectedRead.js';
 import { readThroughConnectionsOf } from '../rpc/connection/readThroughConnections.js';
 import { type SolanaSignatureStatus } from '../rpc/solana/signatureStatus.js';
 
@@ -79,7 +79,7 @@ export const sentSolanaTransactionOf = <TSending extends string>(sending: TSendi
     return {
         nodes: {
             ready: { instructions: noInstructions },
-            notReadyToSend: { instructions: noInstructions, waitingOn: [] as ReadNeed[] },
+            notReadyToSend: { instructions: noInstructions, waitingOn: [] as RpcConnection[] },
             refused: {
                 instructions: noInstructions,
                 programAddress: '',

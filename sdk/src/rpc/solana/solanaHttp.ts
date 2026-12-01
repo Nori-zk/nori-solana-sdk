@@ -7,6 +7,7 @@ import {
     SOLANA_ERROR__RPC__TRANSPORT_HTTP_ERROR,
 } from '@solana/kit';
 import { defer, filter, finalize, from, map, type Observable, of, Subject, switchMap } from 'rxjs';
+import { SOLANA_NETWORKS } from '../../chains/solana.const.js';
 import { atNode } from '../../utils/machines.js';
 import {
     type GrantedSend,
@@ -26,15 +27,15 @@ import { solanaRpcRead$ } from './solanaRpcRead.js';
 export const PUBLIC_SOLANA_CLUSTERS = {
     mainnet: {
         rpcUrl: 'https://api.mainnet-beta.solana.com',
-        genesisHash: '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d',
+        genesisHash: SOLANA_NETWORKS.mainnet.genesisHash,
     },
     devnet: {
         rpcUrl: 'https://api.devnet.solana.com',
-        genesisHash: 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG',
+        genesisHash: SOLANA_NETWORKS.devnet.genesisHash,
     },
     testnet: {
         rpcUrl: 'https://api.testnet.solana.com',
-        genesisHash: '4uhcVJyU9pJkvQyS88uRDiswHXSCkY3zQawwpjk2NsNY',
+        genesisHash: SOLANA_NETWORKS.testnet.genesisHash,
     },
 } as const;
 

@@ -1,4 +1,4 @@
-import { type ReadNeed } from '../proofRequest/connectedRead.js';
+import { type RpcConnection } from '../proofRequest/connectedRead.js';
 import { readThroughConnectionsOf } from '../rpc/connection/readThroughConnections.js';
 import { type EthereumTransactionReceipt } from '../rpc/eth/transactionReceipt.js';
 
@@ -62,7 +62,7 @@ export const sentTransactionOf = <TSending extends string>(sending: TSending) =>
     return {
         nodes: {
             ready: { transaction: noTransaction },
-            notReadyToSend: { transaction: noTransaction, waitingOn: [] as ReadNeed[] },
+            notReadyToSend: { transaction: noTransaction, waitingOn: [] as RpcConnection[] },
             refused: { transaction: noTransaction, errorName: '' },
             sendFailed: { transaction: noTransaction, error: '' },
             ...followed.nodes,

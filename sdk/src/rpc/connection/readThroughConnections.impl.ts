@@ -17,9 +17,9 @@ import {
     bothReady$,
     type ConnectedRead,
     type ConnectedReadClients,
-    needsNotReady$,
+    unusableRpcConnections$,
     type ProofRequestConnections,
-    type ReadNeed,
+    type RpcConnection,
     readThroughConnections$,
     waitingOnChanged$,
 } from '../../proofRequest/connectedRead.js';
@@ -113,7 +113,7 @@ export interface ReadThroughConnectionsOptions<TData extends object, TPrevious e
     /** Whether Ethereum's calls or logs order applies (default: calls). */
     kind?: 'calls' | 'logs';
     /** The chains the read goes through, or the one transport it needs (default: both chains). */
-    needs?: ReadNeed[];
+    needs?: RpcConnection[];
     /** How long a failed read waits before reading again. */
     backoff?: ReadRetryBackoff;
     /** Reads again now, while failed. */
@@ -183,7 +183,7 @@ export function readThroughConnectionsTransitions<TData extends object, TPreviou
                 take(1)
             );
             return merge(
-                needsNotReady$(connections, needs).pipe(
+                unusableRpcConnections$(connections, needs).pipe(
                     takeUntil(following$),
                     map((waitingOn) => ({ outcome: 'connectionLost' as const, waitingOn }))
                 ),
@@ -235,7 +235,7 @@ export function readThroughConnectionsTransitions<TData extends object, TPreviou
         },
         connectionLost: {
             $: () => withOutcome(read$, 'connectionLost'),
-            next: ({ waitingOn }: { waitingOn: ReadNeed[] }, _dest: unknown, source: Source) => ({
+            next: ({ waitingOn }: { waitingOn: RpcConnection[] }, _dest: unknown, source: Source) => ({
                 ...ownDataOf<TData>(source),
                 failedReads: source.failedReads,
                 waitingOn,
@@ -259,7 +259,7 @@ export function readThroughConnectionsTransitions<TData extends object, TPreviou
         },
         connectionsChanged: {
             $: () => waitingOnChanged$(connections, needs),
-            next: (waitingOn: ReadNeed[], _dest: unknown, source: Source) => ({
+            next: (waitingOn: RpcConnection[], _dest: unknown, source: Source) => ({
                 ...ownDataOf<TData>(source),
                 failedReads: source.failedReads,
                 waitingOn,

@@ -1,7 +1,7 @@
 import { type ResolveNodeData } from '@yaw-rx/ystate';
 import { dataLength, type Interface, isError, type Signer } from 'ethers';
 import { catchError, defer, filter, map, type Observable, of, switchMap, take, withLatestFrom } from 'rxjs';
-import { type ConnectedReadClients, type ProofRequestConnections, type ReadNeed } from '../proofRequest/connectedRead.js';
+import { type ConnectedReadClients, type ProofRequestConnections, type RpcConnection } from '../proofRequest/connectedRead.js';
 import { changesOf$, createChainChangesMachine } from '../rpc/connection/chainChanges.impl.js';
 import { type ReadThroughConnectionsRead } from '../rpc/connection/readThroughConnections.impl.js';
 import { type EthereumTransactionReceipt } from '../rpc/eth/transactionReceipt.js';
@@ -21,7 +21,7 @@ type Mined = SentTransaction & { receipt: EthereumTransactionReceipt };
 
 /** Thrown in a send request's gate when what sends the transaction is not usable. */
 export class NotReadyToSendError extends Error {
-    constructor(readonly waitingOn: ReadNeed[]) {
+    constructor(readonly waitingOn: RpcConnection[]) {
         super(`Not ready to send: waiting on ${waitingOn.join(', ')}.`);
         this.name = 'NotReadyToSendError';
     }
@@ -91,7 +91,7 @@ export interface SentTransactionTransitionsOptions {
     /** Whether what sends the transaction (the wallet, or Ethereum's connection) is usable, as it changes. */
     usable$: Observable<boolean>;
     /** What a send request waits on while it is not usable. */
-    waitingOn: ReadNeed[];
+    waitingOn: RpcConnection[];
     /** Blocks the node may not know a sent transaction before it counts as dropped. */
     droppedAfterBlocks: number;
 }

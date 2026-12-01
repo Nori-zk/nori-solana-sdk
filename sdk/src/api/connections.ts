@@ -20,7 +20,7 @@ export {
     type ConnectedReadClients,
     type ConnectionName,
     type ProofRequestConnections,
-    type ReadNeed,
+    type RpcConnection,
     type SolanaRead,
 } from '../proofRequest/connectedRead.js';
 

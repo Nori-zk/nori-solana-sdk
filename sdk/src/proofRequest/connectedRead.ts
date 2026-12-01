@@ -58,8 +58,8 @@ export type ConnectionName = keyof ProofRequestConnections;
 /** One Ethereum transport, by name: `ethereum.http`, `ethereum.websocket`, `ethereum.wallet`. */
 export type ChainTransportName = `ethereum.${RequestTransport}`;
 
-/** What a read or a send needs: a chain, one Ethereum transport, or the Solana wallet. */
-export type ReadNeed = ConnectionName | ChainTransportName | 'solana.wallet';
+/** An RPC connection a read or send machine uses: a chain, one Ethereum transport, or the Solana wallet. */
+export type RpcConnection = ConnectionName | ChainTransportName | 'solana.wallet';
 
 /**
  * Runs one read on Ethereum, through the transports of its order; the read
@@ -90,12 +90,12 @@ export interface ConnectedReadClients {
 /** How one read through both chains ended. */
 export type ConnectedRead<T> =
     | { outcome: 'succeeded'; value: T }
-    | { outcome: 'connectionLost'; waitingOn: ReadNeed[] }
+    | { outcome: 'connectionLost'; waitingOn: RpcConnection[] }
     | { outcome: 'failedOnHealthyConnection'; error: string }
     | { outcome: 'failed'; error: string };
 
 /** Both chains, the ones a read needs unless it says otherwise. */
-const BOTH_CHAINS: ReadNeed[] = ['ethereum', 'solana'];
+const BOTH_CHAINS: RpcConnection[] = ['ethereum', 'solana'];
 
 /**
  * Whether a need names one Ethereum transport.
@@ -103,7 +103,7 @@ const BOTH_CHAINS: ReadNeed[] = ['ethereum', 'solana'];
  * @param need What a read needs.
  * @returns `true` for an Ethereum transport.
  */
-const isTransportNeed = (need: ReadNeed): need is ChainTransportName => need.startsWith('ethereum.');
+const isTransportNeed = (need: RpcConnection): need is ChainTransportName => need.startsWith('ethereum.');
 
 /**
  * A transport need's transport.
@@ -129,7 +129,7 @@ export function connectedReadClientsOf(
     connections: ProofRequestConnections,
     subscriber: RunningMachine,
     kind: 'calls' | 'logs' = 'calls',
-    needs: ReadNeed[] = BOTH_CHAINS
+    needs: RpcConnection[] = BOTH_CHAINS
 ): ConnectedReadClients {
     const through = kind === 'logs' ? forLogs$ : forCalls$;
     const transportNeed = needs.find(isTransportNeed);
@@ -153,7 +153,7 @@ export function connectedReadClientsOf(
  * @param whileConnecting Count a transport re-checking itself as usable.
  * @returns `true` while it can.
  */
-function needUsable$(connections: ProofRequestConnections, need: ReadNeed, whileConnecting: boolean) {
+function needUsable$(connections: ProofRequestConnections, need: RpcConnection, whileConnecting: boolean) {
     if (need === 'ethereum') return ethereumCallsUsable$(connections.ethereum, whileConnecting);
     if (need === 'solana') return solanaCallsUsable$(connections.solana, whileConnecting);
     if (need === 'solana.wallet') return solanaWalletUsable$(connections.solana);
@@ -172,8 +172,8 @@ function needUsable$(connections: ProofRequestConnections, need: ReadNeed, while
 function notReady$(
     connections: ProofRequestConnections,
     whileConnecting = false,
-    needs: ReadNeed[] = BOTH_CHAINS
-): Observable<ReadNeed[]> {
+    needs: RpcConnection[] = BOTH_CHAINS
+): Observable<RpcConnection[]> {
     return combineLatest(needs.map((need) => needUsable$(connections, need, whileConnecting))).pipe(
         map((usable) => needs.filter((_need, i) => !usable[i]))
     );
@@ -186,7 +186,7 @@ function notReady$(
  * @param b Another list of needs.
  * @returns `true` when they hold the same needs in the same order.
  */
-function sameNames(a: ReadNeed[], b: ReadNeed[]): boolean {
+function sameNames(a: RpcConnection[], b: RpcConnection[]): boolean {
     return a.length === b.length && a.every((name, i) => name === b[i]);
 }
 
@@ -199,7 +199,7 @@ function sameNames(a: ReadNeed[], b: ReadNeed[]): boolean {
  */
 export function bothReady$(
     connections: ProofRequestConnections,
-    needs: ReadNeed[] = BOTH_CHAINS
+    needs: RpcConnection[] = BOTH_CHAINS
 ): Observable<void> {
     return notReady$(connections, false, needs).pipe(
         filter((names) => names.length === 0),
@@ -209,17 +209,17 @@ export function bothReady$(
 }
 
 /**
- * Emits once some needs of a read cannot serve it, naming them: at once if
- * some already cannot.
+ * Emits once some of the RPC connections a read machine uses become
+ * unusable, naming them: at once if some already are.
  *
  * @param connections The two chains.
- * @param needs What the read needs (default: both chains).
- * @returns The needs that cannot serve a read, once.
+ * @param needs The RPC connections the read uses (default: both chains).
+ * @returns The unusable RPC connections, once.
  */
-export function needsNotReady$(
+export function unusableRpcConnections$(
     connections: ProofRequestConnections,
-    needs: ReadNeed[] = BOTH_CHAINS
-): Observable<ReadNeed[]> {
+    needs: RpcConnection[] = BOTH_CHAINS
+): Observable<RpcConnection[]> {
     return notReady$(connections, false, needs).pipe(
         filter((names) => names.length > 0),
         take(1)
@@ -238,8 +238,8 @@ export function needsNotReady$(
  */
 export function waitingOnChanged$(
     connections: ProofRequestConnections,
-    needs: ReadNeed[] = BOTH_CHAINS
-): Observable<ReadNeed[]> {
+    needs: RpcConnection[] = BOTH_CHAINS
+): Observable<RpcConnection[]> {
     return notReady$(connections, false, needs).pipe(
         distinctUntilChanged(sameNames),
         skip(1),
@@ -278,7 +278,7 @@ function machineOf(
 function outcomeAfterRecheck$(
     connections: ProofRequestConnections,
     error: ConnectionNotReadyError,
-    needs: ReadNeed[]
+    needs: RpcConnection[]
 ): Observable<ConnectedRead<never>> {
     const machines = error.notReady
         .filter(({ state }) => state.node === 'noResponse')
@@ -312,8 +312,8 @@ function outcomeAfterRecheck$(
  * @param needs What the read needs.
  * @returns The need.
  */
-const needOf = (transport: TransportName, needs: ReadNeed[]): ReadNeed =>
-    needs.includes(transport as ReadNeed) ? (transport as ReadNeed) : (transport.split('.')[0] as ConnectionName);
+const needOf = (transport: TransportName, needs: RpcConnection[]): RpcConnection =>
+    needs.includes(transport as RpcConnection) ? (transport as RpcConnection) : (transport.split('.')[0] as ConnectionName);
 
 /**
  * Runs one read and reports how it ended:
@@ -345,7 +345,7 @@ export function readThroughConnections$<T>(
     subscriber: RunningMachine,
     read: (clients: ConnectedReadClients) => Observable<T>,
     kind: 'calls' | 'logs' = 'calls',
-    needs: ReadNeed[] = BOTH_CHAINS
+    needs: RpcConnection[] = BOTH_CHAINS
 ): Observable<ConnectedRead<T>> {
     const readWhileReady$ = defer((): Observable<ConnectedRead<T>> => {
         // A failed request sends its transport to re-check itself, which is

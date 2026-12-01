@@ -3,14 +3,49 @@ import { concatMap, from, map, type Observable, of, switchMap, toArray } from 'r
 import { type SolanaRpc } from './solanaHttp.js';
 import { solanaRpcRead$ } from './solanaRpcRead.js';
 
-/** One finalized transaction's logs: its signature and slot, its error if it failed, and its log lines. */
+/** One finalized transaction's logs: its signature, slot and block time, its error if it failed, and its log lines. */
 export interface SolanaTransactionLogs {
     signature: Signature;
     slot: number;
+    /** When its block was produced, in unix seconds; `null` when the node does not know. */
+    blockTime: number | null;
     /** `null` when the transaction succeeded. */
     err: unknown;
     logs: string[];
 }
+
+/**
+ * One finalized transaction's logs, read from the entry `getSignaturesForAddress` gave for it.
+ *
+ * @param rpc The Solana RPC used for the read.
+ * @param entry The transaction's signature, slot and block time.
+ * @returns The transaction's logs, once.
+ */
+export const transactionLogsOf$ = (
+    rpc: SolanaRpc,
+    { signature, slot, blockTime }: { signature: Signature; slot: bigint; blockTime: bigint | null }
+): Observable<SolanaTransactionLogs> =>
+    solanaRpcRead$(
+        (abortSignal) =>
+            rpc
+                .getTransaction(signature, {
+                    commitment: 'finalized',
+                    encoding: 'json',
+                    maxSupportedTransactionVersion: 0,
+                })
+                .send({ abortSignal }),
+        `Failed to read the transaction ${signature}.`
+    ).pipe(
+        map(
+            (transaction): SolanaTransactionLogs => ({
+                signature,
+                slot: Number(slot),
+                blockTime: blockTime === null ? null : Number(blockTime),
+                err: transaction?.meta?.err ?? null,
+                logs: [...(transaction?.meta?.logMessages ?? [])],
+            })
+        )
+    );
 
 /**
  * The finalized transactions mentioning `address` after `until`, oldest
@@ -35,28 +70,7 @@ export const transactionLogsSince$ = (
             newestFirst.length === 0
                 ? of([])
                 : from([...newestFirst].reverse()).pipe(
-                      concatMap(({ signature, slot }) =>
-                          solanaRpcRead$(
-                              (abortSignal) =>
-                                  rpc
-                                      .getTransaction(signature, {
-                                          commitment: 'finalized',
-                                          encoding: 'json',
-                                          maxSupportedTransactionVersion: 0,
-                                      })
-                                      .send({ abortSignal }),
-                              `Failed to read the transaction ${signature}.`
-                          ).pipe(
-                              map(
-                                  (transaction): SolanaTransactionLogs => ({
-                                      signature,
-                                      slot: Number(slot),
-                                      err: transaction?.meta?.err ?? null,
-                                      logs: [...(transaction?.meta?.logMessages ?? [])],
-                                  })
-                              )
-                          )
-                      ),
+                      concatMap((entry) => transactionLogsOf$(rpc, entry)),
                       toArray()
                   )
         )
