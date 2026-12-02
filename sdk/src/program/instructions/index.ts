@@ -6,6 +6,11 @@
  * @see https://github.com/codama-idl/codama
  */
 
+export * from './acceptAuthority.js';
+export * from './cancelVkUpdate.js';
+export * from './executeVkUpdate.js';
 export * from './initialize.js';
 export * from './mint.js';
+export * from './proposeVkUpdate.js';
+export * from './transferAuthority.js';
 export * from './update.js';

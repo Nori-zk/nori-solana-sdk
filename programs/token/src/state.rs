@@ -1,4 +1,7 @@
-use crate::idl_types::{Bytes32, EthAddress};
+use crate::{
+    error::NoriSolTokenBridgeError,
+    idl_types::{Bytes32, EthAddress},
+};
 use anchor_lang::prelude::*;
 use nori_sp1_helios_primitives::types::ProofOutputs;
 
@@ -75,6 +78,76 @@ impl NoriSolTokenBridge {
         self.pending_vk_activation_ts = 0;
         self.pending_authority = Pubkey::default();
         self.reserved = [0; 128];
+    }
+
+    /// Records `new_vk` as pending, executable from `now + delay`; returns
+    /// that activation time.
+    pub fn propose_vk(&mut self, new_vk: [u8; 32], now: i64, delay: i64) -> Result<i64> {
+        require!(new_vk != [0; 32], NoriSolTokenBridgeError::ZeroVk);
+        require!(
+            self.pending_nori_bridge_vk == [0; 32],
+            NoriSolTokenBridgeError::VkUpdateAlreadyPending
+        );
+        let activation_ts = now.saturating_add(delay);
+        self.pending_nori_bridge_vk = new_vk;
+        self.pending_vk_activation_ts = activation_ts;
+        Ok(activation_ts)
+    }
+
+    /// Makes the pending vkey the one `update` verifies against; returns the
+    /// old and new vkey.
+    pub fn execute_vk(&mut self, now: i64) -> Result<([u8; 32], [u8; 32])> {
+        let new_vk = self.pending_nori_bridge_vk;
+        require!(
+            new_vk != [0; 32],
+            NoriSolTokenBridgeError::NoPendingVkUpdate
+        );
+        require!(
+            now >= self.pending_vk_activation_ts,
+            NoriSolTokenBridgeError::VkUpdateNotYetActive
+        );
+        let old_vk = std::mem::replace(&mut self.nori_bridge_vk, new_vk);
+        self.clear_pending_vk();
+        Ok((old_vk, new_vk))
+    }
+
+    /// Drops the pending vkey; returns it.
+    pub fn cancel_vk(&mut self) -> Result<[u8; 32]> {
+        let pending_vk = self.pending_nori_bridge_vk;
+        require!(
+            pending_vk != [0; 32],
+            NoriSolTokenBridgeError::NoPendingVkUpdate
+        );
+        self.clear_pending_vk();
+        Ok(pending_vk)
+    }
+
+    fn clear_pending_vk(&mut self) {
+        self.pending_nori_bridge_vk = [0; 32];
+        self.pending_vk_activation_ts = 0;
+    }
+
+    /// Names the key that may accept the authority. Replaces any earlier
+    /// proposal.
+    pub fn propose_authority(&mut self, new_authority: Pubkey) -> Result<()> {
+        require!(
+            new_authority != Pubkey::default(),
+            NoriSolTokenBridgeError::InvalidNewAuthority
+        );
+        self.pending_authority = new_authority;
+        Ok(())
+    }
+
+    /// Hands the authority to `signer` if it is the pending authority;
+    /// returns the old and new authority.
+    pub fn accept_authority(&mut self, signer: Pubkey) -> Result<(Pubkey, Pubkey)> {
+        require!(
+            self.pending_authority != Pubkey::default() && signer == self.pending_authority,
+            NoriSolTokenBridgeError::NotPendingAuthority
+        );
+        let old_authority = std::mem::replace(&mut self.authority, signer);
+        self.pending_authority = Pubkey::default();
+        Ok((old_authority, signer))
     }
 
     /// Applies the update's commitments. When the update's batch drained at

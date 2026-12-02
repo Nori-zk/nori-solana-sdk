@@ -38,4 +38,33 @@ pub mod token {
     ) -> Result<()> {
         crate::instructions::mint::handle_mint(ctx, deposit_witness)
     }
+
+    /// Authority only: propose the vkey `update` will verify proofs against,
+    /// executable after `VK_UPDATE_DELAY_SECS`.
+    pub fn propose_vk_update(
+        ctx: Context<AuthorityOnly>,
+        new_vk: idl_types::Bytes32,
+    ) -> Result<()> {
+        crate::instructions::authority::handle_propose_vk_update(ctx, new_vk)
+    }
+
+    /// Authority only: switch `update` to the pending vkey.
+    pub fn execute_vk_update(ctx: Context<AuthorityOnly>) -> Result<()> {
+        crate::instructions::authority::handle_execute_vk_update(ctx)
+    }
+
+    /// Authority only: drop the pending vkey.
+    pub fn cancel_vk_update(ctx: Context<AuthorityOnly>) -> Result<()> {
+        crate::instructions::authority::handle_cancel_vk_update(ctx)
+    }
+
+    /// Authority only: name the key that may take over the authority.
+    pub fn transfer_authority(ctx: Context<AuthorityOnly>, new_authority: Pubkey) -> Result<()> {
+        crate::instructions::authority::handle_transfer_authority(ctx, new_authority)
+    }
+
+    /// Signed by the pending authority: take over the authority.
+    pub fn accept_authority(ctx: Context<AcceptAuthority>) -> Result<()> {
+        crate::instructions::authority::handle_accept_authority(ctx)
+    }
 }
