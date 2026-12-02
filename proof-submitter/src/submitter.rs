@@ -4,6 +4,7 @@
 //! construct from env ([`SolanaProofSubmitter::from_env`]), then call
 //! [`SolanaProofSubmitter::submit_update`] per proof batch.
 
+use alloy_primitives::B256;
 use anchor_lang::{
     prelude::Pubkey, solana_program::instruction::Instruction, solana_program::system_program,
     InstructionData, ToAccountMetas,
@@ -23,6 +24,9 @@ use solana_transaction_status_client_types::{
 };
 use sp1_solana::SP1Groth16Proof;
 use std::str::FromStr;
+use token::{idl_types::Bytes32, state::NoriSolTokenBridge};
+
+use crate::LoadedProof;
 
 /// Groth16 verification is the dominant cost; cap the budget so the
 /// transaction is never CU-starved (unused units are not charged). Measured
@@ -60,6 +64,19 @@ pub enum SubmitterError {
     Rpc(#[from] solana_rpc_client_api::client_error::Error),
     #[error("bridge state account data is {len} bytes, expected at least {expected}")]
     StateAccountData { len: usize, expected: usize },
+    #[error("proof is for program vkey {proof}, but the bridge verifies against {bridge}")]
+    VkeyMismatch { proof: B256, bridge: B256 },
+}
+
+/// An instruction only the bridge authority can send (`accept_authority`:
+/// the pending authority). The submitter's payer signs it.
+#[derive(Debug, Clone, Copy)]
+pub enum AuthorityCall {
+    ProposeVkUpdate { new_vk: [u8; 32] },
+    ExecuteVkUpdate,
+    CancelVkUpdate,
+    TransferAuthority { new_authority: Pubkey },
+    AcceptAuthority,
 }
 
 pub struct SolanaProofSubmitter {
@@ -210,18 +227,43 @@ impl SolanaProofSubmitter {
         &self,
         proof: &SP1Groth16Proof,
     ) -> Result<SolanaTransactionResult, SubmitterError> {
-        let proof_queue_batch_count = self.fetch_proof_queue_batch_count().await?;
-        let instructions = self.build_update_instructions(proof, proof_queue_batch_count);
+        let state = self.fetch_state().await?;
+        self.send_update(proof, &state).await
+    }
+
+    /// [`Self::submit_update`] for a loaded proof file, refusing locally if
+    /// the proof was made for another vkey than the one the bridge verifies
+    /// against (after a vkey rotation the prover and the bridge can differ).
+    pub async fn submit_loaded_update(
+        &self,
+        proof: &LoadedProof,
+    ) -> Result<SolanaTransactionResult, SubmitterError> {
+        let state = self.fetch_state().await?;
+        if proof.program_vkey != state.nori_bridge_vk {
+            return Err(SubmitterError::VkeyMismatch {
+                proof: proof.program_vkey.into(),
+                bridge: state.nori_bridge_vk.into(),
+            });
+        }
+        self.send_update(&proof.wire, &state).await
+    }
+
+    async fn send_update(
+        &self,
+        proof: &SP1Groth16Proof,
+        state: &NoriSolTokenBridge,
+    ) -> Result<SolanaTransactionResult, SubmitterError> {
+        let instructions = self.build_update_instructions(proof, state.proof_queue_batch_count);
         self.send_instructions_with_signers(instructions, &[], "update")
             .await
     }
 
-    /// Read `proof_queue_batch_count` from the bridge state account.
-    async fn fetch_proof_queue_batch_count(&self) -> Result<u64, SubmitterError> {
+    /// Read the bridge state account.
+    pub async fn fetch_state(&self) -> Result<NoriSolTokenBridge, SubmitterError> {
         let client = RpcClient::new(self.rpc_url.clone());
         let account = client.get_account(&self.state_address()).await?;
         // 8-byte Anchor discriminator, then the zero-copy state struct.
-        let expected = 8 + std::mem::size_of::<token::state::NoriSolTokenBridge>();
+        let expected = 8 + std::mem::size_of::<NoriSolTokenBridge>();
         let data = account
             .data
             .get(8..expected)
@@ -229,8 +271,62 @@ impl SolanaProofSubmitter {
                 len: account.data.len(),
                 expected,
             })?;
-        let state: token::state::NoriSolTokenBridge = bytemuck::pod_read_unaligned(data);
-        Ok(state.proof_queue_batch_count)
+        Ok(bytemuck::pod_read_unaligned(data))
+    }
+
+    /// An authority-only instruction, signed by the payer.
+    pub fn build_authority_instruction(&self, call: AuthorityCall) -> Instruction {
+        let signer = self.payer.pubkey();
+        let state = self.state_address();
+        let authority_only = |data: Vec<u8>| {
+            let accounts = token::accounts::AuthorityOnly {
+                authority: signer,
+                state,
+            };
+            Instruction::new_with_bytes(self.program_id, &data, accounts.to_account_metas(None))
+        };
+        match call {
+            AuthorityCall::ProposeVkUpdate { new_vk } => authority_only(
+                token::instruction::ProposeVkUpdate {
+                    new_vk: Bytes32(new_vk),
+                }
+                .data(),
+            ),
+            AuthorityCall::ExecuteVkUpdate => {
+                authority_only(token::instruction::ExecuteVkUpdate {}.data())
+            }
+            AuthorityCall::CancelVkUpdate => {
+                authority_only(token::instruction::CancelVkUpdate {}.data())
+            }
+            AuthorityCall::TransferAuthority { new_authority } => {
+                authority_only(token::instruction::TransferAuthority { new_authority }.data())
+            }
+            AuthorityCall::AcceptAuthority => {
+                let accounts = token::accounts::AcceptAuthority {
+                    new_authority: signer,
+                    state,
+                };
+                Instruction::new_with_bytes(
+                    self.program_id,
+                    &token::instruction::AcceptAuthority {}.data(),
+                    accounts.to_account_metas(None),
+                )
+            }
+        }
+    }
+
+    /// Send authority-only instructions in one transaction (e.g. propose and
+    /// execute a vkey update together while the delay is zero).
+    pub async fn submit_authority(
+        &self,
+        calls: &[AuthorityCall],
+    ) -> Result<SolanaTransactionResult, SubmitterError> {
+        let instructions = calls
+            .iter()
+            .map(|call| self.build_authority_instruction(*call))
+            .collect();
+        self.send_instructions_with_signers(instructions, &[], "authority")
+            .await
     }
 
     /// Deploy a compiled program (raw `.so` bytes) to the configured RPC via

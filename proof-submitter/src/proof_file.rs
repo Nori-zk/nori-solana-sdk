@@ -74,8 +74,8 @@ pub struct LoadedProof {
     /// Instruction argument for the program's `update` entrypoint.
     pub wire: SP1Groth16Proof,
     /// `public_inputs[0]` — the SP1 program vkey hash (`vk.bytes32()`); must
-    /// equal the `nori_bridge_vk` that `initialize` pins from
-    /// `nori-bridge-head/nori-elf`.
+    /// equal the bridge state's `nori_bridge_vk`: `nori-elf`'s vkey from
+    /// `initialize` until the authority rotates it.
     pub program_vkey: [u8; 32],
 }
 
