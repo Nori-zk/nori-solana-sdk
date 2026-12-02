@@ -35,14 +35,20 @@ Ethereum contracts, Hardhat tasks and generated ethers types, plus the
 ### `programs/token` — Solana program
 
 - [lib.rs](programs/token/src/lib.rs): instructions `initialize`, `update`,
-  `mint`.
+  `mint`, and the authority instructions `propose_vk_update`,
+  `execute_vk_update`, `cancel_vk_update`, `transfer_authority`,
+  `accept_authority`.
 - [instructions/initialize.rs](programs/token/src/instructions/initialize.rs):
   creates the bridge state and token mint, pinning the vkey hash and the
-  Ethereum queue and bridge addresses.
+  Ethereum queue and bridge addresses. Only the program's upgrade authority
+  can send it; it becomes the stored `authority`.
 - [instructions/update.rs](programs/token/src/instructions/update.rs):
   verifies a proof, advances the bridge state and commits the batch root.
 - [instructions/mint.rs](programs/token/src/instructions/mint.rs): mints
   against a deposit proven by witness against a committed batch.
+- [instructions/authority.rs](programs/token/src/instructions/authority.rs):
+  the stored `authority` rotates the vkey `update` verifies against and
+  hands the authority to another key.
 - [state.rs](programs/token/src/state.rs): zero-copy bridge state and proof
   queue batch accounts.
 - [request_leaf_hash.rs](programs/token/src/request_leaf_hash.rs) and
@@ -51,7 +57,8 @@ Ethereum contracts, Hardhat tasks and generated ethers types, plus the
 - [pda.rs](programs/token/src/pda.rs): program-owned PDA creation that
   tolerates pre-funded addresses.
 - [tests/](programs/token/tests/): surfpool suites for `initialize`,
-  `update` and `mint`.
+  `update`, `mint` and the authority instructions; host tests for the
+  vkey rotation and handover state methods.
 
 ### `idl/` and `sdk/src/program/` — generated
 
@@ -87,14 +94,24 @@ SDK. Built and published on its own with
 - [proof_file.rs](proof-submitter/src/proof_file.rs): loads SP1 proof JSONs
   into the on-chain wire format.
 - [submitter.rs](proof-submitter/src/submitter.rs): `SolanaProofSubmitter`,
-  which builds and sends `update` transactions over RPC.
+  which builds and sends `initialize`, `update` and authority transactions
+  over RPC and reads the bridge state.
 - [example-proofs/](proof-submitter/example-proofs/): four chained SP1
-  Groth16 proofs used by the test suites.
+  Groth16 proofs used by the test suites; `pre-glamsterdam/` holds four
+  from an older proving program, with a different vkey, for the vkey
+  rotation test.
 
 ### `cli/` — `nori-cli`
 
-[main.rs](cli/src/main.rs): operator binary; `initialize` for an already
-deployed program (`cargo run -p nori-cli -- initialize --help`).
+[main.rs](cli/src/main.rs): operator binary (`cargo run -p nori-cli --
+help`):
+
+- `initialize` for an already deployed program, sent by its upgrade
+  authority;
+- `show-state`: the vkey, authority, upgrade authority, head, cursor and
+  anything pending;
+- `propose-vk`, `execute-vk`, `cancel-vk`, `transfer-authority`,
+  `accept-authority`: the authority instructions (DEPLOYMENT.md §6a).
 
 ### `test-utils/`
 
@@ -179,6 +196,10 @@ erDiagram
         bytes20 eth_token_bridge_address
         u64 queue_cursor
         u64 proof_queue_batch_count
+        bytes32 pending_nori_bridge_vk
+        i64 pending_vk_activation_ts
+        pubkey pending_authority
+        bytes128 reserved
     }
     PROOF_QUEUE_BATCH {
         bytes32 root
@@ -195,9 +216,10 @@ erDiagram
    pending requests from the queue by Merkle-Patricia proof, and folds them
    into a batch root. The proof's public values are a Borsh
    `ProofOutputs`: slots, state root, store hash, queue cursors, batch root.
-3. `update` — permissionless — verifies the Groth16 proof against the vkey
-   hash stored at `initialize`, enforces continuity (queue cursor, head
-   slot, store-hash chain, forward progress) and advances the bridge state.
+3. `update` — permissionless — verifies the Groth16 proof against the
+   stored vkey hash (`nori_bridge_vk`), enforces continuity (queue cursor,
+   head slot, store-hash chain, forward progress) and advances the bridge
+   state.
    When the proof's batch drained at least one request, it also records the
    batch's root and cursor range in a new proof queue batch account at the
    next index (`proof_queue_batch_count`). Batches are append-only, so a
@@ -210,14 +232,20 @@ erDiagram
 
 | Account | Seeds | Contents | Created in |
 |---|---|---|---|
-| Bridge state | `[b"STATE"]` | head, roots, cursors, vkey hash, proof queue batch count — 200 bytes, zero-copy | `initialize` |
+| Bridge state | `[b"STATE"]` | head, roots, cursors, vkey hash, proof queue batch count, authority, pending vkey and authority, 128 reserved bytes — 400 bytes, zero-copy | `initialize` |
 | Proof queue batch | `[b"PROOF_QUEUE_BATCH", index.to_le_bytes()]` | batch root, output block number, input/output queue cursor — 64 bytes | `update`, once per non-empty batch |
 
 Security:
 
-- Accepted proofs are those for the vkey hash pinned at `initialize`
-  (`nori_bridge_vk`); the signer of `update` only pays rent for the proof
-  queue batch account.
+- Accepted proofs are those for the stored vkey hash (`nori_bridge_vk`):
+  nori-elf's from `initialize`, until the `authority` rotates it. The
+  signer of `update` only pays rent for the proof queue batch account.
+- Only the program's upgrade authority can send `initialize`, which pins
+  the Ethereum addresses the program trusts. A program deployed `--final`
+  can never be initialized.
+- Whoever holds `authority` can rotate the vkey and so make `update` accept
+  any proof: the same trust as the upgrade authority. The two are separate
+  keys after `initialize` (DEPLOYMENT.md §6a).
 - Continuity checks in `update` reject replay, skip, and fork: a proof must
   resume exactly at the stored cursor/head/store-hash and advance them.
   Concurrent updates are serialized on the writable state account, so only

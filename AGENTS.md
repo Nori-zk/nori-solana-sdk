@@ -24,14 +24,14 @@ baseline, scoped down for this route: one-way, lock only, no unlock path.
 | `ethereum/tasks/` | Hardhat tasks: deploy, deployTimelock, lockTokens, fee admin, previews |
 | `ethereum/test/` | Mocha tests (run via Hardhat); `test-vectors/` holds storage-layout vectors shared with the SP1 guest |
 | `ethereum/types/ethers-contracts/` | **Generated** by `hardhat compile`; committed after `stabilize-types.mjs` sorts unstable lines. Never hand-edit |
-| `programs/token/` | Anchor program: `initialize`, `update`, `mint` + zero-copy state and append-only proof queue batch PDAs |
-| `proof-submitter/` | Client crate: proof-JSON loader + `SolanaProofSubmitter` (RPC `update` sender) |
-| `cli/` | `nori-cli` operator binary on top of `proof-submitter`: `initialize` for an already deployed program (DEPLOYMENT.md §6) |
+| `programs/token/` | Anchor program: `initialize` (upgrade authority only), `update`, `mint`, the authority instructions (`propose_vk_update`, `execute_vk_update`, `cancel_vk_update`, `transfer_authority`, `accept_authority`) + zero-copy state and append-only proof queue batch PDAs |
+| `proof-submitter/` | Client crate: proof-JSON loader + `SolanaProofSubmitter` (RPC `initialize`, `update` and authority sender, bridge state reads) |
+| `cli/` | `nori-cli` operator binary on top of `proof-submitter`: `initialize` for an already deployed program (DEPLOYMENT.md §6), `show-state`, and the authority commands `propose-vk`, `execute-vk`, `cancel-vk`, `transfer-authority`, `accept-authority` (§6a) |
 | `idl/`, `sdk/src/program/` | **Generated** from `programs/token` by `anchor idl build` and Codama (sdk/README.md "Development"). Never hand-edit; regenerate with the program change |
 | `sdk/` | npm `@nori-zk/nori-bridge-solana-sdk`: ystate machines over the connections (reads kept current, sends, the Solana wallet, minting); unit specs in `src/tests/unit/`, specs against a running surfpool in `src/tests/integration/` |
 | `nori-hash-utils/` | Workspace crate compiling nori-bridge-head's `nori-hash` (without its default `helios` feature) to WebAssembly with `wasm-bindgen` + `tsify`; `pkg/` is build output |
 | `test-utils/` | Surfpool test harness (validator kill-on-drop, funded keypairs, CLI deploy incl. at a given program id, `set_account`/`time_travel` cheatcodes, `send` with compute units and logs, custom error codes); no dependency on `token` or Anchor, so the program's own tests and apps built on it can use it |
-| `proof-submitter/example-proofs/` | Four chained SP1 Groth16 proofs (no deposits) used by the test suites |
+| `proof-submitter/example-proofs/` | Four chained SP1 Groth16 proofs (no deposits) used by the test suites; `pre-glamsterdam/` holds four from an older proving program (another vkey) for the vkey rotation test |
 | `DEPLOYMENT.md` | Production runbook (Safe → Timelock → ETH contracts → Solana program) |
 | `DEVELOPMENT_GUIDE.md` | Toolchain setup (Solana CLI, Anchor, Surfpool) |
 
@@ -49,6 +49,8 @@ CFLAGS="-isystem $HOME/.cache/solana/v1.54/platform-tools/llvm/sbpf/include" \
     cargo build-sbf --manifest-path programs/token/Cargo.toml   # → target/deploy/token.so
 cargo test                # surfpool suites (needs surfpool + solana CLI on PATH)
 cargo run -p nori-cli -- initialize --help   # one-off initialize of a deployed program
+cargo run -p nori-cli -- show-state --help   # vkey, authority, upgrade authority, pending
+cargo run -p nori-cli -- propose-vk --help   # likewise execute-vk, cancel-vk, transfer-authority, accept-authority
 cargo clippy --workspace --all-targets   # clean
 cargo fmt --all --check                  # clean
 
@@ -93,9 +95,15 @@ npm run test:integration -w sdk   # 13 passing against the running surfpool; no 
 - The bridge pins `proofQueue` as an immutable with no setter; the Solana
   side pins the same two addresses at `initialize`. Both sides move together
   or not at all.
-- `NoriSolTokenBridge` is a **zero-copy** account (`AccountLoader`, 192
+- `NoriSolTokenBridge` is a **zero-copy** account (`AccountLoader`, 392
   bytes + 8-byte discriminator): the struct must stay `Pod` — fixed-size
   fields only, ordered so there is no padding, no Borsh/Vec.
+- New `NoriSolTokenBridge` fields come out of `reserved`: shrink it by the
+  field's size and keep the size assertion in `state.rs`. Never append past
+  it; an account of another size does not load. `reserved` is zero, so a
+  field carved from it must read zero as unset.
+- Error codes are 6000 plus the variant's position in
+  `NoriSolTokenBridgeError`: add variants only at the end (`error.rs`).
 - `update`'s state account must stay `mut` — `load_mut()` rejects read-only
   accounts with `AccountNotMutable`. `mint`'s stays read-only so mints do
   not write-lock state against `update`.

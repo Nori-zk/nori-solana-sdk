@@ -7,8 +7,9 @@ on-chain wire format and submits `update` transactions to the deployed
 token program over JSON-RPC.
 
 Library only: `update` submission is driven from nori-bridge-head's
-submitter side. The one-off `initialize` of a deployed program is sent
-with `nori-cli` (`cli/`, DEPLOYMENT.md §6), built on this crate.
+submitter side. The one-off `initialize` of a deployed program and the
+authority instructions are sent with `nori-cli` (`cli/`, DEPLOYMENT.md §6
+and §6a), built on this crate.
 
 ## Loading proofs
 
@@ -25,8 +26,8 @@ Wire format, from the proof JSON fields:
 - `wire.sp1_public_inputs` — `public_values.buffer.data`, the 220-byte
   Borsh `ProofOutputs`.
 - `program_vkey` — `public_inputs[0]` (decimal), the SP1 program vkey
-  hash; must equal the `nori_bridge_vk` that `initialize` pins from
-  `nori-bridge-head/nori-elf`.
+  hash; must equal the bridge state's `nori_bridge_vk`: nori-elf's vkey
+  from `initialize` until the authority rotates it.
 
 ## Submitting
 
@@ -44,12 +45,16 @@ Wire format, from the proof JSON fields:
   program via the upgradeable loader (create buffer → chunked writes →
   deploy). Dev/test convenience: sequential, no resume. Production deploys
   should use the CLI below, which batches in parallel and resumes.
-- `build_initialize_instruction(init_values)` — one-off bridge setup.
+- `build_initialize_instruction(init_values)` — one-off bridge setup. The
+  payer must be the program's upgrade authority.
 - `state_address()` / `mint_address()` — the state (`[b"STATE"]`) and
   mint (`[b"NETH"]`) PDAs for the configured program id.
+- `program_data_address()` — the program's ProgramData account
+  (upgradeable loader PDA), which holds its upgrade authority.
 - `submit_initialize(init_values).await` — sends and confirms the one-off
   `initialize` transaction (creates the state PDA and the token mint). The
-  init values come from the first proof:
+  payer must be the program's upgrade authority. The init values come
+  from the first proof:
   `proofs[0].bridge_init(verified_state_root, eth_token_bridge_address)`,
   which resumes the bridge from the proof's input side (slot, store hash,
   queue cursor) and pins its queue address.
@@ -58,6 +63,24 @@ Wire format, from the proof JSON fields:
   `SolanaTransactionResult { tx_hash, cu_consumed }`. If another update
   lands between the read and the send, the program's continuity checks
   reject this one.
+- `submit_loaded_update(&LoadedProof).await` — `submit_update` for a
+  loaded proof file; refuses locally with `SubmitterError::VkeyMismatch`
+  when `program_vkey` differs from the bridge's `nori_bridge_vk`.
+- `fetch_state().await` — the bridge state account
+  (`NoriSolTokenBridge`).
+- `fetch_upgrade_authority().await` — the program's upgrade authority;
+  `None` for a program deployed as final.
+- `build_authority_instruction(AuthorityCall)` — one authority
+  instruction, signed by the payer. `AuthorityCall` is
+  `ProposeVkUpdate { new_vk }`, `ExecuteVkUpdate`, `CancelVkUpdate`,
+  `TransferAuthority { new_authority }` or `AcceptAuthority` (signed by
+  the pending authority).
+- `submit_authority(&[AuthorityCall]).await` — sends them in one
+  transaction, e.g. propose and execute a vkey while the delay is zero.
+
+Free functions for reads without a payer:
+`fetch_bridge_state(&client, &program_id)` and
+`fetch_upgrade_authority(&client, &program_id)`.
 
 ### Environment variables
 
@@ -104,6 +127,9 @@ Two suites:
   --ci` on free ports, killed on drop), deploys the program, initializes
   the bridge from the first example proof, and submits updates through
   `SolanaProofSubmitter` over RPC.
+  `rotated_vkey_decides_which_proofs_update_accepts` initializes from the
+  `pre-glamsterdam/` proofs, shows `update` refuses them under nori-elf's
+  vkey, rotates to their vkey and lands all four.
 
 Run the host tests only with
 `cargo test -p proof-submitter --test proof_file`.
@@ -113,6 +139,11 @@ chained `update` proofs with empty batches (no deposits), so they create
 no proof queue batch accounts and do not exercise `mint`. `mint` is
 covered by `programs/token/tests/test_mint.rs`, which writes the batch
 account directly with surfpool's `surfnet_setAccount` cheatcode.
+
+`proof-submitter/example-proofs/pre-glamsterdam/` holds four chained
+proofs from an older proving program: same SP1 version and public values
+layout, a different program vkey (`0x008d6eb5…`). Only the vkey rotation
+test uses them.
 
 ## Manual smoke test on a local surfpool
 

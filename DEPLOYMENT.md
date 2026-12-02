@@ -142,10 +142,20 @@ solana program deploy target/deploy/token.so   # --url per target cluster
 > ring's C build at the platform-tools freestanding headers. Both are also
 > noted in README.md.
 
+Deploy with the key that will send `initialize` in §6: only the program's
+upgrade authority can initialize. `solana program deploy` makes the
+configured keypair the upgrade authority unless `--upgrade-authority` names
+another. Do not deploy with `--final` before §6: a program without an
+upgrade authority can never be initialized.
+
+A bridge state written by a build before the 400-byte layout does not load
+with this program; such a deployment needs a fresh program id (#15).
+
 ### Record
 
 - [ ] `Program`: the deployed program id
 - [ ] `ProgramSoSha256`: sha256 of the deployed `.so`
+- [ ] `UpgradeAuthority`: the program's upgrade authority pubkey
 
 The program id is also the derive base for the state PDA (`[b"STATE"]`) and
 mint PDA (`[b"NETH"]`) — record the derived addresses after §6.
@@ -168,9 +178,10 @@ Init values (`NoriSolTokenBridgeInit`):
 | `latest_head`                  | beacon slot at the start point — the first `update` must resume from it |
 | `queue_cursor`                 | §4 `initialQueueCursor`   |
 
-The transaction payer becomes `authority` in the stored state. `update` is
-permissionless (only a valid proof matters), so `authority` currently has no
-privileged instruction — keep it a controlled key regardless.
+Only the program's upgrade authority can send `initialize`; the program
+refuses any other payer with `NotUpgradeAuthority` (6017). The payer becomes
+`authority` in the stored state, which controls the vkey and its own
+handover (§6a). `update` stays permissionless (only a valid proof matters).
 
 Every `update` whose batch drains at least one proof request creates a
 proof queue batch account (`[b"PROOF_QUEUE_BATCH", index]`, 64 bytes), and
@@ -188,7 +199,7 @@ proof's input side, and the CLI checks that the proof's vkey matches the
 ```bash
 cargo run -p nori-cli -- initialize \
     --url <rpc-url> \
-    --keypair <payer-keypair.json> \
+    --keypair <upgrade-authority.json> \
     --proof <first-update-proof.json> \
     --verified-state-root <initialVerifiedStateRoot> \
     --eth-token-bridge-address <EthBridge> \
@@ -199,15 +210,98 @@ cargo run -p nori-cli -- initialize \
 `SOLANA_RPC_NETWORK_URL`, `SOLANA_PAYER_KEYPAIR_PATH` and
 `NORI_SOL_TOKEN_PROGRAM_ID` (a `.env` in the working directory is read);
 `--program-id` defaults to the program's declared id. The CLI refuses when no
-executable program is at the program id or the state PDA already exists, and
-prints the state and mint PDAs, the init values and the tx signature for the
-record below.
+executable program is at the program id, the state PDA already exists, or
+`--keypair` is not the program's upgrade authority, and prints the state and
+mint PDAs, the init values and the tx signature for the record below.
+
+Then record the vkey the deployed build pinned. `initialize` writes
+nori-elf's vkey as compiled into the `.so`; nori-elf is a git dependency on
+a moving branch, so read it from the chain, not from the source:
+
+```bash
+cargo run -p nori-cli -- show-state --url <rpc-url>
+```
 
 ### Record
 
 - [ ] Initialize tx signature
 - [ ] State PDA, mint PDA addresses
+- [ ] `nori_bridge_vk` and `authority` from `show-state`
 - [ ] Submitter payer pubkey and its funding source
+
+---
+
+## 6a. Authority and vkey rotation
+
+The stored `authority` can change the vkey `update` verifies against
+(`nori_bridge_vk`) and hand itself to another key. Nothing else in the
+state changes: head, roots, cursors and addresses stay as they are.
+
+| Step | Command | Signer |
+| ---- | ------- | ------ |
+| Read vkey, authority, upgrade authority, pending | `show-state` | none |
+| Propose a vkey | `propose-vk --vk <HEX32>` or `propose-vk --proof <proof.json>` | `authority` |
+| Propose and execute in one transaction | `propose-vk ... --execute` | `authority` |
+| Execute the pending vkey | `execute-vk` | `authority` |
+| Drop the pending vkey | `cancel-vk` | `authority` |
+| Name the next authority | `transfer-authority --new-authority <PUBKEY>` | `authority` |
+| Take over the authority | `accept-authority` | pending authority |
+
+`show-state` takes `--url` and `--program-id`. The other commands take
+`--url`, `--keypair`, `--program-id` (same fallbacks as `initialize`),
+`--dry-run` and `--yes`; each prints the state and the action and refuses
+locally when the signer is not the (pending) authority.
+
+```bash
+# rotate to the vkey of a proof made by the new ELF
+cargo run -p nori-cli -- propose-vk \
+    --url <rpc-url> \
+    --keypair <authority.json> \
+    --proof <proof-from-new-elf.json> \
+    --execute \
+    --dry-run   # remove to send; asks for confirmation unless --yes
+
+# hand over the authority: two steps
+cargo run -p nori-cli -- transfer-authority --new-authority <PUBKEY> \
+    --url <rpc-url> --keypair <authority.json>
+cargo run -p nori-cli -- accept-authority \
+    --url <rpc-url> --keypair <new-authority.json>
+```
+
+Rules:
+
+- `execute-vk` is allowed from the proposal time plus
+  `VK_UPDATE_DELAY_SECS` (`constants.rs`). It is `0`, so propose and execute
+  can share a transaction. A proposal keeps the activation time computed
+  when it was proposed.
+- A second proposal is refused (`VkUpdateAlreadyPending`, 6020) until the
+  first is cancelled.
+- A new `transfer-authority` replaces the pending one. The handover takes
+  effect only when the pending key signs `accept-authority`.
+
+Trust:
+
+- Whoever holds `authority` can make the program accept any proof: the same
+  trust as the upgrade authority today.
+- The upgrade authority and `authority` are separate keys after
+  `initialize`. Moving one does not move the other.
+
+Rotating the vkey, in order:
+
+1. Build the prover on the new ELF and get its vkey (or one proof from it).
+2. Switch the prover to the new ELF at the moment `execute-vk` lands.
+   Proofs made under the old vkey are refused afterwards, and today a
+   refused submit drops the proof.
+3. The first proof under the new vkey must still chain from the current
+   head and store hash; the continuity checks in `update` do not change.
+4. Record the new vkey with `show-state`.
+
+A new SP1 circuit or verifier version also needs a program upgrade: the
+Groth16 verifier is compiled into the program (sp1-solana); the vkey only
+names the SP1 program it accepts proofs from.
+
+Follow-up, not done: hand `authority` to a multisig, and a non-zero
+`VK_UPDATE_DELAY_SECS`.
 
 ---
 
@@ -247,13 +341,15 @@ record below.
 | `initialStoreHash`             |       |
 | `initialQueueCursor`           |       |
 | `Program` (program id)         |       |
+| Upgrade authority              |       |
+| `authority` (bridge state)     |       |
 | State PDA / mint PDA           |       |
 | Ethereum deploy tx hashes      |       |
 | Solana initialize tx signature |       |
 
 ---
 
-## Appendix A — Constructor and initialize signatures
+## Appendix A — Constructor, initialize and authority signatures
 
 ```solidity
 // ethereum/contracts/NoriTokenBridge.sol
@@ -281,6 +377,14 @@ pub struct NoriSolTokenBridgeInit {
     pub latest_head: u64,
     pub queue_cursor: u64,
 }
+
+// programs/token/src/lib.rs — signer: the stored authority
+pub fn propose_vk_update(ctx: Context<AuthorityOnly>, new_vk: Bytes32)
+pub fn execute_vk_update(ctx: Context<AuthorityOnly>)
+pub fn cancel_vk_update(ctx: Context<AuthorityOnly>)
+pub fn transfer_authority(ctx: Context<AuthorityOnly>, new_authority: Pubkey)
+// signer: the pending authority
+pub fn accept_authority(ctx: Context<AcceptAuthority>)
 ```
 
 ## Appendix B — Open tooling gaps
