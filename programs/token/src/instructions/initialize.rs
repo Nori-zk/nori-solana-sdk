@@ -1,10 +1,12 @@
 use anchor_lang::prelude::*;
+use anchor_lang::solana_program::bpf_loader_upgradeable;
 use anchor_spl::{token_interface::Mint as Token, token_interface::TokenInterface};
 
-use crate::{constants::*, state::*};
+use crate::{constants::*, error::NoriSolTokenBridgeError, state::*};
 
 #[derive(Accounts)]
 pub struct Initialize<'info> {
+    /// Must be the program's upgrade authority; becomes the stored `authority`.
     #[account(mut)]
     pub payer: Signer<'info>,
     // init via CPI is fine here: 200 bytes is under the 10 KiB CPI
@@ -31,6 +33,17 @@ pub struct Initialize<'info> {
         bump
     )]
     pub token: Box<InterfaceAccount<'info, Token>>,
+    /// This program's ProgramData account. Checking its upgrade authority
+    /// stops anyone else from initializing first and choosing the Ethereum
+    /// bridge the program trusts.
+    #[account(
+        seeds = [crate::ID.as_ref()],
+        bump,
+        seeds::program = bpf_loader_upgradeable::ID,
+        constraint = program_data.upgrade_authority_address == Some(payer.key())
+            @ NoriSolTokenBridgeError::NotUpgradeAuthority,
+    )]
+    pub program_data: Account<'info, ProgramData>,
     pub system_program: Program<'info, System>,
     pub token_program: Interface<'info, TokenInterface>,
 }

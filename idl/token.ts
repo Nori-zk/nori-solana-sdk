@@ -28,6 +28,9 @@ export type Token = {
       "accounts": [
         {
           "name": "payer",
+          "docs": [
+            "Must be the program's upgrade authority; becomes the stored `authority`."
+          ],
           "writable": true,
           "signer": true
         },
@@ -64,6 +67,92 @@ export type Token = {
                 ]
               }
             ]
+          }
+        },
+        {
+          "name": "programData",
+          "docs": [
+            "This program's ProgramData account. Checking its upgrade authority",
+            "stops anyone else from initializing first and choosing the Ethereum",
+            "bridge the program trusts."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  200,
+                  83,
+                  37,
+                  237,
+                  171,
+                  36,
+                  198,
+                  186,
+                  196,
+                  212,
+                  31,
+                  85,
+                  79,
+                  105,
+                  171,
+                  10,
+                  229,
+                  26,
+                  180,
+                  143,
+                  43,
+                  179,
+                  173,
+                  176,
+                  25,
+                  95,
+                  161,
+                  105,
+                  127,
+                  34,
+                  196,
+                  233
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                2,
+                168,
+                246,
+                145,
+                78,
+                136,
+                161,
+                176,
+                226,
+                16,
+                21,
+                62,
+                247,
+                99,
+                174,
+                43,
+                0,
+                194,
+                185,
+                61,
+                22,
+                193,
+                36,
+                210,
+                192,
+                83,
+                122,
+                16,
+                4,
+                128,
+                0,
+                0
+              ]
+            }
           }
         },
         {
@@ -426,6 +515,11 @@ export type Token = {
       "code": 6016,
       "name": "invalidDepositWitness",
       "msg": "Deposit witness is malformed"
+    },
+    {
+      "code": 6017,
+      "name": "notUpgradeAuthority",
+      "msg": "Signer is not the program's upgrade authority"
     }
   ],
   "types": [

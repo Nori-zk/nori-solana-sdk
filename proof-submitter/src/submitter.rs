@@ -10,7 +10,9 @@ use anchor_lang::{
 };
 use solana_compute_budget_interface::ComputeBudgetInstruction;
 use solana_keypair::Keypair;
-use solana_loader_v3_interface::{instruction as loader_v3, state::UpgradeableLoaderState};
+use solana_loader_v3_interface::{
+    get_program_data_address, instruction as loader_v3, state::UpgradeableLoaderState,
+};
 use solana_message::{Message, VersionedMessage};
 use solana_rpc_client::nonblocking::rpc_client::RpcClient;
 use solana_signature::Signature;
@@ -124,7 +126,14 @@ impl SolanaProofSubmitter {
         .0
     }
 
+    /// The program's ProgramData account (upgradeable loader PDA), which
+    /// holds its upgrade authority.
+    pub fn program_data_address(&self) -> Pubkey {
+        get_program_data_address(&self.program_id)
+    }
+
     /// The `initialize` instruction (one-off bridge setup; see DEPLOYMENT.md).
+    /// The payer must be the program's upgrade authority.
     pub fn build_initialize_instruction(
         &self,
         init_values: token::state::NoriSolTokenBridgeInit,
@@ -136,6 +145,7 @@ impl SolanaProofSubmitter {
                 payer: self.payer.pubkey(),
                 token: self.mint_address(),
                 state: self.state_address(),
+                program_data: self.program_data_address(),
                 system_program: system_program::ID,
                 token_program: anchor_spl::token::ID,
             }

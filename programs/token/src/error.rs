@@ -49,4 +49,10 @@ pub enum NoriSolTokenBridgeError {
     WitnessIndexOutsideProofQueueBatch,
     #[msg("Deposit witness is malformed")]
     InvalidDepositWitness,
+
+    // ================================================================
+    // initialize (6017)
+    // ================================================================
+    #[msg("Signer is not the program's upgrade authority")]
+    NotUpgradeAuthority,
 }

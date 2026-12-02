@@ -48,6 +48,8 @@ export const TOKEN_ERROR__PROOF_QUEUE_BATCH_ROOT_MISMATCH = 0x177e; // 6014
 export const TOKEN_ERROR__WITNESS_INDEX_OUTSIDE_PROOF_QUEUE_BATCH = 0x177f; // 6015
 /** InvalidDepositWitness: Deposit witness is malformed */
 export const TOKEN_ERROR__INVALID_DEPOSIT_WITNESS = 0x1780; // 6016
+/** NotUpgradeAuthority: Signer is not the program's upgrade authority */
+export const TOKEN_ERROR__NOT_UPGRADE_AUTHORITY = 0x1781; // 6017
 
 export type TokenError =
     | typeof TOKEN_ERROR__COMMITMENT_MISMATCH
@@ -60,6 +62,7 @@ export type TokenError =
     | typeof TOKEN_ERROR__LOCKED_AMOUNT_OVERFLOW
     | typeof TOKEN_ERROR__MINTED_EXCEEDS_LOCKED
     | typeof TOKEN_ERROR__NOT_TOKEN_BRIDGE_REQUEST
+    | typeof TOKEN_ERROR__NOT_UPGRADE_AUTHORITY
     | typeof TOKEN_ERROR__PROOF_QUEUE_BATCH_ACCOUNT_MISMATCH
     | typeof TOKEN_ERROR__PROOF_QUEUE_BATCH_ROOT_MISMATCH
     | typeof TOKEN_ERROR__PROOF_VERIFICATION_FAILED
@@ -79,6 +82,7 @@ const tokenErrorMessages: Record<TokenError, string> = {
         [TOKEN_ERROR__LOCKED_AMOUNT_OVERFLOW]: `Locked amount does not fit in a u64 token amount`,
         [TOKEN_ERROR__MINTED_EXCEEDS_LOCKED]: `locked_so_far is less than minted_so_far; this would cause a negative mint amount`,
         [TOKEN_ERROR__NOT_TOKEN_BRIDGE_REQUEST]: `VerifiedRequest is not a proof of state for the token bridge contract`,
+        [TOKEN_ERROR__NOT_UPGRADE_AUTHORITY]: `Signer is not the program's upgrade authority`,
         [TOKEN_ERROR__PROOF_QUEUE_BATCH_ACCOUNT_MISMATCH]: `Proof queue batch account is not the PDA for the next proof queue batch index`,
         [TOKEN_ERROR__PROOF_QUEUE_BATCH_ROOT_MISMATCH]: `Witness root does not match the committed proof queue batch root`,
         [TOKEN_ERROR__PROOF_VERIFICATION_FAILED]: `SP1 Groth16 proof verification failed`,

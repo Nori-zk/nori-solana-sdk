@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { address, generateKeyPairSigner, getAddressEncoder } from '@solana/kit';
+import { type Address, address, generateKeyPairSigner, getAddressEncoder, getProgramDerivedAddress } from '@solana/kit';
 import { request_witness } from '@nori-zk/ethereum-solana-proof-queue-utils-glam';
 import { getBytes, hexlify, sha256, toBeHex } from 'ethers';
 import { firstValueFrom } from 'rxjs';
@@ -25,27 +25,52 @@ import { airdrop, connectTo, landed, setAccount, validator, WAIT_MS, WS_URL } fr
 /** The Nori program, as `cargo build-sbf` builds it. */
 const PROGRAM_SO = new URL('../../../../target/deploy/token.so', import.meta.url);
 
-/** The loader a program planted as one executable account runs under. */
-const BPF_LOADER_2 = address('BPFLoader2111111111111111111111111111111111');
+/** The upgradeable loader. `initialize` reads the program's upgrade authority from its ProgramData account. */
+const BPF_LOADER_UPGRADEABLE = address('BPFLoaderUpgradeab1e11111111111111111111111');
+
+/**
+ * Plants the Nori program as the upgradeable loader lays it out: the program
+ * account points at its ProgramData, which holds the upgrade authority and the ELF.
+ *
+ * @param upgradeAuthority The program's upgrade authority.
+ */
+async function plantProgram(upgradeAuthority: Address) {
+    const addressBytes = getAddressEncoder();
+    const [programData] = await getProgramDerivedAddress({
+        programAddress: BPF_LOADER_UPGRADEABLE,
+        seeds: [addressBytes.encode(TOKEN_PROGRAM_ADDRESS)],
+    });
+    const u32 = (value: number) => new Uint8Array(new Uint32Array([value]).buffer);
+    // UpgradeableLoaderState::ProgramData { slot: 0, upgrade_authority_address: Some(upgradeAuthority) }, then the ELF.
+    const programDataHeader = [...u32(3), ...new Uint8Array(8), 1, ...addressBytes.encode(upgradeAuthority)];
+    await setAccount(programData, BPF_LOADER_UPGRADEABLE, new Uint8Array([...programDataHeader, ...readFileSync(PROGRAM_SO)]));
+    // UpgradeableLoaderState::Program { programdata_address }
+    await setAccount(
+        TOKEN_PROGRAM_ADDRESS,
+        BPF_LOADER_UPGRADEABLE,
+        new Uint8Array([...u32(2), ...addressBytes.encode(programData)]),
+        true
+    );
+}
 
 /** What the deposit locked on Ethereum, in the bridged token's units. */
 const LOCKED_SO_FAR = 1_000n;
 
 /**
  * Makes sure the Nori program runs on the validator and its bridge is
- * initialized: the program is planted at its address, and `initialize` sent
- * through the signer transaction machine, only when they are not there yet.
+ * initialized. When the bridge state is not there yet, the program is planted
+ * with a fresh upgrade authority, which sends `initialize` through the signer
+ * transaction machine.
  *
  * @param connections The connections.
  * @returns The Ethereum token bridge address the bridge was initialized with, 0x-prefixed.
  */
 async function bridgeOn(connections: Connections): Promise<string> {
-    const program = await validator.getAccountInfo(TOKEN_PROGRAM_ADDRESS, { encoding: 'base64' }).send();
-    if (program.value === null) await setAccount(TOKEN_PROGRAM_ADDRESS, BPF_LOADER_2, readFileSync(PROGRAM_SO), true);
-
     const state = await firstValueFrom(stateAddress$());
     if ((await validator.getAccountInfo(state, { encoding: 'base64' }).send()).value === null) {
+        // Only the program's upgrade authority can initialize.
         const authority = await generateKeyPairSigner();
+        await plantProgram(authority.address);
         await landed(connections, await airdrop(authority.address));
         const initialize = createSolanaSignerTransactionMachine(
             connections,
