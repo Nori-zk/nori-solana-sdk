@@ -17,3 +17,6 @@ clap = { version = "4", features = ["derive", "env"] }
 dotenvy = { workspace = true }
 solana-rpc-client = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[dev-dependencies]
+bytemuck = { workspace = true }

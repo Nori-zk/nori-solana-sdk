@@ -2510,6 +2510,7 @@ dependencies = [
  "alloy-primitives",
  "anchor-lang",
  "anyhow",
+ "bytemuck",
  "clap",
  "dotenvy",
  "nori-elf",

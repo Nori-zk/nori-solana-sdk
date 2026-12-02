@@ -6,8 +6,10 @@
 
 use alloy_primitives::B256;
 use anchor_lang::{
-    prelude::Pubkey, solana_program::instruction::Instruction, solana_program::system_program,
-    InstructionData, ToAccountMetas,
+    prelude::{ProgramData, Pubkey},
+    solana_program::instruction::Instruction,
+    solana_program::system_program,
+    AccountDeserialize, InstructionData, ToAccountMetas,
 };
 use solana_compute_budget_interface::ComputeBudgetInstruction;
 use solana_keypair::Keypair;
@@ -64,13 +66,15 @@ pub enum SubmitterError {
     Rpc(#[from] solana_rpc_client_api::client_error::Error),
     #[error("bridge state account data is {len} bytes, expected at least {expected}")]
     StateAccountData { len: usize, expected: usize },
+    #[error("not an upgradeable program's ProgramData account: {0}")]
+    ProgramData(String),
     #[error("proof is for program vkey {proof}, but the bridge verifies against {bridge}")]
     VkeyMismatch { proof: B256, bridge: B256 },
 }
 
 /// An instruction only the bridge authority can send (`accept_authority`:
 /// the pending authority). The submitter's payer signs it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthorityCall {
     ProposeVkUpdate { new_vk: [u8; 32] },
     ExecuteVkUpdate,
@@ -260,18 +264,12 @@ impl SolanaProofSubmitter {
 
     /// Read the bridge state account.
     pub async fn fetch_state(&self) -> Result<NoriSolTokenBridge, SubmitterError> {
-        let client = RpcClient::new(self.rpc_url.clone());
-        let account = client.get_account(&self.state_address()).await?;
-        // 8-byte Anchor discriminator, then the zero-copy state struct.
-        let expected = 8 + std::mem::size_of::<NoriSolTokenBridge>();
-        let data = account
-            .data
-            .get(8..expected)
-            .ok_or(SubmitterError::StateAccountData {
-                len: account.data.len(),
-                expected,
-            })?;
-        Ok(bytemuck::pod_read_unaligned(data))
+        fetch_bridge_state(&RpcClient::new(self.rpc_url.clone()), &self.program_id).await
+    }
+
+    /// The program's upgrade authority; see [`fetch_upgrade_authority`].
+    pub async fn fetch_upgrade_authority(&self) -> Result<Option<Pubkey>, SubmitterError> {
+        fetch_upgrade_authority(&RpcClient::new(self.rpc_url.clone()), &self.program_id).await
     }
 
     /// An authority-only instruction, signed by the payer.
@@ -432,6 +430,42 @@ impl SolanaProofSubmitter {
             cu_consumed,
         })
     }
+}
+
+/// Read the bridge state account of `program_id`.
+pub async fn fetch_bridge_state(
+    client: &RpcClient,
+    program_id: &Pubkey,
+) -> Result<NoriSolTokenBridge, SubmitterError> {
+    let (state, _bump) = Pubkey::find_program_address(
+        &[token::constants::NORI_SOL_TOKEN_BRIDGE_STATE_SEED],
+        program_id,
+    );
+    let account = client.get_account(&state).await?;
+    // 8-byte Anchor discriminator, then the zero-copy state struct.
+    let expected = 8 + std::mem::size_of::<NoriSolTokenBridge>();
+    let data = account
+        .data
+        .get(8..expected)
+        .ok_or(SubmitterError::StateAccountData {
+            len: account.data.len(),
+            expected,
+        })?;
+    Ok(bytemuck::pod_read_unaligned(data))
+}
+
+/// The upgrade authority in `program_id`'s ProgramData account; `None` for a
+/// program deployed as final.
+pub async fn fetch_upgrade_authority(
+    client: &RpcClient,
+    program_id: &Pubkey,
+) -> Result<Option<Pubkey>, SubmitterError> {
+    let account = client
+        .get_account(&get_program_data_address(program_id))
+        .await?;
+    let program_data = ProgramData::try_deserialize(&mut &account.data[..])
+        .map_err(|e| SubmitterError::ProgramData(e.to_string()))?;
+    Ok(program_data.upgrade_authority_address)
 }
 
 /// Fetch the compute units a confirmed transaction consumed. Best-effort:

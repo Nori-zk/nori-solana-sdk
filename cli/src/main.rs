@@ -7,13 +7,16 @@ use alloy_primitives::{hex, Address, B256};
 use anchor_lang::prelude::Pubkey;
 use anyhow::{bail, ensure, Context, Result};
 use clap::{Args, Parser, Subcommand};
-use proof_submitter::{load_update_proof, read_keypair_file, SolanaProofSubmitter};
+use proof_submitter::{
+    fetch_bridge_state, fetch_upgrade_authority, load_update_proof, read_keypair_file,
+    AuthorityCall, SolanaProofSubmitter,
+};
 use solana_rpc_client::nonblocking::rpc_client::RpcClient;
 use std::{
     io::{BufRead, Write},
     path::PathBuf,
 };
-use token::state::NoriSolTokenBridgeInit;
+use token::state::{NoriSolTokenBridge, NoriSolTokenBridgeInit};
 
 const LAMPORTS_PER_SOL: f64 = 1_000_000_000.0;
 
@@ -32,7 +35,21 @@ enum Command {
     /// Send the one-off `initialize` to an already deployed token program:
     /// creates the bridge state PDA and the token mint and pins the init
     /// values (DEPLOYMENT.md §6). It cannot be repeated for a program id.
+    /// Only the program's upgrade authority can send it.
     Initialize(InitializeArgs),
+    /// Print the bridge's vkey and authority, with anything pending.
+    ShowState(ShowStateArgs),
+    /// Authority: propose a new vkey for `update`; with `--execute`, switch
+    /// to it in the same transaction (allowed while the delay is zero).
+    ProposeVk(ProposeVkArgs),
+    /// Authority: switch `update` to the pending vkey.
+    ExecuteVk(AuthorityArgs),
+    /// Authority: drop the pending vkey.
+    CancelVk(AuthorityArgs),
+    /// Authority: name the key that may take over the authority.
+    TransferAuthority(TransferAuthorityArgs),
+    /// Pending authority: take over the authority.
+    AcceptAuthority(AuthorityArgs),
 }
 
 /// RPC endpoint, payer and program. Each flag falls back to the env var the
@@ -49,8 +66,9 @@ struct Connection {
     )]
     rpc_url: String,
 
-    /// Payer keypair file (Solana CLI `id.json` format). Pays rent and fees
-    /// and becomes the bridge state's `authority`.
+    /// Signer keypair file (Solana CLI `id.json` format); pays the fees.
+    /// For `initialize`, the program's upgrade authority, which becomes the
+    /// bridge's `authority`.
     #[arg(short = 'k', long, env = "SOLANA_PAYER_KEYPAIR_PATH")]
     keypair: PathBuf,
 
@@ -124,6 +142,79 @@ struct InitializeArgs {
     yes: bool,
 }
 
+/// The bridge to read.
+#[derive(Args)]
+struct ShowStateArgs {
+    /// Solana JSON-RPC endpoint.
+    #[arg(
+        short = 'u',
+        long = "url",
+        env = "SOLANA_RPC_NETWORK_URL",
+        hide_env_values = true
+    )]
+    rpc_url: String,
+
+    /// Deployed token program id.
+    #[arg(long, env = "NORI_SOL_TOKEN_PROGRAM_ID", default_value_t = token::id())]
+    program_id: Pubkey,
+}
+
+/// Connection plus the send controls every authority command shares.
+#[derive(Args)]
+struct AuthorityArgs {
+    #[command(flatten)]
+    connection: Connection,
+
+    /// Run the checks and print the summary without sending.
+    #[arg(long)]
+    dry_run: bool,
+
+    /// Send without the confirmation prompt.
+    #[arg(short = 'y', long)]
+    yes: bool,
+}
+
+#[derive(Args)]
+struct ProposeVkArgs {
+    #[command(flatten)]
+    authority: AuthorityArgs,
+
+    /// The new vkey (SP1 program vkey hash).
+    #[arg(long, value_name = "HEX32", required_unless_present = "proof")]
+    vk: Option<B256>,
+
+    /// Take the new vkey from this proof JSON instead.
+    #[arg(long, value_name = "PATH", conflicts_with = "vk")]
+    proof: Option<PathBuf>,
+
+    /// Also execute it in the same transaction.
+    #[arg(long)]
+    execute: bool,
+}
+
+impl ProposeVkArgs {
+    fn new_vk(&self) -> Result<B256> {
+        match (&self.vk, &self.proof) {
+            (Some(vk), _) => Ok(*vk),
+            (None, Some(path)) => Ok(load_update_proof(path)
+                .with_context(|| format!("loading {}", path.display()))?
+                .program_vkey
+                .into()),
+            (None, None) => bail!("--vk or --proof is required"),
+        }
+    }
+}
+
+#[derive(Args)]
+struct TransferAuthorityArgs {
+    #[command(flatten)]
+    authority: AuthorityArgs,
+
+    /// The key that may accept the authority.
+    #[arg(long, value_name = "PUBKEY")]
+    new_authority: Pubkey,
+}
+
 impl InitializeArgs {
     fn init_values(&self) -> Result<NoriSolTokenBridgeInit> {
         let Some(path) = &self.proof else {
@@ -163,18 +254,146 @@ async fn main() -> Result<()> {
     dotenvy::dotenv().ok();
     match Cli::parse().command {
         Command::Initialize(args) => initialize(args).await,
+        Command::ShowState(args) => show_state(args).await,
+        Command::ProposeVk(args) => {
+            let new_vk = args.new_vk()?;
+            let mut calls = vec![AuthorityCall::ProposeVkUpdate { new_vk: new_vk.0 }];
+            if args.execute {
+                calls.push(AuthorityCall::ExecuteVkUpdate);
+            }
+            send_authority(args.authority, &calls, &format!("new vkey {new_vk}")).await
+        }
+        Command::ExecuteVk(args) => {
+            send_authority(
+                args,
+                &[AuthorityCall::ExecuteVkUpdate],
+                "execute pending vkey",
+            )
+            .await
+        }
+        Command::CancelVk(args) => {
+            send_authority(
+                args,
+                &[AuthorityCall::CancelVkUpdate],
+                "cancel pending vkey",
+            )
+            .await
+        }
+        Command::TransferAuthority(args) => {
+            let new_authority = args.new_authority;
+            send_authority(
+                args.authority,
+                &[AuthorityCall::TransferAuthority { new_authority }],
+                &format!("hand authority to {new_authority} (it must accept)"),
+            )
+            .await
+        }
+        Command::AcceptAuthority(args) => {
+            send_authority(args, &[AuthorityCall::AcceptAuthority], "accept authority").await
+        }
+    }
+}
+
+async fn show_state(args: ShowStateArgs) -> Result<()> {
+    let client = RpcClient::new(args.rpc_url.clone());
+    let endpoint = redact_query(&args.rpc_url);
+    let state = fetch_bridge_state(&client, &args.program_id)
+        .await
+        .with_context(|| format!("reading the bridge state from {endpoint}"))?;
+    let upgrade_authority = fetch_upgrade_authority(&client, &args.program_id)
+        .await
+        .with_context(|| format!("reading the program's upgrade authority from {endpoint}"))?;
+    println!("{}", describe_state(&state, upgrade_authority));
+    Ok(())
+}
+
+/// The vkey and authority part of the bridge state, for the operator.
+fn describe_state(state: &NoriSolTokenBridge, upgrade_authority: Option<Pubkey>) -> String {
+    let mut lines = vec![
+        format!("nori_bridge_vk      {}", B256::from(state.nori_bridge_vk)),
+        format!("authority           {}", state.authority),
+        format!(
+            "upgrade authority   {}",
+            upgrade_authority.map_or("none (final)".into(), |key| key.to_string())
+        ),
+        format!("latest_head         {}", state.latest_head),
+        format!("queue_cursor        {}", state.queue_cursor),
+    ];
+    if state.pending_nori_bridge_vk != [0; 32] {
+        lines.push(format!(
+            "pending vkey        {} (executable from unix time {})",
+            B256::from(state.pending_nori_bridge_vk),
+            state.pending_vk_activation_ts
+        ));
+    }
+    if state.pending_authority != Pubkey::default() {
+        lines.push(format!("pending authority   {}", state.pending_authority));
+    }
+    lines.join("\n")
+}
+
+/// Print the current state and `what`, confirm, then send `calls` signed by
+/// the keypair.
+async fn send_authority(args: AuthorityArgs, calls: &[AuthorityCall], what: &str) -> Result<()> {
+    let AuthorityArgs {
+        connection,
+        dry_run,
+        yes,
+    } = args;
+    let submitter = connection.submitter()?;
+    let endpoint = redact_query(submitter.rpc_url()).to_string();
+    let state = submitter
+        .fetch_state()
+        .await
+        .with_context(|| format!("reading the bridge state from {endpoint}"))?;
+    let upgrade_authority = submitter.fetch_upgrade_authority().await?;
+
+    println!(
+        "Nori bridge on {endpoint}, program {}",
+        submitter.program_id()
+    );
+    println!("{}", describe_state(&state, upgrade_authority));
+    let signer = submitter.payer_pubkey();
+    println!("signer              {signer}");
+    println!("action              {what}");
+    // The program refuses these too; checking first gives a readable error.
+    let (role, allowed) = if calls == [AuthorityCall::AcceptAuthority] {
+        ("pending authority", state.pending_authority)
+    } else {
+        ("authority", state.authority)
+    };
+    ensure!(signer == allowed, "{signer} is not the bridge's {role}");
+
+    if dry_run {
+        println!("dry run: not sent");
+        return Ok(());
+    }
+    if !yes && !confirm("Send?")? {
+        bail!("aborted");
+    }
+    let result = submitter
+        .submit_authority(calls)
+        .await
+        .context("transaction failed")?;
+    println!("tx {}", result.tx_hash);
+    Ok(())
+}
+
+impl Connection {
+    fn submitter(&self) -> Result<SolanaProofSubmitter> {
+        let payer = read_keypair_file(&self.keypair.to_string_lossy())?;
+        Ok(SolanaProofSubmitter::new(
+            self.rpc_url.clone(),
+            payer,
+            self.program_id,
+        ))
     }
 }
 
 async fn initialize(args: InitializeArgs) -> Result<()> {
     let init_values = args.init_values()?;
-    let Connection {
-        rpc_url,
-        keypair,
-        program_id,
-    } = args.connection;
-    let payer = read_keypair_file(&keypair.to_string_lossy())?;
-    let submitter = SolanaProofSubmitter::new(rpc_url, payer, program_id);
+    let submitter = args.connection.submitter()?;
+    let program_id = submitter.program_id();
     let client = RpcClient::new(submitter.rpc_url().to_string());
     let (state, mint, payer) = (
         submitter.state_address(),
@@ -197,13 +416,21 @@ async fn initialize(args: InitializeArgs) -> Result<()> {
     if accounts[1].is_some() {
         bail!("already initialized: bridge state {state} exists on {endpoint}");
     }
+    let upgrade_authority = fetch_upgrade_authority(&client, &program_id)
+        .await
+        .with_context(|| format!("reading the program's upgrade authority from {endpoint}"))?;
+    ensure!(
+        upgrade_authority == Some(payer),
+        "{payer} is not the program's upgrade authority ({}); only it can initialize",
+        upgrade_authority.map_or("none, deployed as final".into(), |key| key.to_string()),
+    );
     let balance = client.get_balance(&payer).await?;
 
     println!("Nori bridge initialize");
     println!("  rpc                             {endpoint}");
     println!("  program                         {program_id}");
     println!(
-        "  payer / authority               {payer} ({} SOL)",
+        "  payer / upgrade authority       {payer} ({} SOL)",
         balance as f64 / LAMPORTS_PER_SOL
     );
     println!("  state PDA                       {state}");
@@ -302,7 +529,61 @@ mod tests {
         argv.extend(extra);
         Cli::try_parse_from(argv).map(|cli| match cli.command {
             Command::Initialize(args) => args,
+            _ => unreachable!("parsed initialize"),
         })
+    }
+
+    fn parse_propose_vk(extra: &[&str]) -> Result<ProposeVkArgs, clap::Error> {
+        let mut argv = vec!["nori-cli", "propose-vk"];
+        argv.extend(CONNECTION);
+        argv.extend(extra);
+        Cli::try_parse_from(argv).map(|cli| match cli.command {
+            Command::ProposeVk(args) => args,
+            _ => unreachable!("parsed propose-vk"),
+        })
+    }
+
+    #[test]
+    fn propose_vk_takes_a_vkey_or_a_proofs_vkey() {
+        let vk = "0x00e51197676aceacae2d0b4810c9f421b5b47a86b55031dcbe034ef4cee2a6a7";
+        let args = parse_propose_vk(&["--vk", vk, "--execute"]).unwrap();
+        assert_eq!(args.new_vk().unwrap(), vk.parse::<B256>().unwrap());
+        assert!(args.execute);
+
+        let args = parse_propose_vk(&["--proof", FIRST_PROOF]).unwrap();
+        assert_eq!(
+            args.new_vk().unwrap(),
+            B256::from(load_update_proof(FIRST_PROOF).unwrap().program_vkey)
+        );
+        assert!(!args.execute);
+
+        let err = parse_propose_vk(&[]).err().unwrap();
+        assert_eq!(err.kind(), ErrorKind::MissingRequiredArgument);
+        let err = parse_propose_vk(&["--vk", vk, "--proof", FIRST_PROOF])
+            .err()
+            .unwrap();
+        assert_eq!(err.kind(), ErrorKind::ArgumentConflict);
+    }
+
+    #[test]
+    fn describe_state_shows_pending_changes_only_when_set() {
+        use bytemuck::Zeroable;
+        let mut state = NoriSolTokenBridge::zeroed();
+        state.authority = Pubkey::new_from_array([1; 32]);
+        let quiet = describe_state(&state, None);
+        assert!(quiet.contains("none (final)"));
+        assert!(!quiet.contains("pending"));
+
+        state.pending_nori_bridge_vk = [2; 32];
+        state.pending_vk_activation_ts = 1_800_000_000;
+        state.pending_authority = Pubkey::new_from_array([3; 32]);
+        let pending = describe_state(&state, Some(state.authority));
+        assert!(pending.contains(&format!("pending vkey        {}", B256::from([2u8; 32]))));
+        assert!(pending.contains("executable from unix time 1800000000"));
+        assert!(pending.contains(&format!(
+            "pending authority   {}",
+            Pubkey::new_from_array([3; 32])
+        )));
     }
 
     #[test]
