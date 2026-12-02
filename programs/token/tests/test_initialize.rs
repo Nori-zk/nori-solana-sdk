@@ -130,6 +130,11 @@ async fn upgrade_authority_initializes() {
         state_state.eth_token_bridge_address,
         <[u8; 20]>::from(init.eth_token_bridge_address)
     );
+    assert_eq!(state_state.pending_nori_bridge_vk, [0; 32]);
+    assert_eq!(state_state.pending_vk_activation_ts, 0);
+    assert_eq!(state_state.pending_authority, Pubkey::default());
+    assert_eq!(state_state.reserved, [0; 128]);
+    assert_eq!(state_account.data.len(), 8 + 392);
 }
 
 #[tokio::test]

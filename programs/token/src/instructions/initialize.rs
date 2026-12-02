@@ -9,7 +9,7 @@ pub struct Initialize<'info> {
     /// Must be the program's upgrade authority; becomes the stored `authority`.
     #[account(mut)]
     pub payer: Signer<'info>,
-    // init via CPI is fine here: 200 bytes is under the 10 KiB CPI
+    // init via CPI is fine here: 400 bytes is under the 10 KiB CPI
     // creation limit; the loader then initializes the zero-copy state in
     // place (see state.rs).
     #[account(

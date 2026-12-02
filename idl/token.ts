@@ -655,6 +655,45 @@ export type Token = {
           {
             "name": "proofQueueBatchCount",
             "type": "u64"
+          },
+          {
+            "name": "pendingNoriBridgeVk",
+            "docs": [
+              "Vkey the authority has proposed; all zero when none is pending."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "pendingVkActivationTs",
+            "docs": [
+              "Unix time from which the pending vkey can be executed."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "pendingAuthority",
+            "docs": [
+              "Key the authority is being handed to; `Pubkey::default()` when none."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "reserved",
+            "docs": [
+              "Room for later fields without resizing the account. Stays zero, so a",
+              "field carved out of it must read zero as \"unset\"."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                128
+              ]
+            }
           }
         ]
       }

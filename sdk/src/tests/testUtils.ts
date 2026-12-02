@@ -421,6 +421,10 @@ export async function createFakeSolanaRpc(
                     ethTokenBridgeAddress: new Uint8Array(20),
                     queueCursor: batches.at(-1)?.outputQueueCursor ?? 0n,
                     proofQueueBatchCount: BigInt(batches.length),
+                    pendingNoriBridgeVk: new Uint8Array(32),
+                    pendingVkActivationTs: 0n,
+                    pendingAuthority: TOKEN_PROGRAM_ADDRESS,
+                    reserved: new Uint8Array(128),
                 })
             )
         );

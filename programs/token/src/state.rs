@@ -31,7 +31,19 @@ pub struct NoriSolTokenBridge {
     pub eth_token_bridge_address: [u8; 20],
     pub queue_cursor: u64,
     pub proof_queue_batch_count: u64,
+    /// Vkey the authority has proposed; all zero when none is pending.
+    pub pending_nori_bridge_vk: [u8; 32],
+    /// Unix time from which the pending vkey can be executed.
+    pub pending_vk_activation_ts: i64,
+    /// Key the authority is being handed to; `Pubkey::default()` when none.
+    pub pending_authority: Pubkey,
+    /// Room for later fields without resizing the account. Stays zero, so a
+    /// field carved out of it must read zero as "unset".
+    pub reserved: [u8; 128],
 }
+
+// Account size is part of the deployed layout: change it deliberately.
+const _: () = assert!(std::mem::size_of::<NoriSolTokenBridge>() == 392);
 
 /// Instruction arguments for `initialize` (~120 bytes — fine on stack).
 /// Written into the zeroed state account field by field.
@@ -59,6 +71,10 @@ impl NoriSolTokenBridge {
         self.eth_token_bridge_address = init.eth_token_bridge_address.into();
         self.queue_cursor = init.queue_cursor;
         self.proof_queue_batch_count = 0;
+        self.pending_nori_bridge_vk = [0; 32];
+        self.pending_vk_activation_ts = 0;
+        self.pending_authority = Pubkey::default();
+        self.reserved = [0; 128];
     }
 
     /// Applies the update's commitments. When the update's batch drained at

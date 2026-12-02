@@ -19,6 +19,8 @@ import {
     getAddressEncoder,
     getBytesDecoder,
     getBytesEncoder,
+    getI64Decoder,
+    getI64Encoder,
     getStructDecoder,
     getStructEncoder,
     getU64Decoder,
@@ -57,6 +59,17 @@ export type NoriSolTokenBridge = {
     ethTokenBridgeAddress: ReadonlyUint8Array;
     queueCursor: bigint;
     proofQueueBatchCount: bigint;
+    /** Vkey the authority has proposed; all zero when none is pending. */
+    pendingNoriBridgeVk: ReadonlyUint8Array;
+    /** Unix time from which the pending vkey can be executed. */
+    pendingVkActivationTs: bigint;
+    /** Key the authority is being handed to; `Pubkey::default()` when none. */
+    pendingAuthority: Address;
+    /**
+     * Room for later fields without resizing the account. Stays zero, so a
+     * field carved out of it must read zero as "unset".
+     */
+    reserved: ReadonlyUint8Array;
 };
 
 export type NoriSolTokenBridgeArgs = {
@@ -69,6 +82,17 @@ export type NoriSolTokenBridgeArgs = {
     ethTokenBridgeAddress: ReadonlyUint8Array;
     queueCursor: number | bigint;
     proofQueueBatchCount: number | bigint;
+    /** Vkey the authority has proposed; all zero when none is pending. */
+    pendingNoriBridgeVk: ReadonlyUint8Array;
+    /** Unix time from which the pending vkey can be executed. */
+    pendingVkActivationTs: number | bigint;
+    /** Key the authority is being handed to; `Pubkey::default()` when none. */
+    pendingAuthority: Address;
+    /**
+     * Room for later fields without resizing the account. Stays zero, so a
+     * field carved out of it must read zero as "unset".
+     */
+    reserved: ReadonlyUint8Array;
 };
 
 /** Gets the encoder for {@link NoriSolTokenBridgeArgs} account data. */
@@ -88,6 +112,10 @@ export function getNoriSolTokenBridgeEncoder(): FixedSizeEncoder<NoriSolTokenBri
             ['ethTokenBridgeAddress', fixEncoderSize(getBytesEncoder(), 20)],
             ['queueCursor', getU64Encoder()],
             ['proofQueueBatchCount', getU64Encoder()],
+            ['pendingNoriBridgeVk', fixEncoderSize(getBytesEncoder(), 32)],
+            ['pendingVkActivationTs', getI64Encoder()],
+            ['pendingAuthority', getAddressEncoder()],
+            ['reserved', fixEncoderSize(getBytesEncoder(), 128)],
         ]),
         (value) => ({
             ...value,
@@ -109,6 +137,10 @@ export function getNoriSolTokenBridgeDecoder(): FixedSizeDecoder<NoriSolTokenBri
         ['ethTokenBridgeAddress', fixDecoderSize(getBytesDecoder(), 20)],
         ['queueCursor', getU64Decoder()],
         ['proofQueueBatchCount', getU64Decoder()],
+        ['pendingNoriBridgeVk', fixDecoderSize(getBytesDecoder(), 32)],
+        ['pendingVkActivationTs', getI64Decoder()],
+        ['pendingAuthority', getAddressDecoder()],
+        ['reserved', fixDecoderSize(getBytesDecoder(), 128)],
     ]);
 }
 
@@ -191,5 +223,5 @@ export async function fetchAllMaybeNoriSolTokenBridge(
 }
 
 export function getNoriSolTokenBridgeSize(): number {
-    return 200;
+    return 400;
 }
