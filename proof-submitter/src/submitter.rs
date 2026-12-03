@@ -20,7 +20,7 @@ use solana_message::{Message, VersionedMessage};
 use solana_rpc_client::nonblocking::rpc_client::RpcClient;
 use solana_signature::Signature;
 use solana_signer::Signer;
-use solana_transaction::versioned::VersionedTransaction;
+use solana_transaction::{versioned::VersionedTransaction, InstructionError, TransactionError};
 use solana_transaction_status_client_types::{
     option_serializer::OptionSerializer, UiTransactionEncoding,
 };
@@ -70,7 +70,16 @@ pub enum SubmitterError {
     ProgramData(String),
     #[error("proof is for program vkey {proof}, but the bridge verifies against {bridge}")]
     VkeyMismatch { proof: B256, bridge: B256 },
+    #[error(
+        "the program rejected the proof: it does not verify against the bridge's vkey \
+         {bridge_vk}; if the vkey was just rotated, check the prover runs the matching ELF"
+    )]
+    ProofRejected { bridge_vk: B256 },
 }
+
+/// Custom error code `update` returns when the Groth16 proof does not verify
+/// (`NoriSolTokenBridgeError::ProofVerificationFailed`).
+const PROOF_VERIFICATION_FAILED: u32 = 6000;
 
 /// An instruction only the bridge authority can send (`accept_authority`:
 /// the pending authority). The submitter's payer signs it.
@@ -258,8 +267,24 @@ impl SolanaProofSubmitter {
         state: &NoriSolTokenBridge,
     ) -> Result<SolanaTransactionResult, SubmitterError> {
         let instructions = self.build_update_instructions(proof, state.proof_queue_batch_count);
-        self.send_instructions_with_signers(instructions, &[], "update")
-            .await
+        let sent = self
+            .send_instructions_with_signers(instructions, &[], "update")
+            .await;
+        match sent {
+            Err(SubmitterError::Rpc(error)) if is_proof_rejection(&error) => {
+                // Name the vkey the program checked against. A rotation can
+                // land between the earlier state read and the send, so read
+                // it again.
+                let bridge_vk = match self.fetch_state().await {
+                    Ok(now) => now.nori_bridge_vk,
+                    Err(_) => state.nori_bridge_vk,
+                };
+                Err(SubmitterError::ProofRejected {
+                    bridge_vk: bridge_vk.into(),
+                })
+            }
+            other => other,
+        }
     }
 
     /// Read the bridge state account.
@@ -430,6 +455,18 @@ impl SolanaProofSubmitter {
             cu_consumed,
         })
     }
+}
+
+/// Whether `update` failed because the program rejected the proof itself,
+/// rather than for continuity or a transport problem.
+fn is_proof_rejection(error: &solana_rpc_client_api::client_error::Error) -> bool {
+    matches!(
+        error.get_transaction_error(),
+        Some(TransactionError::InstructionError(
+            _,
+            InstructionError::Custom(PROOF_VERIFICATION_FAILED)
+        ))
+    )
 }
 
 /// Read the bridge state account of `program_id`.

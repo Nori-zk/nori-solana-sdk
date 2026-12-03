@@ -62,10 +62,16 @@ Wire format, from the proof JSON fields:
   from the bridge state, then sends and confirms the transaction; returns
   `SolanaTransactionResult { tx_hash, cu_consumed }`. If another update
   lands between the read and the send, the program's continuity checks
-  reject this one.
+  reject this one. A proof the program does not verify (6000) comes back as
+  `SubmitterError::ProofRejected { bridge_vk }`, naming the vkey it was
+  checked against: after a rotation, a prover still on the old ELF shows up
+  here. Nothing lands and no fee is paid; the send's preflight simulation
+  refuses it.
 - `submit_loaded_update(&LoadedProof).await` — `submit_update` for a
-  loaded proof file; refuses locally with `SubmitterError::VkeyMismatch`
-  when `program_vkey` differs from the bridge's `nori_bridge_vk`.
+  loaded proof file; refuses before sending with
+  `SubmitterError::VkeyMismatch` when `program_vkey` differs from the
+  bridge's `nori_bridge_vk`. Only a proof file carries its vkey, so this
+  check needs one; `submit_update` has `ProofRejected` instead.
 - `fetch_state().await` — the bridge state account
   (`NoriSolTokenBridge`).
 - `fetch_upgrade_authority().await` — the program's upgrade authority;

@@ -292,8 +292,9 @@ Rotating the vkey, in order:
 
 1. Build the prover on the new ELF and get its vkey (or one proof from it).
 2. Switch the prover to the new ELF at the moment `execute-vk` lands.
-   Proofs made under the old vkey are refused afterwards, and today a
-   refused submit drops the proof.
+   Proofs made under the old vkey are refused afterwards (the submitter
+   reports `ProofRejected` with the bridge's vkey), and the submitter
+   service acknowledges and discards a proof whose submit failed (#16).
 3. The first proof under the new vkey must still chain from the current
    head and store hash; the continuity checks in `update` do not change.
 4. Record the new vkey with `show-state`.
