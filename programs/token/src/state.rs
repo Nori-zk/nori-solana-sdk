@@ -138,16 +138,22 @@ impl NoriSolTokenBridge {
         Ok(())
     }
 
-    /// Hands the authority to `signer` if it is the pending authority;
-    /// returns the old and new authority.
-    pub fn accept_authority(&mut self, signer: Pubkey) -> Result<(Pubkey, Pubkey)> {
+    /// Hands the authority to `signer` if it is the pending authority, and
+    /// drops any vkey the old authority left pending, so the new one starts
+    /// with nothing pending. Returns the old authority and the dropped vkey.
+    pub fn accept_authority(&mut self, signer: Pubkey) -> Result<(Pubkey, Option<[u8; 32]>)> {
         require!(
             self.pending_authority != Pubkey::default() && signer == self.pending_authority,
             NoriSolTokenBridgeError::NotPendingAuthority
         );
         let old_authority = std::mem::replace(&mut self.authority, signer);
         self.pending_authority = Pubkey::default();
-        Ok((old_authority, signer))
+        let dropped_vk = (self.pending_nori_bridge_vk != [0; 32]).then(|| {
+            let pending_vk = self.pending_nori_bridge_vk;
+            self.clear_pending_vk();
+            pending_vk
+        });
+        Ok((old_authority, dropped_vk))
     }
 
     /// Applies the update's commitments. When the update's batch drained at

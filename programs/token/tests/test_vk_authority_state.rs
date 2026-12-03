@@ -132,10 +132,24 @@ fn authority_handover_needs_the_new_key_to_accept() {
         NoriSolTokenBridgeError::NotPendingAuthority,
     );
 
-    assert_eq!(state.accept_authority(new).unwrap(), (old, new));
+    assert_eq!(state.accept_authority(new).unwrap(), (old, None));
     assert_eq!(state.authority, new);
     assert_eq!(state.pending_authority, Pubkey::default());
     assert_eq!(untouchable(&state), before);
+}
+
+#[test]
+fn accepting_drops_the_old_authoritys_pending_vkey() {
+    let mut state = state();
+    let new = Pubkey::new_from_array([9; 32]);
+    state.propose_vk(NEW_VK, NOW, 60).unwrap();
+    state.propose_authority(new).unwrap();
+
+    let (_, dropped) = state.accept_authority(new).unwrap();
+    assert_eq!(dropped, Some(NEW_VK));
+    assert_eq!(state.pending_nori_bridge_vk, [0; 32]);
+    assert_eq!(state.pending_vk_activation_ts, 0);
+    assert_eq!(state.nori_bridge_vk, OLD_VK);
 }
 
 #[test]

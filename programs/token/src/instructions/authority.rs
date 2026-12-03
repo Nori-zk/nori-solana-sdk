@@ -4,7 +4,8 @@
 //! A vkey change is proposed, then executed once `VK_UPDATE_DELAY_SECS` have
 //! passed (zero today, so both can go in one transaction). The authority
 //! handover is two-step: the new key must accept, so control can't be handed
-//! to a key nobody holds. None of these touch the head, roots or cursors.
+//! to a key nobody holds. Accepting drops any vkey the old authority left
+//! pending. None of these touch the head, roots or cursors.
 
 use anchor_lang::prelude::*;
 
@@ -110,8 +111,11 @@ pub fn handle_transfer_authority(ctx: Context<AuthorityOnly>, new_authority: Pub
 
 pub fn handle_accept_authority(ctx: Context<AcceptAuthority>) -> Result<()> {
     let mut state = ctx.accounts.state.load_mut()?;
-    let (old_authority, new_authority) =
-        state.accept_authority(ctx.accounts.new_authority.key())?;
+    let new_authority = ctx.accounts.new_authority.key();
+    let (old_authority, dropped_vk) = state.accept_authority(new_authority)?;
+    if let Some(pending_vk) = dropped_vk {
+        emit!(VkUpdateCancelled { pending_vk });
+    }
     emit!(AuthorityTransferred {
         old_authority,
         new_authority,

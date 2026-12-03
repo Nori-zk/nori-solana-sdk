@@ -277,7 +277,9 @@ Rules:
 - A second proposal is refused (`VkUpdateAlreadyPending`, 6020) until the
   first is cancelled.
 - A new `transfer-authority` replaces the pending one. The handover takes
-  effect only when the pending key signs `accept-authority`.
+  effect only when the pending key signs `accept-authority`, which also
+  drops any vkey the old authority left pending: the new authority starts
+  with nothing pending and proposes again if it wants that vkey.
 
 Trust:
 

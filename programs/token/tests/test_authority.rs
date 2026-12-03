@@ -1,6 +1,8 @@
 //! The authority instructions on a local surfpool validator: only the stored
 //! authority can rotate the vkey or hand the authority over, the handover
-//! needs the new key to accept, and each step emits its event.
+//! needs the new key to accept and drops a vkey the old key left pending,
+//! each step emits its event, and the error codes the sdk and docs quote come
+//! back from the program.
 
 use {
     alloy_primitives::{Address, B256},
@@ -28,7 +30,10 @@ const NEW_VK: [u8; 32] = [0xB2; 32];
 
 // 6000 + NoriSolTokenBridgeError variant index.
 const ERR_UNAUTHORIZED_AUTHORITY: u32 = 6018;
+const ERR_ZERO_VK: u32 = 6019;
+const ERR_VK_UPDATE_ALREADY_PENDING: u32 = 6020;
 const ERR_NO_PENDING_VK_UPDATE: u32 = 6021;
+const ERR_INVALID_NEW_AUTHORITY: u32 = 6023;
 const ERR_NOT_PENDING_AUTHORITY: u32 = 6024;
 
 struct Bridge {
@@ -245,6 +250,10 @@ async fn authority_is_handed_over_when_the_new_key_accepts() {
     let new = new_authority.pubkey();
     let outsider = funded_keypair(&b.client, 1_000_000_000).await;
 
+    // The outgoing key leaves a vkey proposal behind.
+    send(&b.client, &b.authority, propose_vk(&old, NEW_VK), &[])
+        .await
+        .unwrap();
     send(&b.client, &b.authority, transfer_authority(&old, new), &[])
         .await
         .unwrap();
@@ -264,9 +273,12 @@ async fn authority_is_handed_over_when_the_new_key_accepts() {
         .unwrap();
     let event: AuthorityTransferred = emitted(&accepted);
     assert_eq!((event.old_authority, event.new_authority), (old, new));
+    assert_eq!(emitted::<VkUpdateCancelled>(&accepted).pending_vk, NEW_VK);
     let state = read_state(&b.client).await;
     assert_eq!(state.authority, new);
     assert_eq!(state.pending_authority, Pubkey::default());
+    assert_eq!(state.pending_nori_bridge_vk, [0; 32]);
+    assert_eq!(state.nori_bridge_vk, nori_elf::NORI_SP1_HELIOS_PROGRAM_VK);
 
     // The old key is out; the new one is in.
     let code = error_code(&b.client, &b.authority, propose_vk(&old, NEW_VK), &[]).await;
@@ -274,4 +286,28 @@ async fn authority_is_handed_over_when_the_new_key_accepts() {
     send(&b.client, &new_authority, propose_vk(&new, NEW_VK), &[])
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn invalid_requests_return_their_error_codes() {
+    let b = bridge().await;
+    let who = b.authority.pubkey();
+
+    let code = error_code(&b.client, &b.authority, propose_vk(&who, [0; 32]), &[]).await;
+    assert_eq!(code, ERR_ZERO_VK);
+
+    send(&b.client, &b.authority, propose_vk(&who, NEW_VK), &[])
+        .await
+        .unwrap();
+    let code = error_code(&b.client, &b.authority, propose_vk(&who, [0xC3; 32]), &[]).await;
+    assert_eq!(code, ERR_VK_UPDATE_ALREADY_PENDING);
+
+    let code = error_code(
+        &b.client,
+        &b.authority,
+        transfer_authority(&who, Pubkey::default()),
+        &[],
+    )
+    .await;
+    assert_eq!(code, ERR_INVALID_NEW_AUTHORITY);
 }
