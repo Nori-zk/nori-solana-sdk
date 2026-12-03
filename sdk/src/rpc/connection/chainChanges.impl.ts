@@ -26,7 +26,8 @@ import { blockNumber$ } from '../eth/blockNumber.js';
 import { ethRpcRead$ } from '../eth/ethRpcRead.js';
 import { type EthereumLogsFilter } from '../eth/topics.js';
 import { ChainChangesGraph, type ChainChangesState } from './chainChanges.js';
-import { type SubscriptionEvent, SubscriptionRefusedError } from './jsonRpcTopic.js';
+import { SubscriptionRefusedError } from './jsonRpcWebsocket.js';
+import { type SubscriptionEvent } from './websocketSeatPool.js';
 import {
     type Ethereum,
     ethereumCallsUsable$,

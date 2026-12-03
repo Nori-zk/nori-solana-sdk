@@ -1,6 +1,6 @@
 import { filter, type Observable, switchMap, take } from 'rxjs';
 import { dataOnEntry$, type GraphState } from '../../utils/machines.js';
-import { type ConnectionLoad, type GrantedClients } from './connectionGrants.js';
+import { type ConnectionLoad, type GrantedClients } from './httpGrants.js';
 
 /** What the transitions of a graph spreading `pacedOf` react to. */
 export interface PacedTransitionsOptions<TServing extends object> {

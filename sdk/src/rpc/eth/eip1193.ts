@@ -19,6 +19,9 @@ export type Eip1193Events = Pick<Eip1193EventProvider, 'on' | 'removeListener'>;
 /** The EIP-1193 error code for a request the user rejected. */
 export const USER_REJECTED_REQUEST = 4001;
 
+/** The JSON-RPC error code (EIP-1474 "Limit exceeded") an Ethereum node or wallet turns a request away with when it gets too many. */
+export const LIMIT_EXCEEDED = -32005;
+
 /**
  * A wallet provider's EIP-1193 event, for as long as it is subscribed. A
  * provider without event support never emits.

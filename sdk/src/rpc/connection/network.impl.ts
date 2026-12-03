@@ -1,144 +1,73 @@
-import {
-    catchError,
-    defer,
-    EMPTY,
-    exhaustMap,
-    filter,
-    first,
-    fromEvent,
-    interval,
-    map,
-    merge,
-    type Observable,
-    of,
-    share,
-    Subject,
-} from 'rxjs';
+import { filter, map, merge, Subject, switchMap, take } from 'rxjs';
+import { atNode } from '../../utils/machines.js';
 import { NetworkGraph } from './network.js';
-
-/** Endpoints probed for connectivity when the app gives none: any one answering means online. */
-export const DEFAULT_CONNECTIVITY_PROBE_URLS = [
-    'https://www.google.com/generate_204',
-    'https://1.1.1.1/cdn-cgi/trace',
-    'https://www.cloudflare.com/cdn-cgi/trace',
-];
-
-export interface NetworkOptions {
-    /** Endpoints to probe; any one answering means online (default: `DEFAULT_CONNECTIVITY_PROBE_URLS`). */
-    probeUrls?: string[];
-    /** Delay between probes, online or offline, in ms (default: 15000). */
-    probeIntervalMs?: number;
-    /** Time a probe may take before it counts as failed, in ms (default: 5000). */
-    probeTimeoutMs?: number;
-}
-
-/** What one connectivity probe found, and when. */
-export interface Probe {
-    answered: boolean;
-    at: number;
-}
+import { type NetworkConnectionProbeMachine } from './networkConnectionProbe.impl.js';
+import { browserEvent$ } from './testEndpointsConnectionProbe.impl.js';
 
 /**
- * Whether any of `urls` answers within `timeoutMs`. Any response counts,
- * whatever its status: only a request that never gets one means offline.
- * `no-cors` lets a browser reach endpoints of another origin, where the
- * response is opaque but still a response.
+ * Starts the network machine (`NetworkGraph`), driven by the network's
+ * probe, `network.connectionProbe`: the union of every configured
+ * connection's probe and the fallback loop's. The machine tests nothing
+ * itself; the probe's checks are its environment.
  *
- * @param urls The endpoints to try.
- * @param timeoutMs How long each may take.
- * @returns Whether one answered, and when the probe finished, once.
- */
-function probe$(urls: string[], timeoutMs: number): Observable<Probe> {
-    return merge(
-        ...urls.map((url) =>
-            defer(() =>
-                fetch(url, {
-                    method: 'GET',
-                    mode: 'no-cors',
-                    cache: 'no-store',
-                    signal: AbortSignal.timeout(timeoutMs),
-                })
-            ).pipe(
-                map(() => true),
-                catchError(() => of(false))
-            )
-        )
-    ).pipe(
-        first((answered) => answered, false),
-        map((answered) => ({ answered, at: Date.now() }))
-    );
-}
-
-/**
- * The browser's `online` or `offline` events, with when each arrived. In a
- * browser the global object is the window, an `EventTarget`; in Node it is
- * not, and there are no such events.
+ * - `checking` waits for the probe's first check to end: passed, it is
+ *   `online`; failed, `offline`. A check that ended before the machine
+ *   started counts.
+ * - `online`: each check the probe passes is the `stillOnline` self-loop,
+ *   carrying when it was checked. A check it fails, or the browser's
+ *   `offline` event, is `wentOffline`.
+ * - `offline`: a check the probe passes is `cameOnline`.
  *
- * @param type `online` or `offline`.
- * @returns The time of each event, in ms since the epoch.
- */
-function browserEvent$(type: 'online' | 'offline'): Observable<number> {
-    const target: unknown = globalThis;
-    if (typeof EventTarget === 'undefined' || !(target instanceof EventTarget))
-        return EMPTY;
-    return fromEvent(target, type).pipe(map(() => Date.now()));
-}
-
-/**
- * Starts the network machine, which probes for connectivity itself, in a
- * browser or in Node.
- *
- * @param options The endpoints to probe and how often.
+ * @param networkConnectionProbe The network's running probe.
  * @returns The running machine. Its control:
  *   - `close()`: moves the machine to `closed`.
  */
-export function createNetworkMachine({
-    probeUrls = DEFAULT_CONNECTIVITY_PROBE_URLS,
-    probeIntervalMs = 15_000,
-    probeTimeoutMs = 5000,
-}: NetworkOptions = {}) {
+export function createNetworkMachine(networkConnectionProbe: Pick<NetworkConnectionProbeMachine, 'event$' | 'state$'>) {
     const close$ = new Subject<void>();
-    const probeOnce$ = () => probe$(probeUrls, probeTimeoutMs);
+    const { event$, state$ } = networkConnectionProbe;
 
-    // `checking` probes once; its two outcome edges share that probe.
-    const firstProbe$ = probeOnce$().pipe(share());
-    // `online` probes every interval; its two outcome edges share each probe.
-    const backgroundProbe$ = interval(probeIntervalMs).pipe(
-        exhaustMap(probeOnce$),
-        share()
+    // The probe's first check, whichever way it ended, read from its state, so one that ended before counts.
+    const firstCheck$ = state$.pipe(
+        filter((state) => state.node === 'connected' || state.node === 'disconnected'),
+        take(1)
     );
+
+    /**
+     * Each check the probe ends in `node`, from now on, with what it carries.
+     *
+     * @param node `connected` or `disconnected`.
+     * @returns The probe's state as each such check ends.
+     */
+    const checkEndedIn$ = <TNode extends 'connected' | 'disconnected'>(node: TNode) =>
+        event$.pipe(
+            filter(({ to }) => to === node),
+            switchMap(() => state$.pipe(filter(atNode(node)), take(1)))
+        );
 
     const machine = NetworkGraph.implement({
         probePassed: {
-            $: () => firstProbe$.pipe(filter(({ answered }) => answered)),
-            next: ({ at }) => ({ checkedAt: at }),
+            $: () => firstCheck$.pipe(filter(atNode('connected'))),
+            next: ({ data }) => ({ checkedAt: data.checkedAt }),
         },
         probeFailed: {
-            $: () => firstProbe$.pipe(filter(({ answered }) => !answered)),
-            next: ({ at }) => ({ since: at }),
+            $: () => firstCheck$.pipe(filter(atNode('disconnected'))),
+            next: ({ data }) => ({ since: data.since }),
         },
         backgroundProbePassed: {
-            $: () => backgroundProbe$.pipe(filter(({ answered }) => answered)),
-            next: ({ at }) => ({ checkedAt: at }),
+            $: () => checkEndedIn$('connected'),
+            next: ({ data }) => ({ checkedAt: data.checkedAt }),
         },
         connectivityLost: {
             $: () =>
                 merge(
-                    backgroundProbe$.pipe(
-                        filter(({ answered }) => !answered),
-                        map(({ at }) => at)
-                    ),
+                    checkEndedIn$('disconnected').pipe(map(({ data }) => data.since)),
                     browserEvent$('offline')
                 ),
-            next: (since) => ({ since }),
+            next: (since: number) => ({ since }),
         },
         connectivityRestored: {
-            $: () =>
-                merge(interval(probeIntervalMs), browserEvent$('online')).pipe(
-                    exhaustMap(probeOnce$),
-                    filter(({ answered }) => answered)
-                ),
-            next: ({ at }) => ({ checkedAt: at }),
+            $: () => checkEndedIn$('connected'),
+            next: ({ data }) => ({ checkedAt: data.checkedAt }),
         },
         close: {
             $: () => close$,

@@ -29,7 +29,7 @@ import {
     type StartedMachine,
     withOutcome,
 } from '../../utils/machines.js';
-import { grantedClients, type GrantedSend } from '../connection/connectionGrants.js';
+import { grantedClients, type GrantedSend, type RequestResult } from '../connection/httpGrants.js';
 import {
     type HealthCheckTimings,
     resolveHealthCheckTimings,
@@ -40,13 +40,13 @@ import {
     type HealthCheck,
     settledHealthCheck$,
 } from '../connection/connection.impl.js';
-import { LIMIT_EXCEEDED, turnedAwayWith } from '../connection/jsonRpcTopic.js';
 import { type NetworkMachine } from '../connection/network.impl.js';
 import { pacedTransitions } from '../connection/pacedConnection.impl.js';
 import {
     type Eip1193EventProvider,
     eip1193Event$,
     type Eip1193Events,
+    LIMIT_EXCEEDED,
     requestErrorCode,
     USER_REJECTED_REQUEST,
 } from './eip1193.js';
@@ -184,7 +184,8 @@ function grantedWalletProvider(provider: Eip1193EventProvider, send$: GrantedSen
 }
 
 /** Whether the wallet turned a request away for too many requests: it rejects with EIP-1474's "Limit exceeded". */
-const turnedAway = turnedAwayWith(LIMIT_EXCEEDED);
+const turnedAway = (result: RequestResult<unknown>): boolean =>
+    'failed' in result && requestErrorCode(result.failed) === LIMIT_EXCEEDED;
 
 /**
  * Opens the user's wallet for reads and runs its machine: finds the user's

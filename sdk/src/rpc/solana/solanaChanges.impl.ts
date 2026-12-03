@@ -3,7 +3,7 @@ import { distinctUntilChanged, isObservable, map, type Observable, of, switchMap
 import { heldAcrossMoves } from '../../utils/machines.js';
 import { startChainChangesMachine } from '../connection/chainChanges.impl.js';
 import { forSolana$, type Solana, solanaCallsUsable$, solanaSubscriptionsOf } from '../connection/connections.js';
-import { type SubscriptionEvent } from '../connection/jsonRpcTopic.js';
+import { type SubscriptionEvent } from '../connection/websocketSeatPool.js';
 import { finalizedSlot$, newestTransactionSlot$ } from './slots.js';
 
 /**

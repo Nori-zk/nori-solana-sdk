@@ -1,7 +1,7 @@
 import { type RunningMachine } from '@yaw-rx/ystate';
 import { defer, filter, firstValueFrom, forkJoin, lastValueFrom, map, NEVER, type Observable, of, Subject } from 'rxjs';
 import { type HealthCheck } from '../../rpc/connection/connection.impl.js';
-import { RequestNotSentError, TOO_MANY_REQUESTS } from '../../rpc/connection/connectionGrants.js';
+import { RequestNotSentError, TOO_MANY_REQUESTS } from '../../rpc/connection/httpGrants.js';
 import { httpConnection } from '../../rpc/connection/httpConnection.impl.js';
 import { createEthereumBlocksMachine } from '../../proofQueue/ethereumBlocks.impl.js';
 import {

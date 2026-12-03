@@ -58,18 +58,18 @@ export { createSolanaChangesMachine } from '../rpc/solana/solanaChanges.impl.js'
 
 // The machines' graphs and states, for showing and gating on each transport.
 export { NetworkGraph, type NetworkState } from '../rpc/connection/network.js';
-export { DEFAULT_CONNECTIVITY_PROBE_URLS, type NetworkOptions } from '../rpc/connection/network.impl.js';
+export { DEFAULT_CONNECTIVITY_PROBE_URLS, type NetworkOptions } from '../rpc/connection/testEndpointsConnectionProbe.impl.js';
 export { HttpConnectionGraph, type HttpConnectionState } from '../rpc/connection/httpConnection.js';
 export {
-    RateLimitedWebSocketGraph,
-    type RateLimitedWebSocketState,
-    RateLimitedWebSocketWithWrongNetworkGraph,
-    type RateLimitedWebSocketWithWrongNetworkState,
     WebSocketConnectionGraph,
     type WebSocketConnectionState,
+    WebSocketConnectionWithWrongNetworkGraph,
+    type WebSocketConnectionWithWrongNetworkState,
 } from '../rpc/connection/websocketConnection.js';
 // Each second's count of the requests through a transport's grants (`load$`), and the rate after it.
-export { type ConnectionLoad } from '../rpc/connection/connectionGrants.js';
+export { type ConnectionLoad } from '../rpc/connection/httpGrants.js';
+// Each second's measurements of a websocket's seat pool, and the `wssOnly` subscriptions its endpoint will not carry.
+export { type SeatWarning, type SubscriptionMode, type WebSocketSeatPoolMetrics } from '../rpc/connection/websocketSeatPool.js';
 export {
     EthereumWalletGraph,
     type EthereumWalletState,

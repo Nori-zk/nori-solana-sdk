@@ -11,9 +11,9 @@ import {
     type RequestResult,
     retryAfterMsOf,
     TOO_MANY_REQUESTS,
-} from '../connection/connectionGrants.js';
+} from '../connection/httpGrants.js';
 import { type HealthCheckTimings, resolveHealthCheckTimings } from '../connection/healthCheckTimings.js';
-import { LIMIT_EXCEEDED } from '../connection/jsonRpcTopic.js';
+import { LIMIT_EXCEEDED } from './eip1193.js';
 import { type HttpConnectionState } from '../connection/httpConnection.js';
 import { type HealthCheck } from '../connection/connection.impl.js';
 import { httpConnection } from '../connection/httpConnection.impl.js';

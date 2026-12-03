@@ -1,6 +1,7 @@
 import { filter, map, Observable } from 'rxjs';
 import { messageOf } from '../../utils/messageOf.js';
-import { type SubscriptionEvent, SubscriptionRefusedError } from '../connection/jsonRpcTopic.js';
+import { SubscriptionRefusedError } from '../connection/jsonRpcWebsocket.js';
+import { type SubscriptionEvent } from '../connection/websocketSeatPool.js';
 import { type Eip1193EventProvider } from './eip1193.js';
 
 /** Thrown when a wallet does not serve `eth_subscribe`; subscriptions move to the next transport. */

@@ -8,6 +8,10 @@ export type { EthereumTransactionReceipt } from '../rpc/eth/transactionReceipt.j
 export { TransactionReceiptGraph, type TransactionReceiptState } from '../rpc/connection/transactionReceipt.js';
 export { createTransactionReceiptMachine } from '../rpc/connection/transactionReceipt.impl.js';
 
+// A recipient's locked tokens on the token bridge as of one block, read through the Ethereum connection once.
+export { LockedTokensGraph, type LockedTokensState } from '../tokenBridge/lockedTokens.js';
+export { createLockedTokensMachine } from '../tokenBridge/lockedTokens.impl.js';
+
 export { sentTransactionOf, type TransactionToSend } from '../transaction/sentTransaction.js';
 export {
     NotReadyToSendError,

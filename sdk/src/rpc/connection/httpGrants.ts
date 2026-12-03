@@ -5,6 +5,7 @@ import {
     defer,
     distinctUntilChanged,
     EMPTY,
+    filter,
     finalize,
     interval,
     map,
@@ -15,10 +16,12 @@ import {
     Subscription,
     switchMap,
     take,
+    tap,
     throwError,
     timeout,
     timer,
 } from 'rxjs';
+import { type TransportFailure } from './connectionCheck.js';
 
 /** The HTTP status an endpoint turns a request away with when it gets too many. */
 export const TOO_MANY_REQUESTS = 429;
@@ -106,6 +109,7 @@ interface Waiting {
  *     each time `turnedAway` says the endpoint turned it away, after any wait it asked for; its answer, or its failure.
  *   - `load$`: each second's count, and the rate after it.
  *   - `ratePerSecond$`: the limit, as it changes; `Infinity` while unlimited.
+ *   - `requestOutcome$`: how each request sent came back, as it comes back: answered, or failed.
  *   - `release(reason)`: fails every request still waiting (`RequestNotSentError`).
  *   - `close()`: stops granting, and releases every request still waiting.
  */
@@ -320,8 +324,8 @@ export type GrantedSend = <T>(request: () => Observable<T>, key?: string) => Obs
  * contract every transport behind a connection fills.
  */
 export interface GrantedTransport<TClient> {
-    /** Its client for one URL, every request of which goes through `send$`. */
-    clientOn: (url: string, send$: GrantedSend) => TClient;
+    /** Its client for one URL and the subscriber it is made for, every request of which goes through `send$`. */
+    clientOn: (url: string, send$: GrantedSend, subscriber: RunningMachine) => TClient;
     /** Whether the endpoint turned a request away for too many requests, from how it came back. */
     turnedAway: (outcome: RequestResult<unknown>) => boolean;
     /** How long the endpoint asked to be left alone when it turned a request away (its `Retry-After`), if it said. */
@@ -378,7 +382,7 @@ export function grantedClients<TClient>(
                 transport.retryAfterMs,
                 key === undefined ? undefined : `${timeoutMs ?? ''} ${key}`
             );
-        const client = transport.clientOn(url, send$);
+        const client = transport.clientOn(url, send$, subscriber);
         byUrl.set(subscriber, client);
         return client;
     };

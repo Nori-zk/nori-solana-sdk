@@ -9,7 +9,7 @@ import {
     take,
     toArray,
 } from 'rxjs';
-import { LIMIT_EXCEEDED } from '../../rpc/connection/jsonRpcTopic.js';
+import { LIMIT_EXCEEDED } from '../../rpc/eth/eip1193.js';
 import { type NetworkMachine } from '../../rpc/connection/network.impl.js';
 import { ethereumWebsocket } from '../../rpc/eth/ethereumWebsocket.js';
 import { solanaWebsocket } from '../../rpc/solana/solanaWebsocket.js';

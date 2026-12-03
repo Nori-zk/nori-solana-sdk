@@ -41,10 +41,10 @@ import {
 } from '../solana/solanaHttp.js';
 import { solanaWebsocket, type SolanaWebsocket, solanaWebsocketUrlOf } from '../solana/solanaWebsocket.js';
 import { SERVING_NODES } from './connection.js';
-import { RequestNotSentError } from './connectionGrants.js';
+import { RequestNotSentError } from './httpGrants.js';
 import { ConnectionNotReadyError, type TransportName, type TransportState } from './connectionNotReady.js';
 import { type HealthCheckTimings, resolveHealthCheckTimings } from './healthCheckTimings.js';
-import { type SubscriptionEvent } from './jsonRpcTopic.js';
+import { type SubscriptionEvent } from './websocketSeatPool.js';
 import { createNetworkMachine, type NetworkOptions } from './network.impl.js';
 
 /** A machine's states, as far as being usable is concerned. */
@@ -76,7 +76,7 @@ export interface EthereumTransports {
     http?: Pick<EthereumHttp, 'connection' | 'current' | 'load$' | 'reportReadFailed' | 'close'>;
     websocket?: Pick<
         EthereumWebsocket,
-        'connection' | 'socket' | 'current' | 'clientOf' | 'load$' | 'reportReadFailed' | 'close'
+        'connection' | 'connectionProbe' | 'socket' | 'current' | 'clientOf' | 'load$' | 'subscriptionMetrics$' | 'reportReadFailed' | 'close'
     >;
     wallet?: Pick<
         EthereumWallet,
@@ -96,7 +96,9 @@ export interface EthereumTransports {
 /** What makes up the Solana chain object: the RPC endpoints and the websocket. */
 export interface SolanaTransports {
     http: Pick<SolanaHttp, 'connection' | 'rpcOf' | 'load$' | 'reportReadFailed' | 'close'>;
-    websocket: Pick<SolanaWebsocket, 'connection' | 'socket' | 'clientOf' | 'load$'> & { close(): void };
+    websocket: Pick<SolanaWebsocket, 'connection' | 'connectionProbe' | 'socket' | 'clientOf' | 'load$' | 'subscriptionMetrics$'> & {
+        close(): void;
+    };
     /** The user's Solana wallet, which signs and sends the app's Solana transactions. */
     wallet?: SolanaWallet;
 }
@@ -371,9 +373,13 @@ export function ethereumChain(
         },
         websocket: {
             connection: websocket?.connection,
+            /** The websocket's checks, each one shown as it happens. */
+            connectionProbe: websocket?.connectionProbe,
             socket: websocket?.socket,
             /** Each second's count of the requests through the websocket's grants, and the rate after it. */
             load$: websocket?.load$ ?? NEVER,
+            /** Each second's measurements of the JSON-RPC subscriptions on the websocket and their pushes. */
+            subscriptionMetrics$: websocket?.subscriptionMetrics$ ?? NEVER,
             close: () => websocket?.close(),
         },
         wallet: {
@@ -662,9 +668,13 @@ export function solanaChain({ http, websocket, wallet }: SolanaTransports, pollI
         },
         websocket: {
             connection: websocket.connection,
+            /** The websocket's checks, each one shown as it happens. */
+            connectionProbe: websocket.connectionProbe,
             socket: websocket.socket,
             /** Each second's count of the requests through the websocket's grants, and the rate after it. */
             load$: websocket.load$,
+            /** Each second's measurements of the JSON-RPC subscriptions on the websocket and their pushes. */
+            subscriptionMetrics$: websocket.subscriptionMetrics$,
             close: () => websocket.close(),
         },
         wallet: {
@@ -830,7 +840,12 @@ export interface ConnectionsOptions {
  * @returns `network`, `ethereum`, `solana`, `nori`, and `close()` for everything.
  */
 function openConnections(options: ConnectionsOptions) {
-    const network = createNetworkMachine(options.network);
+    // The network's probe is the union of the fallback loop's probe and every connection's. Its members are passed in
+    // once the transports exist, and the network machine is driven by it.
+    const testEndpointsProbe = createTestEndpointsConnectionProbeMachine(options.network);
+    const probeMembers$ = new ReplaySubject<readonly Pick<ConnectionProbeMachine, 'event$'>[]>(1);
+    const networkConnectionProbe = createNetworkConnectionProbeMachine(probeMembers$, options.network?.probeIntervalMs ?? 15_000);
+    const network = createNetworkMachine(networkConnectionProbe);
     const timings: HealthCheckTimings = {
         healthCheckIntervalMs: options.healthChecks?.intervalMs,
         healthCheckTimeoutMs: options.healthChecks?.timeoutMs,

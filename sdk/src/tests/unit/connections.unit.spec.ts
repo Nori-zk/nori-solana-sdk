@@ -12,7 +12,7 @@ import {
     solanaChain,
     type SolanaTransports,
 } from '../../rpc/connection/connections.js';
-import { type SubscriptionEvent } from '../../rpc/connection/jsonRpcTopic.js';
+import { type SubscriptionEvent } from '../../rpc/connection/websocketSeatPool.js';
 import { MAX_BLOCK_RANGE_PER_QUERY } from '../../rpc/eth/blockRanges.js';
 import { EthRpcTransportError, NoWalletConfiguredError } from '../../rpc/eth/errors.js';
 import { SolanaRpcTransportError } from '../../rpc/solana/errors.js';

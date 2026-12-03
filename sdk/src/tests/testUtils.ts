@@ -41,7 +41,7 @@ import { proofQueueBatchAddress$, stateAddress$ } from '../rpc/solana/programAdd
 import { SolanaRpcTransportError } from '../rpc/solana/errors.js';
 import type { SolanaHealth, SolanaRpc } from '../rpc/solana/solanaHttp.js';
 import type { EthereumHealth } from '../rpc/eth/ethereumHttp.js';
-import { type GrantedSend, type RequestResult } from '../rpc/connection/connectionGrants.js';
+import { type GrantedSend, type RequestResult } from '../rpc/connection/httpGrants.js';
 import { httpConnection } from '../rpc/connection/httpConnection.impl.js';
 import {
     ethereumChain,

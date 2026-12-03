@@ -14,7 +14,7 @@ import {
     type RequestResult,
     retryAfterMsOf,
     TOO_MANY_REQUESTS,
-} from '../connection/connectionGrants.js';
+} from '../connection/httpGrants.js';
 import { type HealthCheckTimings, resolveHealthCheckTimings } from '../connection/healthCheckTimings.js';
 import { type HttpConnectionState } from '../connection/httpConnection.js';
 import { type HealthCheck } from '../connection/connection.impl.js';

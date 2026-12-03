@@ -19,7 +19,7 @@ import {
     wrongNetworkTransitions,
     settledHealthCheck$,
 } from './connection.impl.js';
-import { type GrantedClients, grantedClients, type GrantedTransport } from './connectionGrants.js';
+import { type GrantedClients, grantedClients, type GrantedTransport } from './httpGrants.js';
 import { pacedTransitions } from './pacedConnection.impl.js';
 import {
     dataOnEntry$,
