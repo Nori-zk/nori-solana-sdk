@@ -9,7 +9,7 @@ use anyhow::{bail, ensure, Context, Result};
 use clap::{Args, Parser, Subcommand};
 use proof_submitter::{
     fetch_bridge_state, fetch_upgrade_authority, load_update_proof, read_keypair_file,
-    AuthorityCall, SolanaProofSubmitter,
+    AuthorityCall, SolanaProofSubmitter, SubmitterError,
 };
 use solana_rpc_client::nonblocking::rpc_client::RpcClient;
 use std::{
@@ -300,22 +300,30 @@ async fn show_state(args: ShowStateArgs) -> Result<()> {
     let state = fetch_bridge_state(&client, &args.program_id)
         .await
         .with_context(|| format!("reading the bridge state from {endpoint}"))?;
-    let upgrade_authority = fetch_upgrade_authority(&client, &args.program_id)
-        .await
-        .with_context(|| format!("reading the program's upgrade authority from {endpoint}"))?;
-    println!("{}", describe_state(&state, upgrade_authority));
+    let upgrade_authority = fetch_upgrade_authority(&client, &args.program_id).await;
+    println!(
+        "{}",
+        describe_state(&state, &upgrade_authority_text(upgrade_authority))
+    );
     Ok(())
 }
 
+/// The upgrade authority as `show-state` prints it. Only printed, so a
+/// failed read is shown rather than stopping the command.
+fn upgrade_authority_text(read: Result<Option<Pubkey>, SubmitterError>) -> String {
+    match read {
+        Ok(Some(key)) => key.to_string(),
+        Ok(None) => "none (final)".into(),
+        Err(error) => format!("unknown ({error})"),
+    }
+}
+
 /// The vkey and authority part of the bridge state, for the operator.
-fn describe_state(state: &NoriSolTokenBridge, upgrade_authority: Option<Pubkey>) -> String {
+fn describe_state(state: &NoriSolTokenBridge, upgrade_authority: &str) -> String {
     let mut lines = vec![
         format!("nori_bridge_vk      {}", B256::from(state.nori_bridge_vk)),
         format!("authority           {}", state.authority),
-        format!(
-            "upgrade authority   {}",
-            upgrade_authority.map_or("none (final)".into(), |key| key.to_string())
-        ),
+        format!("upgrade authority   {upgrade_authority}"),
         format!("latest_head         {}", state.latest_head),
         format!("queue_cursor        {}", state.queue_cursor),
     ];
@@ -346,13 +354,13 @@ async fn send_authority(args: AuthorityArgs, calls: &[AuthorityCall], what: &str
         .fetch_state()
         .await
         .with_context(|| format!("reading the bridge state from {endpoint}"))?;
-    let upgrade_authority = submitter.fetch_upgrade_authority().await?;
+    let upgrade_authority = upgrade_authority_text(submitter.fetch_upgrade_authority().await);
 
     println!(
         "Nori bridge on {endpoint}, program {}",
         submitter.program_id()
     );
-    println!("{}", describe_state(&state, upgrade_authority));
+    println!("{}", describe_state(&state, &upgrade_authority));
     let signer = submitter.payer_pubkey();
     println!("signer              {signer}");
     println!("action              {what}");
@@ -363,6 +371,14 @@ async fn send_authority(args: AuthorityArgs, calls: &[AuthorityCall], what: &str
         ("authority", state.authority)
     };
     ensure!(signer == allowed, "{signer} is not the bridge's {role}");
+    let proposes_vk = calls
+        .iter()
+        .any(|call| matches!(call, AuthorityCall::ProposeVkUpdate { .. }));
+    ensure!(
+        !proposes_vk || state.pending_nori_bridge_vk == [0; 32],
+        "vkey {} is already pending; cancel-vk first",
+        B256::from(state.pending_nori_bridge_vk)
+    );
 
     if dry_run {
         println!("dry run: not sent");
@@ -570,14 +586,14 @@ mod tests {
         use bytemuck::Zeroable;
         let mut state = NoriSolTokenBridge::zeroed();
         state.authority = Pubkey::new_from_array([1; 32]);
-        let quiet = describe_state(&state, None);
-        assert!(quiet.contains("none (final)"));
+        let quiet = describe_state(&state, &upgrade_authority_text(Ok(None)));
+        assert!(quiet.contains("upgrade authority   none (final)"));
         assert!(!quiet.contains("pending"));
 
         state.pending_nori_bridge_vk = [2; 32];
         state.pending_vk_activation_ts = 1_800_000_000;
         state.pending_authority = Pubkey::new_from_array([3; 32]);
-        let pending = describe_state(&state, Some(state.authority));
+        let pending = describe_state(&state, &upgrade_authority_text(Ok(Some(state.authority))));
         assert!(pending.contains(&format!("pending vkey        {}", B256::from([2u8; 32]))));
         assert!(pending.contains("executable from unix time 1800000000"));
         assert!(pending.contains(&format!(
