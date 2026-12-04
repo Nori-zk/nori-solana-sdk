@@ -8,7 +8,7 @@ import {
 import { TOKEN_PROGRAM_ADDRESS } from '../../program/programs/token.js';
 import { assertProgramAccount } from './accountChecks.js';
 import { stateAddress$ } from './programAddresses.js';
-import { type SolanaRpc } from './solanaHttp.js';
+import { type SolanaRpc } from './transport/http.js';
 import { solanaRpcRead$ } from './solanaRpcRead.js';
 
 /**

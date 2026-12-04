@@ -7,7 +7,7 @@ import {
     readMachineValue$,
     type ReadRetryBackoff,
     startReadThroughConnectionsMachine,
-} from '../rpc/connection/readThroughConnections.impl.js';
+} from '../rpc/connection/operations/readThroughConnections.impl.js';
 import { bridgeUpdatesBefore$ } from '../rpc/solana/bridgeUpdates.js';
 import { type createTransactionLogsMachine } from '../solana/transactionLogs.impl.js';
 import { PastBridgeUpdatesGraph } from './pastBridgeUpdates.js';

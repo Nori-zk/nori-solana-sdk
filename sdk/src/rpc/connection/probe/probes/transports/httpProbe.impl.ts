@@ -1,6 +1,6 @@
 import { distinctUntilChanged, map, type Observable, shareReplay, switchMap, take } from 'rxjs';
 import { type GraphState } from '../../../../../utils/machines.js';
-import { type ConnectionProbeMachine, createConnectionProbeMachine } from '../../ConnectionProbeGraph.impl.js';
+import { type ConnectionProbeMachine, createConnectionProbeMachine } from '../../connectionProbe.impl.js';
 import { type TransportFailure } from '../../check.js';
 
 /** What an http connection's probe is made from. */

@@ -1,4 +1,4 @@
-import { type SeatPriority } from './websocketSeatPool.js';
+import { type SeatPriority } from './transport/websocket/seatPool.js';
 
 /** A transport a request can go through: http, the websocket or the wallet. */
 export type RequestTransport = 'http' | 'websocket' | 'wallet';

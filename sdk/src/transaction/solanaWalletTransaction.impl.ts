@@ -3,7 +3,7 @@ import { type Instruction } from '@solana/kit';
 import { catchError, filter, map, type Observable, of, Subject, switchMap, take } from 'rxjs';
 import { type ProofRequestConnections } from '../proofRequest/connectedRead.js';
 import { solanaWalletUsable$ } from '../rpc/connection/connections.js';
-import { startReadThroughConnectionsMachine } from '../rpc/connection/readThroughConnections.impl.js';
+import { startReadThroughConnectionsMachine } from '../rpc/connection/operations/readThroughConnections.impl.js';
 import { messageOf } from '../utils/messageOf.js';
 import { type RequestOutcome, requestOutcomes } from '../utils/machines.js';
 import { instructionsToSendOf, type InstructionToSend } from './solanaTransaction.js';

@@ -14,7 +14,7 @@ import {
     readMachineValue$,
     type ReadRetryBackoff,
     startReadThroughConnectionsMachine,
-} from '../rpc/connection/readThroughConnections.impl.js';
+} from '../rpc/connection/operations/readThroughConnections.impl.js';
 import { type createBridgeStateMachine } from './bridgeState.impl.js';
 import { type createEthereumBlocksMachine } from './ethereumBlocks.impl.js';
 import {

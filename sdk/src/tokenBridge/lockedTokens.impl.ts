@@ -6,7 +6,7 @@ import {
     dueOn,
     type ReadRetryBackoff,
     startReadThroughConnectionsMachine,
-} from '../rpc/connection/readThroughConnections.impl.js';
+} from '../rpc/connection/operations/readThroughConnections.impl.js';
 import { codeChallengeOf } from '../rpc/eth/codeChallenge.js';
 import { lockedTokens$ } from '../rpc/eth/lockedTokens.js';
 import { LockedTokensGraph } from './lockedTokens.js';

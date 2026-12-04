@@ -11,8 +11,8 @@ import {
 } from 'rxjs';
 import { LIMIT_EXCEEDED } from '../../rpc/eth/eip1193.js';
 import { type NetworkMachine } from '../../rpc/connection/network.impl.js';
-import { ethereumWebsocket } from '../../rpc/eth/ethereumWebsocket.js';
-import { solanaWebsocket } from '../../rpc/solana/solanaWebsocket.js';
+import { ethereumWebsocket } from '../../rpc/eth/transport/websocket.js';
+import { solanaWebsocket } from '../../rpc/solana/transport/websocket.js';
 import { EXPECTED_CHAIN_ID, FAST_TIMINGS, statesDuring, testSubscriber, waitForNode } from '../testUtils.js';
 
 /** A JSON-RPC request as the server receives it. */

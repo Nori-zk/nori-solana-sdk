@@ -4,7 +4,7 @@ import { messageOf } from '../../utils/messageOf.js';
 import { type ChainCheckOutcome, chainCheck$, type ConnectionChain } from './chain/chain.js';
 import { type ResolvedHealthCheckTimings, retryDelayMs } from './healthCheckTimings.js';
 import { checkFailedWith, type ProbeCheckOutcome } from './probe/check.js';
-import { type ConnectionProbeMachine } from './probe/ConnectionProbeGraph.impl.js';
+import { type ConnectionProbeMachine } from './probe/connectionProbe.impl.js';
 
 /** A probe check that failed, with why. */
 type FailedProbeCheck = Extract<ProbeCheckOutcome, { passed: false }>;

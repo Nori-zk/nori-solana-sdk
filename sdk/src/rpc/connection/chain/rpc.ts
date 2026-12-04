@@ -1,5 +1,5 @@
 import { map, type Observable, shareReplay, switchMap } from 'rxjs';
-import { type ConnectionProbeMachine } from '../probe/ConnectionProbeGraph.impl.js';
+import { type ConnectionProbeMachine } from '../probe/connectionProbe.impl.js';
 import { chainOfRpcUrl$, type ConnectionChain } from './chain.js';
 
 /**

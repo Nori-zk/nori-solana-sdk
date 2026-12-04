@@ -2,8 +2,8 @@ import { address as addressOf, type Address, signature as signatureOf } from '@s
 import { map } from 'rxjs';
 import { type ProofRequestConnections } from '../proofRequest/connectedRead.js';
 import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
-import { changesOf$ } from '../rpc/connection/chainChanges.impl.js';
-import { type ReadRetryBackoff, startReadThroughConnectionsMachine } from '../rpc/connection/readThroughConnections.impl.js';
+import { changesOf$ } from '../rpc/connection/chain/chainChanges.impl.js';
+import { type ReadRetryBackoff, startReadThroughConnectionsMachine } from '../rpc/connection/operations/readThroughConnections.impl.js';
 import { createSolanaChangesMachine } from '../rpc/solana/solanaChanges.impl.js';
 import { transactionLogsRead$ } from '../rpc/solana/transactionLogs.js';
 import { TransactionLogsGraph } from './transactionLogs.js';

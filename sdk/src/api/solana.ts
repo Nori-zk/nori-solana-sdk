@@ -21,7 +21,7 @@ export { proofQueueBatchAddress$, stateAddress$ } from '../rpc/solana/programAdd
 export { solanaRpcRead$ } from '../rpc/solana/solanaRpcRead.js';
 export { SolanaRpcTransportError } from '../rpc/solana/errors.js';
 
-export { SolanaWalletGraph, type SolanaWalletInfo, type SolanaWalletState } from '../rpc/solana/solanaWallet.js';
+export { SolanaWalletGraph, type SolanaWalletInfo, type SolanaWalletState } from '../rpc/solana/transport/wallet/solanaWallet.js';
 export { NoSolanaWalletConfiguredError } from '../rpc/solana/errors.js';
 
 export {

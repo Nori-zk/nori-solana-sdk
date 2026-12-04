@@ -2,7 +2,7 @@ import { type Address, type ReadonlyUint8Array } from '@solana/kit';
 import { defer, map, type Observable, of } from 'rxjs';
 import { TOKEN_PROGRAM_ADDRESS } from '../../program/programs/token.js';
 import { proofQueueBatchesByIndex$ } from './proofQueueBatches.js';
-import { type SolanaRpc } from './solanaHttp.js';
+import { type SolanaRpc } from './transport/http.js';
 
 /** A committed proof queue batch, with where it sits among the others. */
 export interface ProofQueueBatchSummary {

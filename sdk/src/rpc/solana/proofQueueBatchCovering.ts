@@ -5,7 +5,7 @@ import { TOKEN_PROGRAM_ADDRESS } from '../../program/programs/token.js';
 import { range } from '../../utils/arrays.js';
 import { ProofQueueBatchSearchError } from './errors.js';
 import { MAX_ACCOUNTS_PER_CALL, proofQueueBatchesByIndex$ } from './proofQueueBatches.js';
-import { type SolanaRpc } from './solanaHttp.js';
+import { type SolanaRpc } from './transport/http.js';
 
 export interface FoundProofQueueBatch {
     proofQueueBatchIndex: bigint;

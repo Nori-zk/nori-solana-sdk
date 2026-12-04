@@ -1,6 +1,6 @@
 import { define, type StateUnion } from '@yaw-rx/ystate';
 import { type NoriSolTokenBridge } from '../program/accounts/noriSolTokenBridge.js';
-import { readThroughConnectionsOf } from '../rpc/connection/readThroughConnections.js';
+import { readThroughConnectionsOf } from '../rpc/connection/operations/readThroughConnections.js';
 
 /**
  * The bridge program's state account, read through the Solana connection

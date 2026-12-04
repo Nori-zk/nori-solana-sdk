@@ -1,5 +1,5 @@
 import { define, type StateUnion } from '@yaw-rx/ystate';
-import { readThroughConnectionsOf } from '../rpc/connection/readThroughConnections.js';
+import { readThroughConnectionsOf } from '../rpc/connection/operations/readThroughConnections.js';
 import type { ProofRequestHistoryEntry } from './fetchProofRequestHistory.js';
 
 /** The value read through the connections and kept current: the submitting address, the view and the block of its oldest request. */

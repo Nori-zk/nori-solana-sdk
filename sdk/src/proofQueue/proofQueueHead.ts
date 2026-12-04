@@ -1,5 +1,5 @@
 import { define, type StateUnion } from '@yaw-rx/ystate';
-import { readThroughConnectionsOf } from '../rpc/connection/readThroughConnections.js';
+import { readThroughConnectionsOf } from '../rpc/connection/operations/readThroughConnections.js';
 
 /**
  * The queue's head, how many proof requests have ever been enqueued, read

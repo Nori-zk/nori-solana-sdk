@@ -1,6 +1,6 @@
 import { type RequestWitness } from '@nori-zk/ethereum-solana-proof-queue-utils-glam';
 import { define, type StateUnion } from '@yaw-rx/ystate';
-import { readThroughConnectionsOf } from '../rpc/connection/readThroughConnections.js';
+import { readThroughConnectionsOf } from '../rpc/connection/operations/readThroughConnections.js';
 import { type AsNodeData } from '../utils/machines.js';
 import { type ProofAvailableProofRequestSnapshot, type VerifiedRequestWitness } from './getProofRequestStateSnapshot.js';
 

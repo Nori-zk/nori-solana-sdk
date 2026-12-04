@@ -39,10 +39,10 @@ import { TOKEN_PROGRAM_ADDRESS } from '../program/programs/token.js';
 import { type ProofRequestConnections } from '../proofRequest/connectedRead.js';
 import { proofQueueBatchAddress$, stateAddress$ } from '../rpc/solana/programAddresses.js';
 import { SolanaRpcTransportError } from '../rpc/solana/errors.js';
-import type { SolanaHealth, SolanaRpc } from '../rpc/solana/solanaHttp.js';
-import type { EthereumHealth } from '../rpc/eth/ethereumHttp.js';
-import { type GrantedSend, type RequestResult } from '../rpc/connection/httpGrants.js';
-import { httpConnection } from '../rpc/connection/httpConnection.impl.js';
+import type { SolanaHealth, SolanaRpc } from '../rpc/solana/transport/http.js';
+import type { EthereumHealth } from '../rpc/eth/transport/http.js';
+import { type GrantedSend, type RequestResult } from '../rpc/connection/transport/http/grants.js';
+import { httpConnection } from '../rpc/connection/transport/http/httpConnection.impl.js';
 import {
     ethereumChain,
     type EthereumTransports,

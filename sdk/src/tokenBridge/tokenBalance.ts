@@ -1,5 +1,5 @@
 import { define, type StateUnion } from '@yaw-rx/ystate';
-import { readThroughConnectionsOf } from '../rpc/connection/readThroughConnections.js';
+import { readThroughConnectionsOf } from '../rpc/connection/operations/readThroughConnections.js';
 
 /**
  * An owner's balance of an SPL token (by default the bridged token), held

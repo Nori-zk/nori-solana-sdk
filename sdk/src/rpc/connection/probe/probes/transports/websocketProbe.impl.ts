@@ -1,6 +1,6 @@
 import { defer, EMPTY, filter, map, merge, type Observable, take, timeout } from 'rxjs';
-import { type ReconnectingWebSocketSubject, type WebSocketHeartbeat } from '../../../websocket.js';
-import { type ConnectionProbeMachine, createConnectionProbeMachine } from '../../ConnectionProbeGraph.impl.js';
+import { type ReconnectingWebSocketSubject, type WebSocketHeartbeat } from '../../../transport/websocket/websocket.js';
+import { type ConnectionProbeMachine, createConnectionProbeMachine } from '../../connectionProbe.impl.js';
 
 /**
  * The socket's test query, from its heartbeat: the reply listened for, then

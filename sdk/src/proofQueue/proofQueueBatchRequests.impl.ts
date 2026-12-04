@@ -5,7 +5,7 @@ import {
     type ReadRetryBackoff,
     startReadThroughConnectionsMachine,
     dueOn,
-} from '../rpc/connection/readThroughConnections.impl.js';
+} from '../rpc/connection/operations/readThroughConnections.impl.js';
 import { enqueuedProofRequests$ } from '../rpc/eth/enqueuedProofRequests.js';
 import { type ProofQueueBatchSummary } from '../rpc/solana/proofQueueBatchSummaries.js';
 import { ProofQueueBatchRequestsGraph } from './proofQueueBatchRequests.js';

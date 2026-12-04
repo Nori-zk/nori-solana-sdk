@@ -9,7 +9,7 @@ import { TOKEN_PROGRAM_ADDRESS } from '../../program/programs/token.js';
 import { chunk } from '../../utils/arrays.js';
 import { assertProgramAccount } from './accountChecks.js';
 import { proofQueueBatchAddress$ } from './programAddresses.js';
-import { type SolanaRpc } from './solanaHttp.js';
+import { type SolanaRpc } from './transport/http.js';
 import { solanaRpcRead$ } from './solanaRpcRead.js';
 
 /** `getMultipleAccounts` accepts at most 100 addresses per call. */

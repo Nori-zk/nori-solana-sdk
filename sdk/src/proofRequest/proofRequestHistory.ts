@@ -1,5 +1,5 @@
 import { define, type StateUnion } from '@yaw-rx/ystate';
-import { readThroughConnectionsOf } from '../rpc/connection/readThroughConnections.js';
+import { readThroughConnectionsOf } from '../rpc/connection/operations/readThroughConnections.js';
 import type { ProofRequestHistoryEntry } from './fetchProofRequestHistory.js';
 import type { ProofRequestHistoryCursor } from '../rpc/eth/proofRequestsByTarget.js';
 

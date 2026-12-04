@@ -4,8 +4,8 @@ import {
     type Eip1193EventProvider,
     USER_REJECTED_REQUEST,
 } from '../../rpc/eth/eip1193.js';
-import { ethereumWallet } from '../../rpc/eth/ethereumWallet.impl.js';
-import type { WalletInfo } from '../../rpc/eth/ethereumWallet.js';
+import { ethereumWallet } from '../../rpc/eth/transport/wallet/ethereumWallet.impl.js';
+import type { WalletInfo } from '../../rpc/eth/transport/wallet/ethereumWallet.js';
 import { type NetworkMachine } from '../../rpc/connection/network.impl.js';
 import {
     EXPECTED_CHAIN_ID,

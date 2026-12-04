@@ -1,10 +1,10 @@
 import { type ProofRequestConnections } from '../proofRequest/connectedRead.js';
 import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
-import { changesOf$, createChainChangesMachine } from '../rpc/connection/chainChanges.impl.js';
+import { changesOf$, createChainChangesMachine } from '../rpc/connection/chain/chainChanges.impl.js';
 import {
     type ReadRetryBackoff,
     startReadThroughConnectionsMachine,
-} from '../rpc/connection/readThroughConnections.impl.js';
+} from '../rpc/connection/operations/readThroughConnections.impl.js';
 import { finalizedBlock$ } from '../rpc/eth/finalizedBlock.js';
 import { FinalizedBlockGraph } from './finalizedBlock.js';
 

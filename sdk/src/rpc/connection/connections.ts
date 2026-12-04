@@ -18,29 +18,29 @@ import {
     take,
     throwError,
 } from 'rxjs';
-import { atNode, type GraphState, type StartedMachine } from '../../utils/machines.js';
+import { type GraphState, type StartedMachine } from '../../utils/machines.js';
 import { messageOf } from '../../utils/messageOf.js';
 import { type Eip1193EventProvider, type Eip1193Events, requestErrorCode } from '../eth/eip1193.js';
 import { EthRpcTransportError, NoWalletConfiguredError } from '../eth/errors.js';
-import { ethereumHttp, type EthereumHttp } from '../eth/ethereumHttp.js';
-import { ethereumWallet, type EthereumWallet } from '../eth/ethereumWallet.impl.js';
-import { ethereumWebsocket, type EthereumWebsocket } from '../eth/ethereumWebsocket.js';
-import { createWalletAccountMachine } from '../eth/walletAccount.impl.js';
+import { ethereumHttp, type EthereumHttp } from '../eth/transport/http.js';
+import { ethereumWallet, type EthereumWallet } from '../eth/transport/wallet/ethereumWallet.impl.js';
+import { ethereumWebsocket, type EthereumWebsocket } from '../eth/transport/websocket.js';
+import { createWalletAccountMachine } from '../eth/transport/wallet/walletAccount.impl.js';
 import { startNoriBridgeInfraTransitions } from '../nori/noriBridgeInfraTransitions.impl.js';
 import { noriWebsocket } from '../nori/noriWebsocket.js';
 import { arrived } from '../nori/state.js';
 import { bridgeStateTopic$, ethStateTopic$ } from '../nori/topics.js';
 import { type TransactionSendingSigner } from '@solana/kit';
 import { NoSolanaWalletConfiguredError, SolanaRpcTransportError } from '../solana/errors.js';
-import { solanaWallet, type SolanaWallet } from '../solana/solanaWallet.impl.js';
+import { solanaWallet, type SolanaWallet } from '../solana/transport/wallet/solanaWallet.impl.js';
 import {
     PUBLIC_SOLANA_CLUSTERS,
     type SolanaCluster,
     solanaHttp,
     type SolanaHttp,
     type SolanaRpc,
-} from '../solana/solanaHttp.js';
-import { solanaWebsocket, type SolanaWebsocket, solanaWebsocketUrlOf } from '../solana/solanaWebsocket.js';
+} from '../solana/transport/http.js';
+import { PUBLIC_SOLANA_WEBSOCKETS, solanaWebsocket, type SolanaWebsocket } from '../solana/transport/websocket.js';
 import {
     type ApiMethodTransportSupport,
     type EthereumOrder,
@@ -52,16 +52,17 @@ import {
     seatPriorityOf,
     type SubscriptionTransport,
 } from './apiMethodTransportSupport.js';
+import { checkConnectionsOptions } from './connectionsOptionsChecks.js';
 import { SERVING_NODES } from './connection.js';
-import { RequestNotSentError } from './httpGrants.js';
+import { RequestNotSentError } from './transport/http/grants.js';
 import { ConnectionNotReadyError, type TransportName, type TransportState } from './connectionNotReady.js';
-import { type ConnectionProbeMachine } from './probe/ConnectionProbeGraph.impl.js';
+import { type ConnectionProbeMachine } from './probe/connectionProbe.impl.js';
 import { type HealthCheckTimings, resolveHealthCheckTimings } from './healthCheckTimings.js';
-import { type JsonRpcSubscription } from './jsonRpcWebsocket.js';
+import { type JsonRpcSubscription } from './transport/websocket/jsonRpc.js';
 import { createNetworkMachine } from './network.impl.js';
 import { createNetworkConnectionProbeMachine } from './probe/probes/network/networkProbe.impl.js';
 import { createTestEndpointsConnectionProbeMachine, type NetworkOptions } from './probe/probes/network/testEndpointsProbe.impl.js';
-import { type SeatedSubscriptionEvent, SeatPoolReleasedError } from './websocketSeatPool.js';
+import { type SeatedSubscriptionEvent, SeatPoolReleasedError } from './transport/websocket/seatPool.js';
 
 /** A machine's states, as far as being usable is concerned. */
 type MachineStates = StartedMachine<GraphState>;
@@ -92,10 +93,10 @@ export interface EthereumTransports {
     >;
 }
 
-/** What makes up the Solana chain object: the RPC endpoints and the websocket. */
+/** What makes up the Solana chain object: the RPC endpoints and the websocket, each when the app configured it. */
 export interface SolanaTransports {
-    http: Pick<SolanaHttp, 'connection' | 'connectionProbe' | 'rpcOf' | 'load$' | 'close'>;
-    websocket: Pick<SolanaWebsocket, 'connection' | 'connectionProbe' | 'socket' | 'clientOf' | 'metrics$' | 'warnings$'>;
+    http?: Pick<SolanaHttp, 'connection' | 'connectionProbe' | 'rpcOf' | 'load$' | 'close'>;
+    websocket?: Pick<SolanaWebsocket, 'connection' | 'connectionProbe' | 'socket' | 'clientOf' | 'metrics$' | 'warnings$'>;
     /** The user's Solana wallet, which signs and sends the app's Solana transactions. */
     wallet?: SolanaWallet;
 }
@@ -690,9 +691,6 @@ const SOLANA_ORDER: Record<RequestKind, RequestTransport[]> = {
     subscriptions: ['websocket'],
 };
 
-/** Solana's http and websocket are always there; its wallet only signs and sends, so it is no request transport. */
-const SOLANA_PROVIDED: ProvidedTransports = { http: true, websocket: true };
-
 /**
  * The Solana chain object: its RPC endpoints (`http`), which serve every
  * read, and its websocket, which serves its subscriptions, and the user's
@@ -703,15 +701,21 @@ const SOLANA_PROVIDED: ProvidedTransports = { http: true, websocket: true };
  * @returns The Solana chain object.
  */
 export function solanaChain({ http, websocket, wallet }: SolanaTransports, pollIntervalMs = 5_000) {
+    // Solana's wallet only signs and sends, so it is no request transport.
+    const provided: ProvidedTransports = { http: http !== undefined, websocket: websocket !== undefined };
+
     /**
      * Runs `op` on the RPC of the endpoint whose check passed while http
      * serves requests (`ready`, `overwhelmed`), its requests on the
      * subscriber's turns; a request that failed to reach the node errors with
-     * `noResponse`. Otherwise it errors with http's state (`ConnectionNotReadyError`).
-     * Unsubscribing cancels it.
+     * `noResponse`. Otherwise it errors with http's state, `notConfigured`
+     * when the app gave none (`ConnectionNotReadyError`). Unsubscribing
+     * cancels it.
      */
     const forSolana$ = <T>(subscriber: RunningMachine, op: (rpc: SolanaRpc) => Observable<T>): Observable<T> =>
-        http.connection.state$.pipe(
+        http === undefined
+            ? throwError(() => new ConnectionNotReadyError([{ transport: 'solana.http', state: { node: 'notConfigured', data: {} } }]))
+            : http.connection.state$.pipe(
             take(1),
             switchMap((state) => {
                 const rpc =
@@ -739,15 +743,20 @@ export function solanaChain({ http, websocket, wallet }: SolanaTransports, pollI
         );
 
     const callsUsable$ = (whileConnecting: boolean): Observable<boolean> =>
-        http.connection.state$.pipe(
-            map(({ node }) => SERVING_NODES.includes(node) || (whileConnecting && node === 'connecting')),
-            distinctUntilChanged()
-        );
+        http === undefined
+            ? of(false)
+            : http.connection.state$.pipe(
+                  map(({ node }) => SERVING_NODES.includes(node) || (whileConnecting && node === 'connecting')),
+                  distinctUntilChanged()
+              );
 
-    const websocketServes$: Observable<boolean> = websocket.connection.state$.pipe(
-        map(({ node }) => SERVING_NODES.includes(node)),
-        distinctUntilChanged()
-    );
+    const websocketServes$: Observable<boolean> =
+        websocket === undefined
+            ? of(false)
+            : websocket.connection.state$.pipe(
+                  map(({ node }) => SERVING_NODES.includes(node)),
+                  distinctUntilChanged()
+              );
 
     /**
      * One subscription on the websocket, through the pool of the URL it
@@ -760,34 +769,36 @@ export function solanaChain({ http, websocket, wallet }: SolanaTransports, pollI
         subscriber: RunningMachine,
         support: ApiMethodTransportSupport
     ): Observable<SeatedSubscriptionEvent<T>> =>
-        websocket.socket.url$.pipe(
-            switchMap((url) =>
-                websocket
-                    .clientOf(url, subscriber)
-                    .subscription$<T>(subscription, seatPriorityOf(support, 'websocket'))
-                    .pipe(catchError((error: unknown) => (releasedAsTheChannelMovedOn(error) ? EMPTY : throwError(() => error))))
-            )
-        );
+        websocket === undefined
+            ? throwError(() => new ConnectionNotReadyError([{ transport: 'solana.websocket', state: { node: 'notConfigured', data: {} } }]))
+            : websocket.socket.url$.pipe(
+                  switchMap((url) =>
+                      websocket
+                          .clientOf(url, subscriber)
+                          .subscription$<T>(subscription, seatPriorityOf(support, 'websocket'))
+                          .pipe(catchError((error: unknown) => (releasedAsTheChannelMovedOn(error) ? EMPTY : throwError(() => error))))
+                  )
+              );
 
     const chain = {
         http: {
-            connection: http.connection,
+            connection: http?.connection,
             /** http's checks, each one shown as it happens. */
-            connectionProbe: http.connectionProbe,
+            connectionProbe: http?.connectionProbe,
             /** Each second's count of the requests through http's grants, and the rate after it. */
-            load$: http.load$,
-            close: () => http.close(),
+            load$: http?.load$,
+            close: () => http?.close(),
         },
         websocket: {
-            connection: websocket.connection,
+            connection: websocket?.connection,
             /** The websocket's checks, each one shown as it happens. */
-            connectionProbe: websocket.connectionProbe,
-            socket: websocket.socket,
+            connectionProbe: websocket?.connectionProbe,
+            socket: websocket?.socket,
             /** Each second's measurements of the seat pool of the URL the websocket connects to. */
-            metrics$: websocket.metrics$,
+            metrics$: websocket?.metrics$,
             /** The `only` subscriptions that endpoint will not carry, as they change. */
-            warnings$: websocket.warnings$,
-            close: () => websocket.socket.complete(),
+            warnings$: websocket?.warnings$,
+            close: () => websocket?.socket.complete(),
         },
         wallet: {
             connection: wallet?.connection,
@@ -810,7 +821,7 @@ export function solanaChain({ http, websocket, wallet }: SolanaTransports, pollI
                   map(({ node }) => node === 'ready'),
                   distinctUntilChanged()
               );
-    solanaInternals.set(chain, { forSolana$, callsUsable$, walletUsable$, websocketServes$, seatedSubscription$, pollIntervalMs });
+    solanaInternals.set(chain, { provided, forSolana$, callsUsable$, walletUsable$, websocketServes$, seatedSubscription$, pollIntervalMs });
     return chain;
 }
 
@@ -819,6 +830,8 @@ export type Solana = ReturnType<typeof solanaChain>;
 
 /** What the sdk's own functions reach a Solana chain object through; not on the object. */
 interface SolanaInternals {
+    /** The transports the app configured, which an API method's transport support is checked against. */
+    provided: ProvidedTransports;
     forSolana$<T>(subscriber: RunningMachine, op: (rpc: SolanaRpc) => Observable<T>): Observable<T>;
     callsUsable$(whileConnecting: boolean): Observable<boolean>;
     walletUsable$: Observable<boolean>;
@@ -869,14 +882,16 @@ export function forSolana$<T>(
 /**
  * On construction of an API method that reads Solana: checks that its
  * transport support lets its reads go over Solana's http, the only
- * transport Solana reads go through.
+ * transport Solana reads go through, and that the app configured it.
  *
+ * @param solana The Solana chain.
  * @param support The API method's transport support.
  * @returns The transports, in order: Solana's http.
- * @throws As `providedSupportedTransportsInConfigurersOrder`, when the support rules out Solana's http.
+ * @throws As `providedSupportedTransportsInConfigurersOrder`, when the support rules out Solana's http or the app did
+ *   not configure it.
  */
-export function solanaTransportsFor(support: ApiMethodTransportSupport): RequestTransport[] {
-    return providedSupportedTransportsInConfigurersOrder(support, SOLANA_ORDER.calls, SOLANA_PROVIDED);
+export function solanaTransportsFor(solana: Solana, support: ApiMethodTransportSupport): RequestTransport[] {
+    return providedSupportedTransportsInConfigurersOrder(support, SOLANA_ORDER.calls, solanaInternalsOf(solana).provided);
 }
 
 /**
@@ -918,8 +933,8 @@ export function solanaWalletUsable$(solana: Solana): Observable<boolean> {
  * @throws As `providedSubscriptionTransports`, when the configuration cannot serve the support.
  */
 export function solanaSubscriptionsOf(solana: Solana, support: ApiMethodTransportSupport = 'any') {
-    const { websocketServes$, seatedSubscription$, pollIntervalMs } = solanaInternalsOf(solana);
-    const subscribes = providedSubscriptionTransports(support, SOLANA_ORDER.subscriptions, SOLANA_PROVIDED, ['websocket']).includes(
+    const { provided, websocketServes$, seatedSubscription$, pollIntervalMs } = solanaInternalsOf(solana);
+    const subscribes = providedSubscriptionTransports(support, SOLANA_ORDER.subscriptions, provided, ['websocket']).includes(
         'websocket'
     );
     return {
@@ -932,28 +947,30 @@ export function solanaSubscriptionsOf(solana: Solana, support: ApiMethodTranspor
     };
 }
 
+/** A Solana websocket: its URL, and the chain it is on (`genesisHash`), which a Solana websocket cannot be asked. */
+export interface SolanaWebsocketOptions {
+    url: string;
+    genesisHash: string;
+}
+
 /** Options for `createConnections`: which transports the app has, and settings for all of them. */
 export interface ConnectionsOptions {
-    ethereum: {
-        expectedChainId: bigint;
-        http?: { rpcUrl: string };
-        websocket?: { url: string };
-        wallet?: true;
-        order?: EthereumOrder;
-    };
+    ethereum: { expectedChainId: bigint; order?: EthereumOrder } & (
+        | { http: { rpcUrl: string }; websocket?: { url: string }; wallet?: true }
+        | { http?: { rpcUrl: string }; websocket: { url: string }; wallet?: true }
+        | { http?: { rpcUrl: string }; websocket?: { url: string }; wallet: true }
+    );
     solana:
         | {
               cluster: SolanaCluster;
               http?: { rpcUrls: string[] };
-              websocket?: { url: string };
+              websocket?: SolanaWebsocketOptions;
               wallet?: true;
           }
-        | {
-              expectedGenesisHash: string;
-              http: { rpcUrls: string[] };
-              websocket?: { url: string };
-              wallet?: true;
-          };
+        | ({ expectedGenesisHash: string; wallet?: true } & (
+              | { http: { rpcUrls: string[] }; websocket?: SolanaWebsocketOptions }
+              | { http?: { rpcUrls: string[] }; websocket: SolanaWebsocketOptions }
+          ));
     nori?: { websocket?: { url: string } };
     healthChecks?: { intervalMs?: number; timeoutMs?: number };
     requests?: { timeoutMs?: number };
@@ -967,8 +984,8 @@ export interface ConnectionsOptions {
 /**
  * Opens every transport the app names, each with its machine, all
  * following one network machine: Ethereum's http, websocket and wallet as
- * configured; Solana's http (the cluster's public URL by default) and
- * websocket (the http URL over wss by default); Nori's websocket. Health
+ * configured; Solana's http and websocket (the cluster's public ones by
+ * default); Nori's websocket. Health
  * checks and retries are set once for all of them. `createConnections`
  * opens one of these per set of options and shares it.
  *
@@ -1025,36 +1042,24 @@ function openConnections(options: ConnectionsOptions) {
         healthCheckIntervalMs
     );
 
-    // Solana's http comes first: it refuses a setup with no RPC URL, which its websocket's default needs.
     const solanaOptions = options.solana;
-    const solanaHttpTransport = solanaHttp(
+    // Each Solana transport is the app's own, or with a cluster its public one; without a cluster, only what the app
+    // configured. The websocket's URL and chain are never taken from http.
+    const solanaHttpTransport =
         'cluster' in solanaOptions
-            ? { cluster: solanaOptions.cluster, rpcUrls: solanaOptions.http?.rpcUrls, ...timings }
-            : {
-                  expectedGenesisHash: solanaOptions.expectedGenesisHash,
-                  rpcUrls: solanaOptions.http.rpcUrls,
-                  ...timings,
-              },
-        network
-    );
-    const solanaRpcUrls =
-        solanaOptions.http?.rpcUrls ??
-        ('cluster' in solanaOptions ? [PUBLIC_SOLANA_CLUSTERS[solanaOptions.cluster].rpcUrl] : []);
-    // Without a websocket URL of its own, the websocket follows http: the URL whose check passed, over wss.
-    const solanaWs = solanaWebsocket(
-        {
-            url: solanaOptions.websocket?.url ?? solanaWebsocketUrlOf(solanaRpcUrls[0]),
-            ...(solanaOptions.websocket?.url === undefined && {
-                url$: solanaHttpTransport.connection.state$.pipe(
-                    filter(atNode('ready')),
-                    map(({ data }) => solanaWebsocketUrlOf(data.url))
-                ),
-            }),
-            ...websocketSettings,
-        },
-        network,
-        networkConnectionProbe
-    );
+            ? solanaHttp({ cluster: solanaOptions.cluster, rpcUrls: solanaOptions.http?.rpcUrls, ...timings }, network)
+            : solanaOptions.http &&
+              solanaHttp({ expectedGenesisHash: solanaOptions.expectedGenesisHash, rpcUrls: solanaOptions.http.rpcUrls, ...timings }, network);
+    const solanaWebsocketOptions =
+        'cluster' in solanaOptions ? (solanaOptions.websocket ?? PUBLIC_SOLANA_WEBSOCKETS[solanaOptions.cluster]) : solanaOptions.websocket;
+    const solanaWs =
+        solanaWebsocketOptions &&
+        solanaWebsocket(
+            { url: solanaWebsocketOptions.url, ...websocketSettings },
+            network,
+            networkConnectionProbe,
+            solanaWebsocketOptions.genesisHash
+        );
     // The wallet sends on the cluster's Wallet Standard chain; a cluster by genesis hash is the public one it matches, else local.
     const walletCluster =
         'cluster' in solanaOptions
@@ -1099,8 +1104,8 @@ function openConnections(options: ConnectionsOptions) {
             ethereumHttpTransport?.connectionProbe,
             ethereumWs?.connectionProbe,
             ethereumWalletTransport?.connectionProbe,
-            solanaHttpTransport.connectionProbe,
-            solanaWs.connectionProbe,
+            solanaHttpTransport?.connectionProbe,
+            solanaWs?.connectionProbe,
             noriWs.connectionProbe,
         ].filter((probe): probe is NonNullable<typeof probe> => probe !== undefined)
     );
@@ -1169,8 +1174,10 @@ const keyOf = (options: ConnectionsOptions): string =>
  *
  * @param options The transports and their settings.
  * @returns `network`, `ethereum`, `solana`, `nori`, and this caller's `close()`.
+ * @throws {ConnectionsOptionsError} When any setting is missing, malformed, or contradicts another.
  */
 export function createConnections(options: ConnectionsOptions) {
+    checkConnectionsOptions(options);
     const key = keyOf(options);
     let shared = openByKey.get(key);
     if (shared === undefined) {

@@ -5,8 +5,8 @@ export { EthRpcTransportError } from '../rpc/eth/errors.js';
 export type { EthereumTransactionReceipt } from '../rpc/eth/transactionReceipt.js';
 
 // A transaction's receipt, read through the Ethereum connection until it is mined.
-export { TransactionReceiptGraph, type TransactionReceiptState } from '../rpc/connection/transactionReceipt.js';
-export { createTransactionReceiptMachine } from '../rpc/connection/transactionReceipt.impl.js';
+export { TransactionReceiptGraph, type TransactionReceiptState } from '../rpc/connection/operations/transactions/transactionReceipt.js';
+export { createTransactionReceiptMachine } from '../rpc/connection/operations/transactions/transactionReceipt.impl.js';
 
 // A recipient's locked tokens on the token bridge as of one block, read through the Ethereum connection once.
 export { LockedTokensGraph, type LockedTokensState } from '../tokenBridge/lockedTokens.js';
@@ -23,5 +23,5 @@ export {
     createSignerTransactionMachine,
     type TransactionMachineOptions,
 } from '../transaction/signerTransaction.impl.js';
-export { WalletTransactionGraph, type WalletTransactionState } from '../rpc/connection/walletTransaction.js';
-export { createWalletTransactionMachine } from '../rpc/connection/walletTransaction.impl.js';
+export { WalletTransactionGraph, type WalletTransactionState } from '../rpc/connection/operations/transactions/walletTransaction.js';
+export { createWalletTransactionMachine } from '../rpc/connection/operations/transactions/walletTransaction.impl.js';

@@ -3,9 +3,9 @@ import { type Commitment, type Signature, signature as signatureOf } from '@sola
 import { filter, interval, map, merge, NEVER, type Observable, switchMap, take } from 'rxjs';
 import { type ProofRequestConnections } from '../proofRequest/connectedRead.js';
 import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
-import { type ChainChanges, changesOf$ } from '../rpc/connection/chainChanges.impl.js';
+import { type ChainChanges, changesOf$ } from '../rpc/connection/chain/chainChanges.impl.js';
 import { solanaSubscriptionsOf } from '../rpc/connection/connections.js';
-import { type ReadRetryBackoff, startReadThroughConnectionsMachine, dueOn } from '../rpc/connection/readThroughConnections.impl.js';
+import { type ReadRetryBackoff, startReadThroughConnectionsMachine, dueOn } from '../rpc/connection/operations/readThroughConnections.impl.js';
 import { expired, reached, signatureFollow$ } from '../rpc/solana/signatureStatus.js';
 import { createSolanaChangesMachine } from '../rpc/solana/solanaChanges.impl.js';
 import { withOutcome } from '../utils/machines.js';

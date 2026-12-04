@@ -6,7 +6,7 @@ import {
     type ReadRetryBackoff,
     startReadThroughConnectionsMachine,
     dueOn,
-} from '../rpc/connection/readThroughConnections.impl.js';
+} from '../rpc/connection/operations/readThroughConnections.impl.js';
 import { proofRequestBatch$ } from '../rpc/eth/proofRequestBatch.js';
 import { ProofRequestWitnessGraph } from './proofRequestWitness.js';
 

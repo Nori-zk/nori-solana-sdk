@@ -6,6 +6,7 @@ export {
     type Nori,
     type Solana,
 } from '../rpc/connection/connections.js';
+export { ConnectionsOptionsError } from '../rpc/connection/connectionsOptionsChecks.js';
 // The configurer's order of each kind of request, and an API method's transport support applied to it: which
 // transports the method's reads and pushes may go through, and which first.
 export {
@@ -18,7 +19,7 @@ export {
     TransportsNotProvidedError,
 } from '../rpc/connection/apiMethodTransportSupport.js';
 // The network's probe and each connection's: their checks, each one shown as it happens.
-export { ConnectionProbeGraph, type ConnectionProbeState } from '../rpc/connection/probe/ConnectionProbeGraph.js';
+export { ConnectionProbeGraph, type ConnectionProbeState } from '../rpc/connection/probe/connectionProbe.js';
 export {
     ConnectionNotReadyError,
     type TransportName,
@@ -42,7 +43,7 @@ export {
     readThroughConnectionsOf,
     ReadThroughConnectionsGraph,
     type ReadThroughConnectionsState,
-} from '../rpc/connection/readThroughConnections.js';
+} from '../rpc/connection/operations/readThroughConnections.js';
 // One read machine gated on another: `readMachineValue$` gives the other's
 // value for the read, `readMachineChanged$` what makes it due again.
 export {
@@ -55,41 +56,42 @@ export {
     type ReadThroughConnectionsMachineOptions,
     type ReadThroughConnectionsOptions,
     type ReadThroughConnectionsRead,
-} from '../rpc/connection/readThroughConnections.impl.js';
+} from '../rpc/connection/operations/readThroughConnections.impl.js';
 export { withOutcome } from '../utils/machines.js';
 
 // Whether a chain has changed (on Ethereum a new block or a log matching a
 // filter, on Solana a new root or a transaction mentioning an address), for
 // an app's own machine to read again on: it starts and owns a chain changes
 // machine, and its `refreshOn` gates on `changesOf$` of it.
-export { ChainChangesGraph, type ChainChangesState } from '../rpc/connection/chainChanges.js';
-export { changesOf$, createChainChangesMachine, type ChainChanges } from '../rpc/connection/chainChanges.impl.js';
+export { ChainChangesGraph, type ChainChangesState } from '../rpc/connection/chain/chainChanges.js';
+export { changesOf$, createChainChangesMachine, type ChainChanges } from '../rpc/connection/chain/chainChanges.impl.js';
 export { createSolanaChangesMachine } from '../rpc/solana/solanaChanges.impl.js';
 
 
 // The machines' graphs and states, for showing and gating on each transport.
 export { NetworkGraph, type NetworkState } from '../rpc/connection/network.js';
 export { DEFAULT_CONNECTIVITY_PROBE_URLS, type NetworkOptions } from '../rpc/connection/probe/probes/network/testEndpointsProbe.impl.js';
-export { HttpConnectionGraph, type HttpConnectionState } from '../rpc/connection/httpConnection.js';
+export { HttpConnectionGraph, type HttpConnectionState } from '../rpc/connection/transport/http/httpConnection.js';
 export {
     WebSocketConnectionGraph,
     type WebSocketConnectionState,
     WebSocketConnectionWithWrongNetworkGraph,
     type WebSocketConnectionWithWrongNetworkState,
-} from '../rpc/connection/websocketConnection.js';
+} from '../rpc/connection/transport/websocket/websocketConnection.js';
 // Each second's count of the requests through a transport's grants (`load$`), and the rate after it.
-export { type ConnectionLoad } from '../rpc/connection/httpGrants.js';
+export { type ConnectionLoad } from '../rpc/connection/transport/http/grants.js';
 // Each second's measurements of a websocket's or a wallet's seat pool, and the `only` subscriptions its endpoint will not carry.
-export { type SeatPoolMetrics, type SeatPriority, type SeatWarning } from '../rpc/connection/websocketSeatPool.js';
+export { type SeatPoolMetrics, type SeatPriority, type SeatWarning } from '../rpc/connection/transport/websocket/seatPool.js';
 export {
     EthereumWalletGraph,
     type EthereumWalletState,
     type WalletInfo,
-} from '../rpc/eth/ethereumWallet.js';
+} from '../rpc/eth/transport/wallet/ethereumWallet.js';
 // The account the Ethereum wallet shares: `ethereum.wallet.account`.
-export { WalletAccountGraph, type WalletAccountState } from '../rpc/eth/walletAccount.js';
-export { type WalletAccount } from '../rpc/eth/walletAccount.impl.js';
-export { PUBLIC_SOLANA_CLUSTERS, type SolanaCluster, type SolanaRpc } from '../rpc/solana/solanaHttp.js';
+export { WalletAccountGraph, type WalletAccountState } from '../rpc/eth/transport/wallet/walletAccount.js';
+export { type WalletAccount } from '../rpc/eth/transport/wallet/walletAccount.impl.js';
+export { PUBLIC_SOLANA_CLUSTERS, type SolanaCluster, type SolanaRpc } from '../rpc/solana/transport/http.js';
+export { PUBLIC_SOLANA_WEBSOCKETS } from '../rpc/solana/transport/websocket.js';
 export { DEFAULT_NORI_WEBSOCKET_URL } from '../rpc/nori/noriWebsocket.js';
 export {
     requestErrorCode,

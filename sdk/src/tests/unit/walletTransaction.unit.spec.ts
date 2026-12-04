@@ -1,5 +1,5 @@
 import { type TransactionRequest } from 'ethers';
-import { createWalletTransactionMachine } from '../../rpc/connection/walletTransaction.impl.js';
+import { createWalletTransactionMachine } from '../../rpc/connection/operations/transactions/walletTransaction.impl.js';
 import {
     createFakeEthereumProvider,
     createFakeSolanaRpc,

@@ -3,7 +3,7 @@ import { concatMap, EMPTY, expand, filter, from, last, map, type Observable, swi
 import { getUpdateAppliedEventDecoder, UPDATE_APPLIED_EVENT_DISCRIMINATOR } from '../../program/events/updateApplied.js';
 import { TOKEN_PROGRAM_ADDRESS } from '../../program/programs/token.js';
 import { stateAddress$ } from './programAddresses.js';
-import { type SolanaRpc } from './solanaHttp.js';
+import { type SolanaRpc } from './transport/http.js';
 import { solanaRpcRead$ } from './solanaRpcRead.js';
 import { type SolanaTransactionLogs, transactionLogsOf$ } from './transactionLogs.js';
 

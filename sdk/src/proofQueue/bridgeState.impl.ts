@@ -3,11 +3,11 @@ import { map } from 'rxjs';
 import { TOKEN_PROGRAM_ADDRESS } from '../program/programs/token.js';
 import { type ProofRequestConnections } from '../proofRequest/connectedRead.js';
 import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
-import { changesOf$ } from '../rpc/connection/chainChanges.impl.js';
+import { changesOf$ } from '../rpc/connection/chain/chainChanges.impl.js';
 import {
     type ReadRetryBackoff,
     startReadThroughConnectionsMachine,
-} from '../rpc/connection/readThroughConnections.impl.js';
+} from '../rpc/connection/operations/readThroughConnections.impl.js';
 import { bridgeState$ } from '../rpc/solana/bridgeState.js';
 import { stateAddress$ } from '../rpc/solana/programAddresses.js';
 import { createSolanaChangesMachine } from '../rpc/solana/solanaChanges.impl.js';

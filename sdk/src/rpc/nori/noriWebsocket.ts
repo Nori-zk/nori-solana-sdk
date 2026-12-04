@@ -1,15 +1,15 @@
 import { type WebSocketServiceTopicSubscriptionMessage } from '@nori-zk/pts-types';
 import { defer, filter, finalize, map, merge, type Observable } from 'rxjs';
-import { type ConnectionProbeMachine } from '../connection/probe/ConnectionProbeGraph.impl.js';
+import { type ConnectionProbeMachine } from '../connection/probe/connectionProbe.impl.js';
 import { type NetworkMachine } from '../connection/network.impl.js';
-import { type ReconnectingWebSocketConfig, type ReconnectingWebSocketSubject } from '../connection/websocket.js';
-import { websocketConnection } from '../connection/websocketConnection.impl.js';
+import { type ReconnectingWebSocketConfig, type ReconnectingWebSocketSubject } from '../connection/transport/websocket/websocket.js';
+import { websocketConnection } from '../connection/transport/websocket/websocketConnection.impl.js';
 import {
     type PooledTransport,
     type SeatedSubscriptionEvent,
     type SeatPriority,
     type SubscriptionEvent,
-} from '../connection/websocketSeatPool.js';
+} from '../connection/transport/websocket/seatPool.js';
 
 /** Nori's websocket server. */
 export const DEFAULT_NORI_WEBSOCKET_URL = 'wss://wss.solana.nori.it.com';
@@ -78,8 +78,6 @@ const noriWebsocketTransport: PooledTransport<ReconnectingWebSocketSubject<unkno
  * Opens Nori's reconnecting websocket, with the server's ping/pong
  * heartbeat: a ping once nothing has been received for a heartbeat, and
  * nothing received for `pongTimeoutMultiplier` heartbeats counts as a drop.
- * It serves no network to check, so a socket that opens serves. Its topics
- * are the topics of `topics.ts`.
  *
  * @param config The URL (default: `DEFAULT_NORI_WEBSOCKET_URL`), the attempts allowed and the timings.
  * @param network The running network machine the connection follows.

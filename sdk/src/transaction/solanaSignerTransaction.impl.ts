@@ -3,7 +3,7 @@ import { type Instruction, type TransactionSigner } from '@solana/kit';
 import { map, type Observable, Subject, switchMap, take } from 'rxjs';
 import { type ProofRequestConnections } from '../proofRequest/connectedRead.js';
 import { solanaCallsUsable$ } from '../rpc/connection/connections.js';
-import { startReadThroughConnectionsMachine } from '../rpc/connection/readThroughConnections.impl.js';
+import { startReadThroughConnectionsMachine } from '../rpc/connection/operations/readThroughConnections.impl.js';
 import { type RequestOutcome, requestOutcomes } from '../utils/machines.js';
 import { SolanaSignerTransactionGraph } from './solanaSignerTransaction.js';
 import { instructionsToSendOf } from './solanaTransaction.js';

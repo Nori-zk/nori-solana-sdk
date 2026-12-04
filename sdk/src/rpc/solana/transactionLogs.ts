@@ -1,6 +1,6 @@
 import { type Address, type Signature } from '@solana/kit';
 import { concatMap, from, map, type Observable, of, switchMap, toArray } from 'rxjs';
-import { type SolanaRpc } from './solanaHttp.js';
+import { type SolanaRpc } from './transport/http.js';
 import { solanaRpcRead$ } from './solanaRpcRead.js';
 
 /** One finalized transaction's logs: its signature, slot and block time, its error if it failed, and its log lines. */

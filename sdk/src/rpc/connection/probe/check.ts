@@ -1,6 +1,6 @@
 import { catchError, defer, map, type Observable, of, race, take } from 'rxjs';
 import { messageOf } from '../../../utils/messageOf.js';
-import { type ChannelClose } from '../channel.js';
+import { type ChannelClose } from '../transport/websocket/channel.js';
 
 /**
  * How one check of a probe ended: passed, or failed with the reason and,

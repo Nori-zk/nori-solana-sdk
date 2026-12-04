@@ -28,7 +28,7 @@ import {
     dueOn,
     type ReadRetryBackoff,
     startReadThroughConnectionsMachine,
-} from '../rpc/connection/readThroughConnections.impl.js';
+} from '../rpc/connection/operations/readThroughConnections.impl.js';
 import { dataOnEntry$, heldAcrossMoves, stateOf$, type StartedMachine, withOutcome } from '../utils/machines.js';
 import {
     type ChainClockFittedSample,

@@ -1,7 +1,7 @@
 import { type Address, getBase64Encoder, getU64Decoder } from '@solana/kit';
 import { map, type Observable } from 'rxjs';
 import { account$ } from './account.js';
-import { type SolanaRpc } from './solanaHttp.js';
+import { type SolanaRpc } from './transport/http.js';
 import { SPL_TOKEN_PROGRAM_ADDRESS } from './tokenBridgeInstructions.js';
 
 /**

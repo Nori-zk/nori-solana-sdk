@@ -5,7 +5,7 @@ import {
     type WebSocketServiceTopicSubscriptionMessage,
 } from '@nori-zk/pts-types';
 import { catchError, EMPTY, filter, map, type Observable, share, shareReplay, switchMap, throwError } from 'rxjs';
-import { type SeatedSubscriptionEvent, SeatPoolReleasedError } from '../connection/websocketSeatPool.js';
+import { type SeatedSubscriptionEvent, SeatPoolReleasedError } from '../connection/transport/websocket/seatPool.js';
 import { type NoriTopic, type NoriWebsocket } from './noriWebsocket.js';
 
 /** Each Nori websocket's topic streams, one per topic, so listeners share one server subscription. */

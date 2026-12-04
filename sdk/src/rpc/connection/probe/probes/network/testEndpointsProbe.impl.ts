@@ -1,6 +1,6 @@
 import { catchError, defer, EMPTY, first, fromEvent, map, merge, type Observable, of, switchMap, take, timer } from 'rxjs';
 import { type ProbeCheck, type ProbeCheckOutcome, transportFailureCheck } from '../../check.js';
-import { startProbeMachine } from '../../ConnectionProbeGraph.impl.js';
+import { startProbeMachine } from '../../connectionProbe.impl.js';
 
 /** Endpoints probed for connectivity when the app gives none: any one answering means online. */
 export const DEFAULT_CONNECTIVITY_PROBE_URLS = [

@@ -14,7 +14,7 @@ import {
     type ReadRetryBackoff,
     startReadThroughConnectionsMachine,
     dueOn,
-} from '../rpc/connection/readThroughConnections.impl.js';
+} from '../rpc/connection/operations/readThroughConnections.impl.js';
 import {
     DROPPED_AFTER_BLOCKS,
     dropped,

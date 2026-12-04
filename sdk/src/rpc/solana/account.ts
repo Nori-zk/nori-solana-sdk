@@ -1,6 +1,6 @@
 import { type Address } from '@solana/kit';
 import { map, type Observable } from 'rxjs';
-import { type SolanaRpc } from './solanaHttp.js';
+import { type SolanaRpc } from './transport/http.js';
 import { solanaRpcRead$ } from './solanaRpcRead.js';
 
 /** An account as the cluster holds it, at `finalized` commitment. */

@@ -1,8 +1,8 @@
 import { catchError, map, NEVER, of, throwError } from 'rxjs';
 import { type ProofRequestConnections } from './connectedRead.js';
 import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
-import { changesOf$, createChainChangesMachine } from '../rpc/connection/chainChanges.impl.js';
-import { type ReadRetryBackoff, startReadThroughConnectionsMachine, dueOn } from '../rpc/connection/readThroughConnections.impl.js';
+import { changesOf$, createChainChangesMachine } from '../rpc/connection/chain/chainChanges.impl.js';
+import { type ReadRetryBackoff, startReadThroughConnectionsMachine, dueOn } from '../rpc/connection/operations/readThroughConnections.impl.js';
 import { ProofRequestTransactionNotMinedError } from '../rpc/eth/errors.js';
 import { proofRequestOfTransaction$ } from '../rpc/eth/proofRequest.js';
 import { ProofRequestOfTransactionGraph } from './proofRequestOfTransaction.js';

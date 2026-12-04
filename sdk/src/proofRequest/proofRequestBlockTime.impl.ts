@@ -1,7 +1,7 @@
 import { map, NEVER } from 'rxjs';
 import { type ProofRequestConnections } from './connectedRead.js';
 import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
-import { type ReadRetryBackoff, startReadThroughConnectionsMachine, dueOn } from '../rpc/connection/readThroughConnections.impl.js';
+import { type ReadRetryBackoff, startReadThroughConnectionsMachine, dueOn } from '../rpc/connection/operations/readThroughConnections.impl.js';
 import { blockTimestamp$ } from '../rpc/eth/blockTimestamp.js';
 import { ProofRequestBlockTimeGraph } from './proofRequestBlockTime.js';
 

@@ -1,5 +1,5 @@
 import { define, type StateUnion } from '@yaw-rx/ystate';
-import { readThroughConnectionsOf } from '../rpc/connection/readThroughConnections.js';
+import { readThroughConnectionsOf } from '../rpc/connection/operations/readThroughConnections.js';
 import { type ProofQueueBatchSummary } from '../rpc/solana/proofQueueBatchSummaries.js';
 import { type AsNodeData } from '../utils/machines.js';
 

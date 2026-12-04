@@ -1,7 +1,7 @@
 import { BrowserProvider, Network } from 'ethers';
 import { BehaviorSubject, NEVER, of } from 'rxjs';
 import { type EthereumTransports } from '../../rpc/connection/connections.js';
-import { createWalletAccountMachine } from '../../rpc/eth/walletAccount.impl.js';
+import { createWalletAccountMachine } from '../../rpc/eth/transport/wallet/walletAccount.impl.js';
 import {
     createFakeEthereumProvider,
     createFakeSolanaRpc,

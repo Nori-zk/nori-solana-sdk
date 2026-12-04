@@ -1,10 +1,10 @@
 import { type Address, type Commitment, type Signature } from '@solana/kit';
 import { distinctUntilChanged, isObservable, map, type Observable, of, switchMap, take } from 'rxjs';
 import { type ApiMethodTransportSupport } from '../connection/apiMethodTransportSupport.js';
-import { startChainChangesMachine } from '../connection/chainChanges.impl.js';
+import { startChainChangesMachine } from '../connection/chain/chainChanges.impl.js';
 import { forSolana$, type Solana, solanaCallsUsable$, solanaSubscriptionsOf, solanaTransportsFor } from '../connection/connections.js';
-import { type JsonRpcSubscription } from '../connection/jsonRpcWebsocket.js';
-import { type SeatedSubscriptionEvent } from '../connection/websocketSeatPool.js';
+import { type JsonRpcSubscription } from '../connection/transport/websocket/jsonRpc.js';
+import { type SeatedSubscriptionEvent } from '../connection/transport/websocket/seatPool.js';
 import { finalizedSlot$, newestTransactionSlot$ } from './slots.js';
 
 /**
@@ -113,7 +113,7 @@ function polledAddress$(watch: SolanaWatch | undefined): Observable<Address> | u
 export function createSolanaChangesMachine(solana: Solana, watch?: SolanaWatch, transportSupport: ApiMethodTransportSupport = 'any') {
     // Refused here, on construction, when the support rules out what Solana can serve.
     const { subscribes, subscribable$, seatedSubscription$, pollIntervalMs } = solanaSubscriptionsOf(solana, transportSupport);
-    solanaTransportsFor(transportSupport);
+    solanaTransportsFor(solana, transportSupport);
     const address$ = polledAddress$(watch);
     return startChainChangesMachine({
         subscribable$: subscribable$.pipe(map((open) => (open ? ['websocket' as const] : []))),

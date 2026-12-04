@@ -28,7 +28,7 @@ export async function connectTo(websocketUrl: string, walletEvents?: EventTarget
         solana: {
             expectedGenesisHash,
             http: { rpcUrls: [RPC_URL] },
-            websocket: { url: websocketUrl },
+            websocket: { url: websocketUrl, genesisHash: expectedGenesisHash },
             ...(walletEvents && { wallet: true as const }),
         },
         nori: { websocket: { url: 'ws://127.0.0.1:1' } },

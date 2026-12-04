@@ -1,6 +1,6 @@
 import { BehaviorSubject, defer, filter, of, Subject, throwError } from 'rxjs';
-import { httpConnection } from '../../rpc/connection/httpConnection.impl.js';
-import type { SolanaHealth } from '../../rpc/solana/solanaHttp.js';
+import { httpConnection } from '../../rpc/connection/transport/http/httpConnection.impl.js';
+import type { SolanaHealth } from '../../rpc/solana/transport/http.js';
 import { EXPECTED_GENESIS_HASH, FAST_TIMINGS, statesDuring, waitForNode } from '../testUtils.js';
 
 type SolanaAnswer = 'answers' | 'down' | 'otherCluster';

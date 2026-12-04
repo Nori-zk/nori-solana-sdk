@@ -1,5 +1,5 @@
 import { type ProofRequestConnections } from '../proofRequest/connectedRead.js';
-import { type ReadRetryBackoff } from '../rpc/connection/readThroughConnections.impl.js';
+import { type ReadRetryBackoff } from '../rpc/connection/operations/readThroughConnections.impl.js';
 import { finalizedSlot$ } from '../rpc/solana/slots.js';
 import { startChainClockMachine } from './chainClock.impl.js';
 

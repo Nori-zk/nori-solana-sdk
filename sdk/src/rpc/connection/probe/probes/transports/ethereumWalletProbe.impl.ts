@@ -1,6 +1,6 @@
 import { merge, type Observable, switchMap, take, throwError, timeout } from 'rxjs';
 import { type TransportFailure } from '../../check.js';
-import { type ConnectionProbeMachine, createConnectionProbeMachine } from '../../ConnectionProbeGraph.impl.js';
+import { type ConnectionProbeMachine, createConnectionProbeMachine } from '../../connectionProbe.impl.js';
 
 /** What the Ethereum wallet's probe is made from. */
 export interface EthereumWalletConnectionProbeSources {

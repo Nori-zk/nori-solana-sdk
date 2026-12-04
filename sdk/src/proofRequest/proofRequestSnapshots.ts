@@ -6,7 +6,7 @@ import { ProofQueueBatchSearchError } from '../rpc/solana/errors.js';
 import { proofQueueBatchesCovering$ } from '../rpc/solana/proofQueueBatchCovering.js';
 import { proofQueueBatches$ } from '../rpc/solana/proofQueueBatches.js';
 import { toHex } from '../rpc/solana/proofQueueBatchSummaries.js';
-import { type SolanaRpc } from '../rpc/solana/solanaHttp.js';
+import { type SolanaRpc } from '../rpc/solana/transport/http.js';
 import { ProofRequestState } from './types.js';
 import type { ProofRequestStateSnapshot } from './getProofRequestStateSnapshot.js';
 

@@ -11,9 +11,9 @@ import {
     type SolanaTransports,
 } from '../../rpc/connection/connections.js';
 import { type NetworkMachine } from '../../rpc/connection/network.impl.js';
-import { ethereumHttp } from '../../rpc/eth/ethereumHttp.js';
+import { ethereumHttp } from '../../rpc/eth/transport/http.js';
 import { ethRpcRead$ } from '../../rpc/eth/ethRpcRead.js';
-import { solanaHttp } from '../../rpc/solana/solanaHttp.js';
+import { solanaHttp } from '../../rpc/solana/transport/http.js';
 import { solanaRpcRead$ } from '../../rpc/solana/solanaRpcRead.js';
 import {
     EXPECTED_CHAIN_ID,

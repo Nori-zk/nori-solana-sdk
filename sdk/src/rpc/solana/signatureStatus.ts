@@ -1,7 +1,7 @@
 import { type Commitment, type Signature } from '@solana/kit';
 import { map, type Observable, of, switchMap } from 'rxjs';
 import { finalizedBlockHeight$ } from './slots.js';
-import { type SolanaRpc } from './solanaHttp.js';
+import { type SolanaRpc } from './transport/http.js';
 import { solanaRpcRead$ } from './solanaRpcRead.js';
 
 /** A transaction as the cluster knows it: the slot it landed in, the commitment it reached, and its error if it failed. */

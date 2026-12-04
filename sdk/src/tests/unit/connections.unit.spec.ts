@@ -1,7 +1,7 @@
 import { type Address } from '@solana/kit';
 import { BehaviorSubject, defer, firstValueFrom, NEVER, Observable, of, Subject, throwError } from 'rxjs';
-import { type ChainChangesState } from '../../rpc/connection/chainChanges.js';
-import { type ChainChanges, createChainChangesMachine } from '../../rpc/connection/chainChanges.impl.js';
+import { type ChainChangesState } from '../../rpc/connection/chain/chainChanges.js';
+import { type ChainChanges, createChainChangesMachine } from '../../rpc/connection/chain/chainChanges.impl.js';
 import { ConnectionNotReadyError } from '../../rpc/connection/connectionNotReady.js';
 import {
     ethereumChain,
@@ -12,12 +12,12 @@ import {
     solanaChain,
     type SolanaTransports,
 } from '../../rpc/connection/connections.js';
-import { type SubscriptionEvent } from '../../rpc/connection/websocketSeatPool.js';
+import { type SubscriptionEvent } from '../../rpc/connection/transport/websocket/seatPool.js';
 import { MAX_BLOCK_RANGE_PER_QUERY } from '../../rpc/eth/blockRanges.js';
 import { EthRpcTransportError, NoWalletConfiguredError } from '../../rpc/eth/errors.js';
 import { SolanaRpcTransportError } from '../../rpc/solana/errors.js';
 import { createSolanaChangesMachine } from '../../rpc/solana/solanaChanges.impl.js';
-import { type SolanaRpc } from '../../rpc/solana/solanaHttp.js';
+import { type SolanaRpc } from '../../rpc/solana/transport/http.js';
 import { QUEUE_ADDRESS, statesDuring, testSubscriber, waitForNode, waitForState } from '../testUtils.js';
 import { type GraphState } from '../../utils/machines.js';
 

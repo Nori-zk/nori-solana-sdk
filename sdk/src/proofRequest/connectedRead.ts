@@ -25,7 +25,7 @@ import {
     type TransportState,
 } from '../rpc/connection/connectionNotReady.js';
 import { type ApiMethodTransportSupport, type RequestTransport } from '../rpc/connection/apiMethodTransportSupport.js';
-import { type ConnectionProbeMachine, foundDisconnected$ } from '../rpc/connection/probe/ConnectionProbeGraph.impl.js';
+import { type ConnectionProbeMachine, foundDisconnected$ } from '../rpc/connection/probe/connectionProbe.impl.js';
 import {
     type Ethereum,
     ethereumCallsUsable$,
@@ -40,7 +40,7 @@ import {
     solanaWalletUsable$,
     transportUsable$,
 } from '../rpc/connection/connections.js';
-import { type SolanaRpc } from '../rpc/solana/solanaHttp.js';
+import { type SolanaRpc } from '../rpc/solana/transport/http.js';
 
 /**
  * The Ethereum and Solana chains a reading machine reads through. The
@@ -135,14 +135,14 @@ export function checkTransportSupport(
     support: ApiMethodTransportSupport = 'any'
 ): void {
     if (needs.includes('ethereum')) ethereumTransportsFor(connections.ethereum, kind, support);
-    if (needs.includes('solana')) solanaTransportsFor(support);
+    if (needs.includes('solana')) solanaTransportsFor(connections.solana, support);
 }
 
 /**
  * The runners a read goes through: Ethereum in its calls or logs order with
  * the API method's transport support applied, Solana through its RPC, and
  * the Ethereum transport `needs` names, every request on the subscriber's
- * turns. Without one, `transport` errors with `ConnectionNotReadyError`.
+ * turns. When `needs` names none, `transport` errors saying so.
  *
  * @param connections The two chains.
  * @param subscriber The machine the reads are for.
@@ -165,7 +165,12 @@ export function connectedReadClientsOf(
         solana: (read) => forSolana$(connections.solana, subscriber, read),
         transport: (read) =>
             transportNeed === undefined
-                ? throwError(() => new ConnectionNotReadyError([]))
+                ? throwError(
+                      () =>
+                          new Error(
+                              'The read uses clients.transport without saying which Ethereum transport it needs. Add ethereum.http, ethereum.websocket or ethereum.wallet to its needs.'
+                          )
+                  )
                 : forTransport$(connections.ethereum, transportOf(transportNeed), subscriber, read),
     };
 }

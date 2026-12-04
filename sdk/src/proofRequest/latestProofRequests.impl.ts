@@ -5,7 +5,7 @@ import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTrans
 import { fetchProofRequestHistoryPage$, type ProofRequestHistoryAddresses } from './fetchProofRequestHistory.js';
 import { blockNumber$ } from '../rpc/eth/blockNumber.js';
 import { type ProofRequestsByTargetQuery } from '../rpc/eth/proofRequestsByTarget.js';
-import { type ReadRetryBackoff, startReadThroughConnectionsMachine, dueOn } from '../rpc/connection/readThroughConnections.impl.js';
+import { type ReadRetryBackoff, startReadThroughConnectionsMachine, dueOn } from '../rpc/connection/operations/readThroughConnections.impl.js';
 import { withOutcome } from '../utils/machines.js';
 import { LatestProofRequestsGraph } from './latestProofRequests.js';
 

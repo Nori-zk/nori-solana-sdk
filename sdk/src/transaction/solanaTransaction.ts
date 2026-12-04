@@ -1,6 +1,6 @@
 import { getBase64Decoder, type Instruction } from '@solana/kit';
 import { type RpcConnection } from '../proofRequest/connectedRead.js';
-import { readThroughConnectionsOf } from '../rpc/connection/readThroughConnections.js';
+import { readThroughConnectionsOf } from '../rpc/connection/operations/readThroughConnections.js';
 import { type SolanaSignatureStatus } from '../rpc/solana/signatureStatus.js';
 
 /**

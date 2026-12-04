@@ -1,7 +1,7 @@
 import { catchError, concatMap, filter, map, type Observable, of, skip, take, takeWhile } from 'rxjs';
 import { atNode, type GraphState, requestOnEntry$ } from '../../../utils/machines.js';
 import { messageOf } from '../../../utils/messageOf.js';
-import { type ConnectionProbeMachine } from '../probe/ConnectionProbeGraph.impl.js';
+import { type ConnectionProbeMachine } from '../probe/connectionProbe.impl.js';
 
 /** The chain of the RPC URL or wallet a connection is on, or why it could not be asked: what its chain subject holds. */
 export type ChainOn = { url: string; chain: string } | { url: string; error: string };

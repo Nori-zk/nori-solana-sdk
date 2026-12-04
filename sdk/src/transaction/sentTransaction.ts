@@ -1,5 +1,5 @@
 import { type RpcConnection } from '../proofRequest/connectedRead.js';
-import { readThroughConnectionsOf } from '../rpc/connection/readThroughConnections.js';
+import { readThroughConnectionsOf } from '../rpc/connection/operations/readThroughConnections.js';
 import { type EthereumTransactionReceipt } from '../rpc/eth/transactionReceipt.js';
 
 /**

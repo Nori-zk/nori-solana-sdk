@@ -42,7 +42,7 @@ import { type ConnectedReadClients, type ProofRequestConnections, type RpcConnec
 import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
 import { ConnectionNotReadyError } from '../rpc/connection/connectionNotReady.js';
 import { forSolana$, type Solana, solanaSubscriptionsOf } from '../rpc/connection/connections.js';
-import { type ReadRetryBackoff, type ReadThroughConnectionsRead } from '../rpc/connection/readThroughConnections.impl.js';
+import { type ReadRetryBackoff, type ReadThroughConnectionsRead } from '../rpc/connection/operations/readThroughConnections.impl.js';
 import { requestErrorCode, USER_REJECTED_REQUEST } from '../rpc/eth/eip1193.js';
 import { expired, reached, signatureFollow$ } from '../rpc/solana/signatureStatus.js';
 import { createSolanaChangesMachine } from '../rpc/solana/solanaChanges.impl.js';

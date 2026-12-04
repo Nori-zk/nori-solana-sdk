@@ -1,6 +1,6 @@
 import { EMPTY, first, map, merge, type Observable, of, scan, switchMap, take, timer } from 'rxjs';
 import { checkFailedWith, checkPassedNow, type ProbeCheck, type ProbeCheckOutcome } from '../../check.js';
-import { type ConnectionProbeMachine, forcedCheckPassed$, nextCheckPassed$, startProbeMachine } from '../../ConnectionProbeGraph.impl.js';
+import { type ConnectionProbeMachine, forcedCheckPassed$, nextCheckPassed$, startProbeMachine } from '../../connectionProbe.impl.js';
 
 /** A member of the union: a running probe, read through its `state$`, whose checks `checkNow()` forces. */
 type UnionMember = Pick<ConnectionProbeMachine, 'state$' | 'checkNow'>;

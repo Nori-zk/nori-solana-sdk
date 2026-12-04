@@ -7,7 +7,7 @@ import {
     shareReplay,
     switchMap,
 } from 'rxjs';
-import { type ReconnectingWebSocketSubject } from '../connection/websocket.js';
+import { type ReconnectingWebSocketSubject } from '../connection/transport/websocket/websocket.js';
 import { bridgeStateTopic$, bridgeTimingsTopic$ } from './topics.js';
 
 /** A value and when it arrived, in ms since the epoch: a time in it is true as of then. */
