@@ -1,6 +1,6 @@
 import { type RunningMachine } from '@yaw-rx/ystate';
 import { FetchRequest, type GetUrlResponse, JsonRpcProvider, Network } from 'ethers';
-import { defer, filter, map, type Observable, of, Subject, switchMap } from 'rxjs';
+import { defer, filter, map, Subject } from 'rxjs';
 import {
     type EthereumProvider,
     parseRpcUrl,
@@ -15,8 +15,8 @@ import {
 import { type HealthCheckTimings, resolveHealthCheckTimings } from '../connection/healthCheckTimings.js';
 import { LIMIT_EXCEEDED } from './eip1193.js';
 import { type HttpConnectionState } from '../connection/httpConnection.js';
-import { type HealthCheck } from '../connection/connection.impl.js';
 import { httpConnection } from '../connection/httpConnection.impl.js';
+import { chainId$ } from './chainId.js';
 import { type NetworkMachine } from '../connection/network.impl.js';
 
 /** The expected chain, the HTTP(S) RPC URL to read through, and timings. */
@@ -27,48 +27,8 @@ export interface EthereumHttpOptions extends HealthCheckTimings {
     rpcUrl: string;
 }
 
-/** What a passing health check of an Ethereum RPC node found: its latest block. */
-export interface EthereumHealth {
-    blockNumber: number;
-}
-
 /** The Ethereum HTTP connection's state: a node of the HTTP connection graph and its data. */
-export type EthereumHttpConnectionState = HttpConnectionState<EthereumHealth>;
-
-/**
- * A chain's health check, through whatever serves its requests (an RPC URL
- * or the wallet): its chain with `eth_chainId`, then, on the expected chain,
- * its latest block with `eth_blockNumber`.
- *
- * @param request$ One request of the method, its result as a number.
- * @param expectedChainId The chain it should be on.
- * @param url What is checked, for the result.
- * @returns What the check found, once; errors when it cannot be reached.
- */
-export const chainHealthCheck$ = (
-    request$: (method: 'eth_chainId' | 'eth_blockNumber') => Observable<bigint>,
-    expectedChainId: bigint,
-    url: string
-): Observable<Exclude<HealthCheck<EthereumHealth>, { outcome: 'failed' }>> =>
-    request$('eth_chainId').pipe(
-        switchMap((chainId) =>
-            chainId !== expectedChainId
-                ? of({
-                      outcome: 'onOtherNetwork' as const,
-                      url,
-                      found: chainId.toString(),
-                      expected: expectedChainId.toString(),
-                  })
-                : request$('eth_blockNumber').pipe(
-                      map((blockNumber) => ({
-                          outcome: 'onExpectedNetwork' as const,
-                          url,
-                          health: { blockNumber: Number(blockNumber) },
-                          checkedAt: Date.now(),
-                      }))
-                  )
-        )
-    );
+export type EthereumHttpConnectionState = HttpConnectionState;
 
 /** How ethers fetches a URL, before any request goes through the grants. */
 const getUrl = FetchRequest.createGetUrlFunc();
@@ -203,16 +163,16 @@ const retryAfterMs = (outcome: RequestResult<unknown>): number | undefined =>
 /**
  * Opens the Ethereum RPC URL reads go through and runs its HTTP connection
  * machine. The URL's chain is fixed, so ethers is given it up front and
- * never re-detects it; the health check reads it with a raw `eth_chainId`,
- * then the latest block with `eth_blockNumber`.
+ * never re-detects it; the connection's chain is asked with a raw
+ * `eth_chainId`.
  *
  * @param options The expected chain, the RPC URL and timings.
  * @param network The running network machine the connection follows.
  * @returns
  *   - `connection`: the running HTTP connection machine.
+ *   - `connectionProbe`: its running probe.
  *   - `current(subscriber)`: the ethers provider for the URL, every request of which takes the subscriber's turn.
  *   - `load$`: each second's count of the requests to the URL, and the rate after it.
- *   - `reportReadFailed()`: tells the machine a read failed to reach the node.
  *   - `close()`: moves the machine to `closed`.
  */
 export function ethereumHttp(
@@ -221,10 +181,9 @@ export function ethereumHttp(
 ) {
     const { expectedChainId, rpcUrl } = options;
     const { requestTimeoutMs } = resolveHealthCheckTimings(options);
-    const readFailed$ = new Subject<void>();
     const close$ = new Subject<void>();
 
-    const connection = httpConnection<EthereumHealth, JsonRpcProvider>({
+    const connection = httpConnection<JsonRpcProvider>({
         ...options,
         urls: [rpcUrl],
         transport: {
@@ -232,27 +191,23 @@ export function ethereumHttp(
             turnedAway,
             retryAfterMs,
         },
-        checkHealth: (client, url) =>
-            chainHealthCheck$(
-                (method) => defer(() => client.send(method, []) as Promise<string>).pipe(map(BigInt)),
-                expectedChainId,
-                url
-            ),
+        expectedChain: expectedChainId.toString(),
+        askChain: (client) => chainId$((method) => defer(() => client.send(method, []) as Promise<string>).pipe(map(BigInt))),
         networkWentOffline$: network.state$.pipe(
             filter(atNode('offline'))
         ),
         networkCameOnline$: network.state$.pipe(
             filter(atNode('online'))
         ),
-        readFailed$,
         close$,
     });
 
     return {
         connection,
+        /** The connection's checks, each one shown as it happens. */
+        connectionProbe: connection.connectionProbe,
         current: (subscriber: RunningMachine): EthereumProvider => connection.clientOf(rpcUrl, subscriber),
         load$: connection.load$,
-        reportReadFailed: () => readFailed$.next(),
         close: () => close$.next(),
     };
 }

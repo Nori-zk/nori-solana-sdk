@@ -1,5 +1,5 @@
 import { define, type StateUnion } from '@yaw-rx/ystate';
-import { backgroundCheckedEdges } from '../connection/backgroundChecked.js';
+import { connectionReadyOutcomesEdges } from '../connection/connectionReadyOutcomes.js';
 import { connectionOf, wrongNetworkOf } from '../connection/connection.js';
 import { pacedOf } from '../connection/pacedConnection.js';
 
@@ -19,7 +19,7 @@ const noWallet: WalletInfo = { uuid: '', name: '', icon: '', rdns: '' };
 
 const { nodes, edges } = connectionOf({ wallet: noWallet });
 const wrongNetwork = wrongNetworkOf({ wallet: noWallet });
-const ready = { ...nodes.ready, health: { blockNumber: 0 } };
+const ready = nodes.ready;
 const paced = pacedOf(ready);
 
 /**
@@ -31,8 +31,8 @@ const paced = pacedOf(ready);
  *
  * `connecting`, `ready`, `wrongNetwork`, `waitingToRetry`, `offline` and `closed`,
  * with their edges, are `connectionOf`'s, each live node carrying the
- * wallet, so reads gate on the wallet exactly as on an HTTP connection; the
- * background check while `ready` is `backgroundCheckedEdges`; `overwhelmed`,
+ * wallet, so reads gate on the wallet exactly as on an HTTP connection; what
+ * becomes of `ready` is `connectionReadyOutcomesEdges`; `overwhelmed`,
  * with its edges, is `pacedOf`'s: every request through the
  * wallet takes a turn from its grants. For a wallet, `url` is its
  * reverse-DNS id. Unlike an HTTP endpoint, a wallet on another chain is not
@@ -47,13 +47,13 @@ const paced = pacedOf(ready);
  * - `choosingWallet`: several wallets are installed. The app lists them
  *   and calls `chooseWallet(uuid)`; wallets announcing themselves meanwhile
  *   join the list. With one wallet there is no choice to make.
- * - `connecting` asks the wallet for its chain (`eth_chainId`), then its
- *   latest block (`eth_blockNumber`). A wallet that does not answer goes to
- *   `waitingToRetry`, which asks again after a wait that doubles with each
- *   consecutive failure (`failedChecks`, reset by an answer).
- * - `ready` runs a background check every interval; a passing one is the
- *   `stillReady` self-loop, carrying the latest block. A read that fails
- *   through the wallet sends `readFailed`: `ready` to `connecting` at once.
+ * - `connecting` forces the wallet's probe, then reads the wallet's chain
+ *   (`eth_chainId`, then each `chainChanged`). A wallet that does not answer
+ *   goes to `waitingToRetry`, which asks again after a wait that doubles with
+ *   each consecutive failure (`failedChecks`, reset by an answer).
+ * - `ready`: each check its probe passes is the `stillReady` self-loop. A
+ *   read that fails through the wallet sends `readFailed`: `ready` to
+ *   `connecting` at once.
  * - `wrongNetwork`: the wallet is on another chain. The app can tell the
  *   user which chain to switch to, and may ask the wallet to switch, once:
  *   `switchToExpectedChain` moves to `askingToSwitchChain`, whose `$` sends
@@ -87,7 +87,7 @@ export const EthereumWalletGraph = define({
     edges: {
         ...edges,
         ...wrongNetwork.edges,
-        ...backgroundCheckedEdges,
+        ...connectionReadyOutcomesEdges,
         ...paced.edges,
         oneWalletFound: {
             from: 'lookingForWallets',

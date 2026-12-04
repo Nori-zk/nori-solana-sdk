@@ -1,6 +1,7 @@
 import {
     catchError,
     combineLatest,
+    defaultIfEmpty,
     defer,
     distinctUntilChanged,
     filter,
@@ -17,23 +18,25 @@ import {
 } from 'rxjs';
 import { type EthereumProvider } from '@nori-zk/ethereum-solana-bridge/iso-provider';
 import { type RunningMachine } from '@yaw-rx/ystate';
-import { type GraphState, type StartedMachine } from '../utils/machines.js';
 import { messageOf } from '../utils/messageOf.js';
 import {
     ConnectionNotReadyError,
     type TransportName,
     type TransportState,
 } from '../rpc/connection/connectionNotReady.js';
+import { type ApiMethodTransportSupport, type RequestTransport } from '../rpc/connection/apiMethodTransportSupport.js';
+import { type ConnectionProbeMachine, foundDisconnected$ } from '../rpc/connection/probe/ConnectionProbeGraph.impl.js';
 import {
     type Ethereum,
     ethereumCallsUsable$,
+    ethereumTransportsFor,
     forCalls$,
     forLogs$,
     forSolana$,
     forTransport$,
-    type RequestTransport,
     type Solana,
     solanaCallsUsable$,
+    solanaTransportsFor,
     solanaWalletUsable$,
     transportUsable$,
 } from '../rpc/connection/connections.js';
@@ -114,27 +117,51 @@ const isTransportNeed = (need: RpcConnection): need is ChainTransportName => nee
 const transportOf = (need: ChainTransportName) => need.split('.')[1] as RequestTransport;
 
 /**
- * The runners a read goes through: Ethereum in its calls or logs order,
- * Solana through its RPC, and the Ethereum transport `needs` names, every
- * request on the subscriber's turns. Without one, `transport` errors with
- * `ConnectionNotReadyError`.
+ * On construction of an API method that reads through the connections:
+ * checks that the configuration can serve its transport support on each
+ * chain the read needs, so a support it can never serve is refused at once
+ * rather than left waiting.
+ *
+ * @param connections The two chains.
+ * @param kind Whether Ethereum's calls or logs order applies.
+ * @param needs What the read needs.
+ * @param support The API method's transport support.
+ * @throws As `providedSupportedTransportsInConfigurersOrder`, when the configuration cannot serve the support.
+ */
+export function checkTransportSupport(
+    connections: ProofRequestConnections,
+    kind: 'calls' | 'logs' = 'calls',
+    needs: RpcConnection[] = BOTH_CHAINS,
+    support: ApiMethodTransportSupport = 'any'
+): void {
+    if (needs.includes('ethereum')) ethereumTransportsFor(connections.ethereum, kind, support);
+    if (needs.includes('solana')) solanaTransportsFor(support);
+}
+
+/**
+ * The runners a read goes through: Ethereum in its calls or logs order with
+ * the API method's transport support applied, Solana through its RPC, and
+ * the Ethereum transport `needs` names, every request on the subscriber's
+ * turns. Without one, `transport` errors with `ConnectionNotReadyError`.
  *
  * @param connections The two chains.
  * @param subscriber The machine the reads are for.
  * @param kind Whether Ethereum's calls or logs order applies.
  * @param needs What the read needs.
+ * @param support The API method's transport support (default: any transport in the configurer's order).
  * @returns The runner per chain, and the transport's.
  */
 export function connectedReadClientsOf(
     connections: ProofRequestConnections,
     subscriber: RunningMachine,
     kind: 'calls' | 'logs' = 'calls',
-    needs: RpcConnection[] = BOTH_CHAINS
+    needs: RpcConnection[] = BOTH_CHAINS,
+    support: ApiMethodTransportSupport = 'any'
 ): ConnectedReadClients {
     const through = kind === 'logs' ? forLogs$ : forCalls$;
     const transportNeed = needs.find(isTransportNeed);
     return {
-        ethereum: (read) => through(connections.ethereum, subscriber, read),
+        ethereum: (read) => through(connections.ethereum, subscriber, read, support),
         solana: (read) => forSolana$(connections.solana, subscriber, read),
         transport: (read) =>
             transportNeed === undefined
@@ -151,10 +178,18 @@ export function connectedReadClientsOf(
  * @param connections The two chains.
  * @param need What the read needs.
  * @param whileConnecting Count a transport re-checking itself as usable.
+ * @param support The API method's transport support: Ethereum counts only the transports it allows.
+ * @param kind Whether Ethereum's calls or logs order applies.
  * @returns `true` while it can.
  */
-function needUsable$(connections: ProofRequestConnections, need: RpcConnection, whileConnecting: boolean) {
-    if (need === 'ethereum') return ethereumCallsUsable$(connections.ethereum, whileConnecting);
+function needUsable$(
+    connections: ProofRequestConnections,
+    need: RpcConnection,
+    whileConnecting: boolean,
+    support: ApiMethodTransportSupport,
+    kind: 'calls' | 'logs'
+) {
+    if (need === 'ethereum') return ethereumCallsUsable$(connections.ethereum, whileConnecting, support, kind);
     if (need === 'solana') return solanaCallsUsable$(connections.solana, whileConnecting);
     if (need === 'solana.wallet') return solanaWalletUsable$(connections.solana);
     return transportUsable$(connections.ethereum, transportOf(need), whileConnecting);
@@ -167,14 +202,18 @@ function needUsable$(connections: ProofRequestConnections, need: RpcConnection, 
  * @param whileConnecting Count a transport re-checking itself as able: what a
  *   failed request did is decided once its check settles.
  * @param needs What the read needs.
+ * @param support The API method's transport support.
+ * @param kind Whether Ethereum's calls or logs order applies.
  * @returns The needs that cannot serve a read, in the order of `needs`.
  */
 function notReady$(
     connections: ProofRequestConnections,
     whileConnecting = false,
-    needs: RpcConnection[] = BOTH_CHAINS
+    needs: RpcConnection[] = BOTH_CHAINS,
+    support: ApiMethodTransportSupport = 'any',
+    kind: 'calls' | 'logs' = 'calls'
 ): Observable<RpcConnection[]> {
-    return combineLatest(needs.map((need) => needUsable$(connections, need, whileConnecting))).pipe(
+    return combineLatest(needs.map((need) => needUsable$(connections, need, whileConnecting, support, kind))).pipe(
         map((usable) => needs.filter((_need, i) => !usable[i]))
     );
 }
@@ -195,13 +234,17 @@ function sameNames(a: RpcConnection[], b: RpcConnection[]): boolean {
  *
  * @param connections The two chains.
  * @param needs What the read needs (default: both chains).
+ * @param support The API method's transport support (default: any transport in the configurer's order).
+ * @param kind Whether Ethereum's calls or logs order applies (default: calls).
  * @returns A single emission when they are ready.
  */
 export function bothReady$(
     connections: ProofRequestConnections,
-    needs: RpcConnection[] = BOTH_CHAINS
+    needs: RpcConnection[] = BOTH_CHAINS,
+    support: ApiMethodTransportSupport = 'any',
+    kind: 'calls' | 'logs' = 'calls'
 ): Observable<void> {
-    return notReady$(connections, false, needs).pipe(
+    return notReady$(connections, false, needs, support, kind).pipe(
         filter((names) => names.length === 0),
         take(1),
         map((): void => undefined)
@@ -214,14 +257,87 @@ export function bothReady$(
  *
  * @param connections The two chains.
  * @param needs The RPC connections the read uses (default: both chains).
+ * @param support The API method's transport support (default: any transport in the configurer's order).
+ * @param kind Whether Ethereum's calls or logs order applies (default: calls).
  * @returns The unusable RPC connections, once.
  */
 export function unusableRpcConnections$(
     connections: ProofRequestConnections,
+    needs: RpcConnection[] = BOTH_CHAINS,
+    support: ApiMethodTransportSupport = 'any',
+    kind: 'calls' | 'logs' = 'calls'
+): Observable<RpcConnection[]> {
+    return notReady$(connections, false, needs, support, kind).pipe(
+        filter((names) => names.length > 0),
+        take(1)
+    );
+}
+
+/**
+ * Whether one RPC dependency is unavailable, from its probe, as it changes:
+ * Ethereum when the probe of every Ethereum transport configured has found
+ * its connection disconnected, Solana when its http's probe has, one
+ * Ethereum transport when its own probe has. The Solana wallet only signs
+ * and has no probe (spec 9.2), so it is unavailable while its machine is not
+ * `ready`.
+ *
+ * @param connections The two chains.
+ * @param need The RPC dependency.
+ * @returns `true` while it is unavailable.
+ */
+function dependencyUnavailable$(connections: ProofRequestConnections, need: RpcConnection): Observable<boolean> {
+    if (need === 'solana') return foundDisconnected$(connections.solana.http.connectionProbe);
+    if (need === 'solana.wallet') return solanaWalletUsable$(connections.solana).pipe(map((usable) => !usable));
+    if (need === 'ethereum') {
+        const { http, websocket, wallet } = connections.ethereum;
+        const probes = [http.connectionProbe, websocket.connectionProbe, wallet.connectionProbe].filter(
+            (probe): probe is NonNullable<typeof probe> => probe !== undefined
+        );
+        return probes.length === 0
+            ? of(true)
+            : combineLatest(probes.map(foundDisconnected$)).pipe(
+                  map((disconnected) => disconnected.every(Boolean)),
+                  distinctUntilChanged()
+              );
+    }
+    return foundDisconnected$(connections.ethereum[transportOf(need)].connectionProbe);
+}
+
+/**
+ * The RPC dependencies a machine depends on that are unavailable, from
+ * their probes, as that set changes: each one whose probe has found it
+ * disconnected. Whether the device or the RPC was at fault is for the
+ * probes to say; this names only which dependency is missing. An empty list
+ * means none is.
+ *
+ * @param connections The two chains.
+ * @param needs The RPC dependencies (default: both chains).
+ * @returns The unavailable dependencies, in the order of `needs`, each time the set changes.
+ */
+export function unavailableRpcDependencies$(
+    connections: ProofRequestConnections,
     needs: RpcConnection[] = BOTH_CHAINS
 ): Observable<RpcConnection[]> {
-    return notReady$(connections, false, needs).pipe(
-        filter((names) => names.length > 0),
+    return combineLatest(needs.map((need) => dependencyUnavailable$(connections, need))).pipe(
+        map((unavailable) => needs.filter((_need, i) => unavailable[i])),
+        distinctUntilChanged(sameNames)
+    );
+}
+
+/**
+ * Emits once some of the RPC dependencies a machine depends on become
+ * unavailable, from their probes, naming them: at once if some already are.
+ *
+ * @param connections The two chains.
+ * @param needs The RPC dependencies (default: both chains).
+ * @returns The unavailable dependencies, once.
+ */
+export function rpcDependencyBecameUnavailable$(
+    connections: ProofRequestConnections,
+    needs: RpcConnection[] = BOTH_CHAINS
+): Observable<RpcConnection[]> {
+    return unavailableRpcDependencies$(connections, needs).pipe(
+        filter((unavailable) => unavailable.length > 0),
         take(1)
     );
 }
@@ -234,13 +350,17 @@ export function unusableRpcConnections$(
  *
  * @param connections The two chains.
  * @param needs What the read needs (default: both chains).
+ * @param support The API method's transport support (default: any transport in the configurer's order).
+ * @param kind Whether Ethereum's calls or logs order applies (default: calls).
  * @returns The needs that cannot serve a read, when that set changes.
  */
 export function waitingOnChanged$(
     connections: ProofRequestConnections,
-    needs: RpcConnection[] = BOTH_CHAINS
+    needs: RpcConnection[] = BOTH_CHAINS,
+    support: ApiMethodTransportSupport = 'any',
+    kind: 'calls' | 'logs' = 'calls'
 ): Observable<RpcConnection[]> {
-    return notReady$(connections, false, needs).pipe(
+    return notReady$(connections, false, needs, support, kind).pipe(
         distinctUntilChanged(sameNames),
         skip(1),
         filter((names) => names.length > 0)
@@ -248,51 +368,51 @@ export function waitingOnChanged$(
 }
 
 /**
- * The machine of a transport, by its name.
+ * The probe of a transport, by its name.
  *
  * @param connections The two chains.
  * @param transport The transport's name.
- * @returns Its machine, or `undefined` when it is not configured.
+ * @returns Its probe, or `undefined` when it is not configured.
  */
-function machineOf(
+function probeOf(
     connections: ProofRequestConnections,
     { transport }: TransportState
-): StartedMachine<GraphState> | undefined {
-    if (transport === 'solana.http') return connections.solana.http.connection as StartedMachine<GraphState>;
+): Pick<ConnectionProbeMachine, 'checkNow'> | undefined {
+    if (transport === 'solana.http') return connections.solana.http.connectionProbe;
     const [chainName, kind] = transport.split('.') as [string, RequestTransport];
     if (chainName !== 'ethereum') return undefined;
-    return connections.ethereum[kind].connection as StartedMachine<GraphState> | undefined;
+    return connections.ethereum[kind].connectionProbe;
 }
 
 /**
  * Decides what it was when every transport tried on a chain failed to reach
- * its node, once those transports (each already told) have re-checked
- * themselves: every need usable again means the read itself failed;
- * otherwise the connection was lost.
+ * its node, once the probe of each has checked it (`checkNow()`): every need
+ * usable then means the read itself failed; otherwise the connection was
+ * lost.
  *
  * @param connections The two chains.
  * @param error The failure, listing the transports that got no response.
  * @param needs What the read needs.
+ * @param support The API method's transport support.
+ * @param kind Whether Ethereum's calls or logs order applies.
  * @returns The outcome, once they have settled.
  */
 function outcomeAfterRecheck$(
     connections: ProofRequestConnections,
     error: ConnectionNotReadyError,
-    needs: RpcConnection[]
+    needs: RpcConnection[],
+    support: ApiMethodTransportSupport,
+    kind: 'calls' | 'logs'
 ): Observable<ConnectedRead<never>> {
-    const machines = error.notReady
+    const checks = error.notReady
         .filter(({ state }) => state.node === 'noResponse')
-        .map((transportState) => machineOf(connections, transportState))
-        .filter((machine): machine is NonNullable<typeof machine> => machine !== undefined)
-        .map((machine) =>
-            machine.state$.pipe(
-                filter(({ node }) => node !== 'connecting'),
-                take(1)
-            )
-        );
-    return combineLatest(machines).pipe(
+        .map((transportState) => probeOf(connections, transportState))
+        .filter((probe): probe is NonNullable<typeof probe> => probe !== undefined)
+        // A probe that stopped ends its check without an outcome: its connection closed.
+        .map((probe) => probe.checkNow().pipe(defaultIfEmpty(undefined)));
+    return combineLatest(checks).pipe(
         take(1),
-        switchMap(() => notReady$(connections, false, needs).pipe(take(1))),
+        switchMap(() => notReady$(connections, false, needs, support, kind).pipe(take(1))),
         switchMap((waitingOn) =>
             waitingOn.length === 0
                 ? of({
@@ -329,15 +449,16 @@ const needOf = (transport: TransportName, needs: RpcConnection[]): RpcConnection
  *
  * Ethereum's part of the read goes through its runner (`forCalls$`, or
  * `forLogs$` for its logs), which runs it on the next transport in its
- * order when one fails to reach its node; Solana's goes through its RPC
- * (`forSolana$`); a part that needs one Ethereum transport goes through
- * `transport`.
+ * order, with the API method's transport support applied, when one fails to
+ * reach its node; Solana's goes through its RPC (`forSolana$`); a part that
+ * needs one Ethereum transport goes through `transport`.
  *
  * @param connections The two chains.
  * @param subscriber The machine the read is for, whose turns its requests take.
  * @param read The read, given the runners.
  * @param kind Whether Ethereum's calls or logs order applies.
  * @param needs What the read needs (default: both chains).
+ * @param support The API method's transport support (default: any transport in the configurer's order).
  * @returns The outcome, once.
  */
 export function readThroughConnections$<T>(
@@ -345,13 +466,14 @@ export function readThroughConnections$<T>(
     subscriber: RunningMachine,
     read: (clients: ConnectedReadClients) => Observable<T>,
     kind: 'calls' | 'logs' = 'calls',
-    needs: RpcConnection[] = BOTH_CHAINS
+    needs: RpcConnection[] = BOTH_CHAINS,
+    support: ApiMethodTransportSupport = 'any'
 ): Observable<ConnectedRead<T>> {
     const readWhileReady$ = defer((): Observable<ConnectedRead<T>> => {
         // A failed request sends its transport to re-check itself, which is
         // not a loss: what the failure was is decided once the read settles.
         const readSettled$ = new Subject<void>();
-        const lostWhileReading$ = notReady$(connections, true, needs).pipe(
+        const lostWhileReading$ = notReady$(connections, true, needs, support, kind).pipe(
             filter((names) => names.length > 0),
             take(1),
             map((waitingOn) => ({
@@ -360,7 +482,7 @@ export function readThroughConnections$<T>(
             })),
             takeUntil(readSettled$)
         );
-        const result$ = defer(() => read(connectedReadClientsOf(connections, subscriber, kind, needs))).pipe(
+        const result$ = defer(() => read(connectedReadClientsOf(connections, subscriber, kind, needs, support))).pipe(
             take(1),
             map((value) => ({ outcome: 'succeeded' as const, value })),
             catchError((error: unknown) => {
@@ -369,7 +491,7 @@ export function readThroughConnections$<T>(
                     error instanceof ConnectionNotReadyError &&
                     error.notReady.some(({ state }) => state.node === 'noResponse')
                 )
-                    return outcomeAfterRecheck$(connections, error, needs);
+                    return outcomeAfterRecheck$(connections, error, needs, support, kind);
                 if (error instanceof ConnectionNotReadyError)
                     return of({
                         outcome: 'connectionLost' as const,
@@ -384,7 +506,7 @@ export function readThroughConnections$<T>(
         return merge(lostWhileReading$, result$).pipe(take(1));
     });
 
-    return notReady$(connections, false, needs).pipe(
+    return notReady$(connections, false, needs, support, kind).pipe(
         take(1),
         switchMap((waitingOn) =>
             waitingOn.length === 0

@@ -1,11 +1,19 @@
 import { define, type StateUnion } from '@yaw-rx/ystate';
+import { NEVER, type Observable } from 'rxjs';
+import { type RpcConnection } from '../proofRequest/connectedRead.js';
 import { type BridgeUpdate } from '../rpc/solana/bridgeUpdates.js';
 
 /** This graph holds the bridge's most recent updates. */
 export const RecentBridgeUpdatesGraph = define({
     nodes: {
         // We don't know the updates yet: the past updates haven't been read, or an RPC we depend on is unavailable. It keeps the updates already held, so none are lost while it waits.
-        undetermined: { updates: [] as BridgeUpdate[], historyEnded: false },
+        // unavailableRpcDependencies$ names the RPC dependencies whose probe has found them disconnected, as that changes;
+        // empty while it waits only for the past updates.
+        undetermined: {
+            updates: [] as BridgeUpdate[],
+            historyEnded: false,
+            unavailableRpcDependencies$: NEVER as Observable<RpcConnection[]>,
+        },
         // The most recent updates, oldest first, bounded in number. historyEnded is true when the node's history ran out before enough past updates were found.
         holdingRecentBridgeUpdates: { updates: [] as BridgeUpdate[], historyEnded: false },
     },

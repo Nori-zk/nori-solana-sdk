@@ -2,7 +2,13 @@ import { catchError, defer, EMPTY, filter, finalize, map, merge, type Observable
 import { messageOf } from '../../utils/messageOf.js';
 import { requestErrorCode } from '../eth/eip1193.js';
 import { type ReconnectingWebSocketSubject, type WebSocketHeartbeat } from './websocket.js';
-import { type PooledSubscribe, type SeatedSubscriptionEvent, type SubscriptionEvent, type SubscriptionMode } from './websocketSeatPool.js';
+import {
+    type PooledSubscribe,
+    type SeatedSubscriptionEvent,
+    type SeatPriority,
+    type SubscriptionEvent,
+    SubscriptionRefusedError,
+} from './websocketSeatPool.js';
 
 /**
  * JSON-RPC over a reconnecting websocket, as Solana and Ethereum nodes serve
@@ -117,17 +123,6 @@ export function jsonRpcHeartbeat(intervalMs: number): WebSocketHeartbeat<unknown
 export const jsonRpcErrorOf = (message: unknown): { code?: number; message?: string } | undefined =>
     typeof message === 'object' && message !== null ? (message as JsonRpcMessage).error : undefined;
 
-/** Thrown when a node or a wallet refuses a subscription. */
-export class SubscriptionRefusedError extends Error {
-    /**
-     * @param message Why it was refused.
-     */
-    constructor(message: string) {
-        super(message);
-        this.name = 'SubscriptionRefusedError';
-    }
-}
-
 /** What to subscribe to on an RPC node's websocket: the subscribe method, its params, and the matching unsubscribe method. */
 export type JsonRpcSubscription = { subscribeMethod: string; params: unknown[]; unsubscribeMethod: string };
 
@@ -159,7 +154,9 @@ export function jsonRpcSubscriptionOnSocket$<TResult>(
         // No reply ends it with that error; a reply refusing it ends it with `SubscriptionRefusedError`.
         catchError((error: unknown) =>
             throwError(() =>
-                requestErrorCode(error) === DISCONNECTED ? error : new SubscriptionRefusedError(`${subscribeMethod} was refused: ${messageOf(error)}`)
+                requestErrorCode(error) === DISCONNECTED
+                    ? error
+                    : new SubscriptionRefusedError(`${subscribeMethod} was refused: ${messageOf(error)}`, requestErrorCode(error))
             )
         ),
         switchMap((subscriptionId) =>
@@ -184,9 +181,10 @@ export interface WebSocketRpc {
     request$(method: string, params: unknown[]): Observable<unknown>;
     /**
      * One JSON-RPC subscription, through the seat pool: `hasSeat` or `noSeat` as that changes, and while it has a
-     * seat, each notification's result. It carries on across sockets; it errors when the node refuses it.
+     * seat, `acknowledged` each time the node accepts it on a socket and each notification's result. It carries on
+     * across sockets; it errors when the node refuses it.
      */
-    subscription$<TResult>(subscription: JsonRpcSubscription, mode: SubscriptionMode): Observable<SeatedSubscriptionEvent<TResult>>;
+    subscription$<TResult>(subscription: JsonRpcSubscription, priority: SeatPriority): Observable<SeatedSubscriptionEvent<TResult>>;
 }
 
 /**
@@ -205,6 +203,6 @@ export function webSocketRpc(
 ): WebSocketRpc {
     return {
         request$: (method, params) => jsonRpcRequest$(socket, method, params, timeoutMs),
-        subscription$: <TResult>(subscription: JsonRpcSubscription, mode: SubscriptionMode) => subscribe$<TResult>(subscription, mode),
+        subscription$: <TResult>(subscription: JsonRpcSubscription, priority: SeatPriority) => subscribe$<TResult>(subscription, priority),
     };
 }

@@ -8,6 +8,7 @@ import {
     type UndeterminedProofRequestSnapshot,
     type UnprocessedProofRequestSnapshot,
 } from './getProofRequestStateSnapshot.js';
+import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
 import { ProofRequestTransactionNotMinedError } from '../rpc/eth/errors.js';
 import {
     type ReadRetryBackoff,
@@ -70,9 +71,12 @@ const UNDETERMINED: UndeterminedProofRequestSnapshot = { state: ProofRequestStat
  * @param recheckTrigger$ An extra read signal, e.g. bridge state changes from the websocket.
  * @param backoff How long a failed read waits before reading again.
  * @param droppedAfterBlocks Blocks the node may not know the enqueuing transaction before it counts as dropped (default: 12).
+ * @param transportSupport Which transports its reads may go through, and which first (default: any transport in
+ *   the configurer's order).
  * @returns The running machine; its states carry the snapshot. Its controls:
  *   - `retry()`: reads again now, without waiting, while failed.
  *   - `close()`: moves the machine to `closed`.
+ * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
 export function createProofRequestStateMachine(
     connections: ProofRequestConnections,
@@ -81,7 +85,8 @@ export function createProofRequestStateMachine(
     pollIntervalMs = 15_000,
     recheckTrigger$: Observable<unknown> = EMPTY,
     backoff: ReadRetryBackoff = {},
-    droppedAfterBlocks = DROPPED_AFTER_BLOCKS
+    droppedAfterBlocks = DROPPED_AFTER_BLOCKS,
+    transportSupport: ApiMethodTransportSupport = 'any'
 ) {
     const { proofQueueAddress, proofRequestTxHash, programAddress } = request;
 
@@ -153,6 +158,7 @@ export function createProofRequestStateMachine(
         refreshOn: () => dueOn(merge(timer(pollIntervalMs), recheckTrigger$)),
         // A read that finds the request proven, or its transaction ended, moves there, not to `current`.
         arrivedElsewhere: (followed) => proven(followed) || transactionEnded(followed),
+        transportSupport,
         backoff,
         ownTransitions: (read$) => {
             const read = withOutcome(read$, 'succeeded').pipe(map(({ value }) => value));

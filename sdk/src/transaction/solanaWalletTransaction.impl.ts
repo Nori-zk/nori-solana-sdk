@@ -46,7 +46,7 @@ export function createSolanaWalletTransactionMachine(
     const send$ = new Subject<void>();
     const dismiss$ = new Subject<void>();
     const walletUsable$ = solanaWalletUsable$(connections.solana);
-    const { startedAs, ...following } = sentSolanaTransactionRead(connections, commitment);
+    const { startedAs, ...following } = sentSolanaTransactionRead(connections, commitment, options.transportSupport ?? 'any');
 
     const machine = startReadThroughConnectionsMachine(SolanaWalletTransactionGraph, {
         connections,

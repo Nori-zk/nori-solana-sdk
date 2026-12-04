@@ -443,9 +443,9 @@ export function createUnprocessedProofRequestStateMachine(
         proofRequestScopedBridgeObservation$: createProofRequestScopedBridgeObservation$(
             proofRequestBlockNumber,
             {
-                ethStateTopic$: ethStateTopic$(nori.socket),
-                bridgeStateTopic$: bridgeStateTopic$(nori.socket),
-                bridgeTimingsTopic$: bridgeTimingsTopic$(nori.socket),
+                ethStateTopic$: ethStateTopic$(nori),
+                bridgeStateTopic$: bridgeStateTopic$(nori),
+                bridgeTimingsTopic$: bridgeTimingsTopic$(nori),
             }
         ),
     };

@@ -1,9 +1,10 @@
 import { type Address, type Commitment, type Signature } from '@solana/kit';
 import { distinctUntilChanged, isObservable, map, type Observable, of, switchMap, take } from 'rxjs';
-import { heldAcrossMoves } from '../../utils/machines.js';
+import { type ApiMethodTransportSupport } from '../connection/apiMethodTransportSupport.js';
 import { startChainChangesMachine } from '../connection/chainChanges.impl.js';
-import { forSolana$, type Solana, solanaCallsUsable$, solanaSubscriptionsOf } from '../connection/connections.js';
-import { type SubscriptionEvent } from '../connection/websocketSeatPool.js';
+import { forSolana$, type Solana, solanaCallsUsable$, solanaSubscriptionsOf, solanaTransportsFor } from '../connection/connections.js';
+import { type JsonRpcSubscription } from '../connection/jsonRpcWebsocket.js';
+import { type SeatedSubscriptionEvent } from '../connection/websocketSeatPool.js';
 import { finalizedSlot$, newestTransactionSlot$ } from './slots.js';
 
 /**
@@ -22,43 +23,54 @@ export type SolanaWatch =
     | { signature: Signature | Observable<Signature>; commitment: Commitment };
 
 /**
- * The subscription that pushes the watched changes on Solana's websocket:
- * its acknowledgement, then each push.
+ * The subscription that pushes the watched changes on Solana's websocket,
+ * through its pool: whether it has a seat, its acknowledgement each time it
+ * is made, then each push.
  *
- * @param subscribe$ A subscription on the websocket, on the machine's turns.
+ * @param subscribe$ A subscription on the websocket through its pool, on the machine's behalf.
  * @param watch What counts as a change; every new root when omitted.
  * @returns The subscription.
  */
 function pushes$(
-    subscribe$: <T>(subscribeMethod: string, params: unknown[], unsubscribeMethod: string) => Observable<SubscriptionEvent<T>>,
+    subscribe$: <T>(subscription: JsonRpcSubscription) => Observable<SeatedSubscriptionEvent<T>>,
     watch: SolanaWatch | undefined
-): Observable<SubscriptionEvent<unknown>> {
+): Observable<SeatedSubscriptionEvent<unknown>> {
     if (watch === undefined)
         // Every node serves `slotSubscribe` (not every one `rootSubscribe`); each slot is pushed with
         // the root, and a push is a change only when the root moved.
-        return subscribe$<{ root: number }>('slotSubscribe', [], 'slotUnsubscribe').pipe(
+        return subscribe$<{ root: number }>({ subscribeMethod: 'slotSubscribe', params: [], unsubscribeMethod: 'slotUnsubscribe' }).pipe(
             distinctUntilChanged(
                 (previous, push) =>
-                    previous.kind === 'notification' &&
-                    push.kind === 'notification' &&
-                    previous.result.root === push.result.root
+                    previous.kind === 'received' && push.kind === 'received' && previous.event.root === push.event.root
             )
         );
     if ('mentions' in watch)
-        return subscribe$('logsSubscribe', [{ mentions: [watch.mentions] }, { commitment: 'finalized' }], 'logsUnsubscribe');
+        return subscribe$({
+            subscribeMethod: 'logsSubscribe',
+            params: [{ mentions: [watch.mentions] }, { commitment: 'finalized' }],
+            unsubscribeMethod: 'logsUnsubscribe',
+        });
     if ('signature' in watch) {
         const { commitment } = watch;
         const signature$ = isObservable(watch.signature) ? watch.signature : of(watch.signature);
         return signature$.pipe(
             switchMap((signature) =>
-                subscribe$('signatureSubscribe', [signature, { commitment }], 'signatureUnsubscribe')
+                subscribe$({
+                    subscribeMethod: 'signatureSubscribe',
+                    params: [signature, { commitment }],
+                    unsubscribeMethod: 'signatureUnsubscribe',
+                })
             )
         );
     }
     const address$ = isObservable(watch.account) ? watch.account : of(watch.account);
     return address$.pipe(
         switchMap((address) =>
-            subscribe$('accountSubscribe', [address, { encoding: 'base64', commitment: 'finalized' }], 'accountUnsubscribe')
+            subscribe$({
+                subscribeMethod: 'accountSubscribe',
+                params: [address, { encoding: 'base64', commitment: 'finalized' }],
+                unsubscribeMethod: 'accountUnsubscribe',
+            })
         )
     );
 }
@@ -86,31 +98,37 @@ function polledAddress$(watch: SolanaWatch | undefined): Observable<Address> | u
  * an address, the slot of its newest finalized transaction: a transaction
  * that only reads an account counts while polling.
  *
+ * The subscription goes through the pool of the URL Solana's websocket
+ * connects to, with the seat the API method's transport support asks for;
+ * while it has no seat, the machine polls.
+ *
  * @param solana The Solana chain.
  * @param watch What counts as a change; every new root when omitted.
+ * @param transportSupport The API method's transport support (default: any transport).
  * @returns The running machine; `changes` counts the changes. Its control:
  *   - `close()`: moves the machine to `closed`.
+ * @throws As `providedSubscriptionTransports` and `providedSupportedTransportsInConfigurersOrder`, when the support
+ *   rules out what Solana can serve.
  */
-export function createSolanaChangesMachine(solana: Solana, watch?: SolanaWatch) {
-    const { subscribable$, subscribe$, pollIntervalMs } = solanaSubscriptionsOf(solana);
+export function createSolanaChangesMachine(solana: Solana, watch?: SolanaWatch, transportSupport: ApiMethodTransportSupport = 'any') {
+    // Refused here, on construction, when the support rules out what Solana can serve.
+    const { subscribes, subscribable$, seatedSubscription$, pollIntervalMs } = solanaSubscriptionsOf(solana, transportSupport);
+    solanaTransportsFor(transportSupport);
     const address$ = polledAddress$(watch);
     return startChainChangesMachine({
         subscribable$: subscribable$.pipe(map((open) => (open ? ['websocket' as const] : []))),
-        // One subscription, kept while a push loops back to `subscribed`.
-        pushesOn: (started$) => ({
-            websocket: started$
-                .pipe(
-                    take(1),
-                    switchMap((machine) =>
-                        pushes$(
-                            <T>(subscribeMethod: string, params: unknown[], unsubscribeMethod: string) =>
-                                subscribe$<T>(subscribeMethod, params, unsubscribeMethod, machine),
-                            watch
-                        )
-                    )
-                )
-                .pipe(heldAcrossMoves()),
-        }),
+        // The websocket's pool is asked for a seat only when the support lets the trigger subscribe there.
+        seatedOn: (started$): Partial<Record<'websocket', Observable<SeatedSubscriptionEvent<unknown>>>> =>
+            subscribes
+                ? {
+                      websocket: started$.pipe(
+                          take(1),
+                          switchMap((machine) =>
+                              pushes$(<T>(subscription: JsonRpcSubscription) => seatedSubscription$<T>(subscription, machine), watch)
+                          )
+                      ),
+                  }
+                : {},
         poll$: (lastSlot, machine) =>
             forSolana$(solana, machine, (rpc) => finalizedSlot$(rpc)).pipe(
                 switchMap((latest) => {

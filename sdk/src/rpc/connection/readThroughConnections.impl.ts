@@ -13,8 +13,10 @@ import {
     takeUntil,
     timer,
 } from 'rxjs';
+import { type ApiMethodTransportSupport } from './apiMethodTransportSupport.js';
 import {
     bothReady$,
+    checkTransportSupport,
     type ConnectedRead,
     type ConnectedReadClients,
     unusableRpcConnections$,
@@ -114,6 +116,13 @@ export interface ReadThroughConnectionsOptions<TData extends object, TPrevious e
     kind?: 'calls' | 'logs';
     /** The chains the read goes through, or the one transport it needs (default: both chains). */
     needs?: RpcConnection[];
+    /**
+     * The API method's transport support: which transports its reads may go
+     * through, and which first, applied to the configurer's order (default:
+     * any transport in the configurer's order). A support the configuration
+     * cannot serve is refused when the machine is made.
+     */
+    transportSupport?: ApiMethodTransportSupport;
     /** How long a failed read waits before reading again. */
     backoff?: ReadRetryBackoff;
     /** Reads again now, while failed. */
@@ -146,10 +155,13 @@ export function readThroughConnectionsTransitions<TData extends object, TPreviou
         arrivedElsewhere = () => false,
         kind = 'calls',
         needs,
+        transportSupport = 'any',
         retry$,
         close$,
     } = options;
     const timings = resolveHealthCheckTimings(options.backoff);
+    // Refused here, when the machine is made, if the configuration cannot serve the support.
+    checkTransportSupport(connections, kind, needs, transportSupport);
 
     // `refreshOn`, followed from before each read starts, given the data the
     // read reads from: its first emission says it is following, and any later
@@ -183,7 +195,7 @@ export function readThroughConnectionsTransitions<TData extends object, TPreviou
                 take(1)
             );
             return merge(
-                unusableRpcConnections$(connections, needs).pipe(
+                unusableRpcConnections$(connections, needs, transportSupport, kind).pipe(
                     takeUntil(following$),
                     map((waitingOn) => ({ outcome: 'connectionLost' as const, waitingOn }))
                 ),
@@ -195,7 +207,8 @@ export function readThroughConnectionsTransitions<TData extends object, TPreviou
                             machine,
                             (clients) => read(clients, previous, at),
                             kind,
-                            needs
+                            needs,
+                            transportSupport
                         )
                     )
                 )
@@ -258,7 +271,7 @@ export function readThroughConnectionsTransitions<TData extends object, TPreviou
             }),
         },
         connectionsChanged: {
-            $: () => waitingOnChanged$(connections, needs),
+            $: () => waitingOnChanged$(connections, needs, transportSupport, kind),
             next: (waitingOn: RpcConnection[], _dest: unknown, source: Source) => ({
                 ...ownDataOf<TData>(source),
                 failedReads: source.failedReads,
@@ -266,7 +279,7 @@ export function readThroughConnectionsTransitions<TData extends object, TPreviou
             }),
         },
         connectionRestored: {
-            $: () => bothReady$(connections, needs),
+            $: () => bothReady$(connections, needs, transportSupport, kind),
             next: (_restored: unknown, _dest: unknown, source: Source) => ({
                 ...ownDataOf<TData>(source),
                 failedReads: source.failedReads,
@@ -406,13 +419,22 @@ export function startReadThroughConnectionsMachine<
     const started$ = new ReplaySubject<StartedMachine<GraphState>>(1);
     const running$ = new ReplaySubject<RunningMachine>(1);
     const state$ = stateOf$(started$);
-    const { transitions, read$ } = readThroughConnectionsTransitions<TData, TNodes['current']>({
-        ...options,
-        state$,
-        started$: running$,
-        retry$,
-        close$,
-    });
+    // A support the configuration cannot serve is refused here; the machines this one owns were made for it, and close.
+    const made = (() => {
+        try {
+            return readThroughConnectionsTransitions<TData, TNodes['current']>({
+                ...options,
+                state$,
+                started$: running$,
+                retry$,
+                close$,
+            });
+        } catch (refused) {
+            for (const owned of options.owns ?? []) owned.close();
+            throw refused;
+        }
+    })();
+    const { transitions, read$ } = made;
     const { node, data } = options.start ?? { node: 'loading', data: undefined };
     const entry = node as Extract<keyof TNodes, string>;
 

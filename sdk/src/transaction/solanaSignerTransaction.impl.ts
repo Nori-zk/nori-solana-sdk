@@ -43,7 +43,7 @@ export function createSolanaSignerTransactionMachine(
     const { errorNames = TOKEN_PROGRAM_ERROR_NAMES, commitment = 'finalized' } = options;
     const send$ = new Subject<void>();
     const dismiss$ = new Subject<void>();
-    const { startedAs, ...following } = sentSolanaTransactionRead(connections, commitment);
+    const { startedAs, ...following } = sentSolanaTransactionRead(connections, commitment, options.transportSupport ?? 'any');
 
     const machine = startReadThroughConnectionsMachine(SolanaSignerTransactionGraph, {
         connections,

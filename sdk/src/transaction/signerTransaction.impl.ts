@@ -2,6 +2,7 @@ import { type ResolveNodeData } from '@yaw-rx/ystate';
 import { type Interface, type Provider, type Signer } from 'ethers';
 import { catchError, defer, map, type Observable, of, Subject, switchMap, take } from 'rxjs';
 import { type ProofRequestConnections } from '../proofRequest/connectedRead.js';
+import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
 import { ethereumCallsUsable$, forCalls$ } from '../rpc/connection/connections.js';
 import { type ReadRetryBackoff, startReadThroughConnectionsMachine } from '../rpc/connection/readThroughConnections.impl.js';
 import { type RequestOutcome, requestOutcomes } from '../utils/machines.js';
@@ -24,6 +25,13 @@ export interface TransactionMachineOptions {
     droppedAfterBlocks?: number;
     /** How long a failed read waits before reading again. */
     backoff?: ReadRetryBackoff;
+    /**
+     * Which of Ethereum's transports its requests may go through, and which
+     * first (default: any transport in the configurer's order): the reads
+     * following the sent transaction, and, for a signer of the app's own, the
+     * send. A wallet's send goes through the wallet.
+     */
+    transportSupport?: ApiMethodTransportSupport;
 }
 
 /** How one send ended: the edge out of `sending` it takes, with that node's data. */
@@ -69,7 +77,8 @@ export function createSignerTransactionMachine(
     };
     const send$ = new Subject<void>();
     const dismiss$ = new Subject<void>();
-    const { droppedAfterBlocks, ...following } = sentTransactionRead(connections, options.droppedAfterBlocks);
+    const transportSupport = options.transportSupport ?? 'any';
+    const { droppedAfterBlocks, ...following } = sentTransactionRead(connections, options.droppedAfterBlocks, transportSupport);
 
     const machine = startReadThroughConnectionsMachine(SignerTransactionGraph, {
         connections,
@@ -85,8 +94,11 @@ export function createSignerTransactionMachine(
                     started$.pipe(
                         take(1),
                         switchMap((machine) =>
-                            forCalls$(connections.ethereum, machine, (provider) =>
-                                sendTransaction$(defer(() => of(signerOn(provider))), transaction, options.errors)
+                            forCalls$(
+                                connections.ethereum,
+                                machine,
+                                (provider) => sendTransaction$(defer(() => of(signerOn(provider))), transaction, options.errors),
+                                transportSupport
                             )
                         ),
                         catchError((error: unknown) => of<SendResult>({ outcome: 'failed', error: messageOf(error) }))
@@ -111,7 +123,7 @@ export function createSignerTransactionMachine(
                     read$,
                     send$,
                     dismiss$,
-                    usable$: ethereumCallsUsable$(connections.ethereum),
+                    usable$: ethereumCallsUsable$(connections.ethereum, false, transportSupport),
                     waitingOn: ['ethereum'],
                     droppedAfterBlocks,
                 }),

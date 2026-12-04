@@ -6,8 +6,9 @@ export const SERVING_NODES: readonly string[] = ['ready', 'overwhelmed'];
  * whose machine is this spread its nodes and edges, each live node with the
  * data it carries (`carried`), and add their own: one whose check can find
  * another network adds `wrongNetworkOf`; the HTTP connection and the
- * wallet add a background check while ready (`backgroundCheckedEdges`); the
- * websocket, the socket dropping. No node is a dead end.
+ * wallet add what becomes of `ready` from their probe and their chain
+ * (`connectionReadyOutcomesEdges`); the websocket, the socket dropping. No
+ * node is a dead end.
  *
  * - `connecting` reaches the endpoint and checks it, once. Its outcome
  *   edges race on that single check, shared per entry into `connecting`.
@@ -26,7 +27,7 @@ export const SERVING_NODES: readonly string[] = ['ready', 'overwhelmed'];
 export const connectionOf = <TCarried extends object>(carried: TCarried) => ({
     nodes: {
         connecting: { ...carried, failedChecks: 0 },
-        ready: { ...carried, url: '', checkedAt: 0, health: undefined as unknown },
+        ready: { ...carried, url: '', checkedAt: 0 },
         waitingToRetry: { ...carried, url: '', failedChecks: 0, error: '' },
         offline: { ...carried },
         closed: {},

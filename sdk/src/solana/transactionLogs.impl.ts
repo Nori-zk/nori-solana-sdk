@@ -1,6 +1,7 @@
 import { address as addressOf, type Address, signature as signatureOf } from '@solana/kit';
 import { map } from 'rxjs';
 import { type ProofRequestConnections } from '../proofRequest/connectedRead.js';
+import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
 import { changesOf$ } from '../rpc/connection/chainChanges.impl.js';
 import { type ReadRetryBackoff, startReadThroughConnectionsMachine } from '../rpc/connection/readThroughConnections.impl.js';
 import { createSolanaChangesMachine } from '../rpc/solana/solanaChanges.impl.js';
@@ -16,16 +17,20 @@ import { TransactionLogsGraph } from './transactionLogs.js';
  * @param connections The Ethereum and Solana chains, with their running connectivity machines.
  * @param address The account or program.
  * @param backoff How long a failed read waits before reading again.
+ * @param transportSupport Which transports its reads and its trigger may go through, and which first (default: any
+ *   transport).
  * @returns The running machine; `current` carries `transactions`, those the last read found. Its controls:
  *   - `retry()`: reads again now, without waiting, while failed.
  *   - `close()`: moves the machine to `closed`.
+ * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
 export const createTransactionLogsMachine = (
     connections: ProofRequestConnections,
     address: Address,
-    backoff: ReadRetryBackoff = {}
+    backoff: ReadRetryBackoff = {},
+    transportSupport: ApiMethodTransportSupport = 'any'
 ) => {
-    const mentioned = createSolanaChangesMachine(connections.solana, { mentions: address });
+    const mentioned = createSolanaChangesMachine(connections.solana, { mentions: address }, transportSupport);
     return startReadThroughConnectionsMachine(TransactionLogsGraph, {
         connections,
         read: (clients, held, node) =>
@@ -41,6 +46,7 @@ export const createTransactionLogsMachine = (
                 .pipe(map(({ transactions, lastSignature }) => ({ address: held.address, transactions, lastSignature }))),
         refreshOn: () => changesOf$(mentioned),
         needs: ['solana'],
+        transportSupport,
         backoff,
         owns: [mentioned],
         // The address it is made for is its starting data.

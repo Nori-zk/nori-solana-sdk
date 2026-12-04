@@ -3,11 +3,22 @@ export {
     type Connections,
     type ConnectionsOptions,
     type Ethereum,
-    type EthereumOrder,
-    type EthereumSubscriptionSocket,
     type Nori,
     type Solana,
 } from '../rpc/connection/connections.js';
+// The configurer's order of each kind of request, and an API method's transport support applied to it: which
+// transports the method's reads and pushes may go through, and which first.
+export {
+    type ApiMethodTransportSupport,
+    type EthereumOrder,
+    NoSupportedTransportInConfigurersOrderError,
+    PreferredTransportNotProvidedError,
+    type RequestTransport,
+    type SubscriptionTransport,
+    TransportsNotProvidedError,
+} from '../rpc/connection/apiMethodTransportSupport.js';
+// The network's probe and each connection's: their checks, each one shown as it happens.
+export { ConnectionProbeGraph, type ConnectionProbeState } from '../rpc/connection/probe/ConnectionProbeGraph.js';
 export {
     ConnectionNotReadyError,
     type TransportName,
@@ -58,7 +69,7 @@ export { createSolanaChangesMachine } from '../rpc/solana/solanaChanges.impl.js'
 
 // The machines' graphs and states, for showing and gating on each transport.
 export { NetworkGraph, type NetworkState } from '../rpc/connection/network.js';
-export { DEFAULT_CONNECTIVITY_PROBE_URLS, type NetworkOptions } from '../rpc/connection/testEndpointsConnectionProbe.impl.js';
+export { DEFAULT_CONNECTIVITY_PROBE_URLS, type NetworkOptions } from '../rpc/connection/probe/probes/network/testEndpointsProbe.impl.js';
 export { HttpConnectionGraph, type HttpConnectionState } from '../rpc/connection/httpConnection.js';
 export {
     WebSocketConnectionGraph,
@@ -68,8 +79,8 @@ export {
 } from '../rpc/connection/websocketConnection.js';
 // Each second's count of the requests through a transport's grants (`load$`), and the rate after it.
 export { type ConnectionLoad } from '../rpc/connection/httpGrants.js';
-// Each second's measurements of a websocket's seat pool, and the `wssOnly` subscriptions its endpoint will not carry.
-export { type SeatWarning, type SubscriptionMode, type WebSocketSeatPoolMetrics } from '../rpc/connection/websocketSeatPool.js';
+// Each second's measurements of a websocket's or a wallet's seat pool, and the `only` subscriptions its endpoint will not carry.
+export { type SeatPoolMetrics, type SeatPriority, type SeatWarning } from '../rpc/connection/websocketSeatPool.js';
 export {
     EthereumWalletGraph,
     type EthereumWalletState,
@@ -78,13 +89,7 @@ export {
 // The account the Ethereum wallet shares: `ethereum.wallet.account`.
 export { WalletAccountGraph, type WalletAccountState } from '../rpc/eth/walletAccount.js';
 export { type WalletAccount } from '../rpc/eth/walletAccount.impl.js';
-export { type EthereumHealth } from '../rpc/eth/ethereumHttp.js';
-export {
-    PUBLIC_SOLANA_CLUSTERS,
-    type SolanaCluster,
-    type SolanaHealth,
-    type SolanaRpc,
-} from '../rpc/solana/solanaHttp.js';
+export { PUBLIC_SOLANA_CLUSTERS, type SolanaCluster, type SolanaRpc } from '../rpc/solana/solanaHttp.js';
 export { DEFAULT_NORI_WEBSOCKET_URL } from '../rpc/nori/noriWebsocket.js';
 export {
     requestErrorCode,

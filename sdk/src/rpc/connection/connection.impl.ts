@@ -1,67 +1,104 @@
-import { catchError, type Observable, of, switchMap, take, timer } from 'rxjs';
+import { catchError, filter, map, merge, type Observable, of, share, switchMap, take, timer } from 'rxjs';
+import { dataOnEntry$, type GraphState, requestOnEntry$, withOutcome } from '../../utils/machines.js';
 import { messageOf } from '../../utils/messageOf.js';
-import { dataOnEntry$, type GraphState, withOutcome } from '../../utils/machines.js';
+import { type ChainCheckOutcome, chainCheck$, type ConnectionChain } from './chain/chain.js';
 import { type ResolvedHealthCheckTimings, retryDelayMs } from './healthCheckTimings.js';
+import { checkFailedWith, type ProbeCheckOutcome } from './probe/check.js';
+import { type ConnectionProbeMachine } from './probe/ConnectionProbeGraph.impl.js';
 
-/** What one check of an endpoint found: the network it serves, or why it could not tell. */
-export type HealthCheck<THealth> =
-    | {
-          outcome: 'onExpectedNetwork';
-          url: string;
-          health: THealth;
-          checkedAt: number;
-      }
-    | { outcome: 'onOtherNetwork'; url: string; found: string; expected: string }
-    | { outcome: 'failed'; url: string; error: string };
+/** A probe check that failed, with why. */
+type FailedProbeCheck = Extract<ProbeCheckOutcome, { passed: false }>;
+
+/** What one entry into `connecting` was: the endpoint it checks, and how many checks had failed in a row before it. */
+type Attempt = { url: string; failedChecks: number };
 
 /**
- * One health check, with a failure as a result rather than an error. Its
- * requests time out themselves, each from when it is sent
- * (`clientOf(url, machine, timeoutMs)`), so the wait for the connection's
- * turn never counts against the endpoint.
+ * The two checks `connecting` makes on each entry, an attempt: its probe, forced, and, once that passes, its chain
+ * check. A connection with no chain question (`chain$` left out) is on the expected chain once its probe passes.
  *
- * @param check$ The check: what it found on a network it reached; errors when it cannot be reached.
- * @param url What was checked, for a failure.
- * @returns The check's result, once.
+ * @param options The connection's states, its probe, its chain and the chain it should be on; the endpoint an
+ *   attempt checks, from `connecting`'s data; and what must happen before the probe is forced (the websocket's
+ *   socket opening), whose failing fails the attempt as the probe failing would.
+ * @returns
+ *   - `probeChecked$`: the probe's forced check, once per attempt.
+ *   - `chainChecked$`: the chain check, once the probe passed.
  */
-export const settledHealthCheck$ = <THealth>(
-    check$: Observable<Exclude<HealthCheck<THealth>, { outcome: 'failed' }>>,
-    url: string
-): Observable<HealthCheck<THealth>> =>
-    check$.pipe(
-        take(1),
-        catchError((error: unknown) => of({ outcome: 'failed' as const, url, error: messageOf(error) }))
+export function connectingChecks(options: {
+    state$: Observable<GraphState>;
+    probe$: Observable<Pick<ConnectionProbeMachine, 'checkNow'>>;
+    chain$?: ConnectionChain;
+    expectedChain?: string;
+    url$: (data: unknown) => Observable<string>;
+    before$?: (url: string) => Observable<unknown>;
+}) {
+    const { chain$, expectedChain, before$ } = options;
+    const probeChecked$: Observable<ProbeCheckOutcome & Attempt> = requestOnEntry$(options.state$, 'connecting', (data) =>
+        options.url$(data).pipe(
+            take(1),
+            switchMap((url) =>
+                (before$ === undefined ? of(undefined) : before$(url)).pipe(
+                    take(1),
+                    switchMap(() => options.probe$.pipe(take(1))),
+                    switchMap((probe) => probe.checkNow()),
+                    catchError((error: unknown) => of(checkFailedWith({ reason: messageOf(error) }))),
+                    map((outcome) => ({ ...outcome, url, failedChecks: (data as { failedChecks?: number }).failedChecks ?? 0 }))
+                )
+            )
+        )
     );
+    const chainChecked$: Observable<ChainCheckOutcome & { failedChecks: number }> = probeChecked$.pipe(
+        filter((checked) => !('reason' in checked)),
+        switchMap(({ url, failedChecks }) =>
+            (chain$ === undefined || expectedChain === undefined
+                ? of<ChainCheckOutcome>({ outcome: 'onExpectedNetwork', url, checkedAt: Date.now() })
+                : chainCheck$(chain$, expectedChain)
+            ).pipe(map((checked) => ({ ...checked, failedChecks })))
+        ),
+        share()
+    );
+    return { probeChecked$, chainChecked$ };
+}
 
 /**
- * The transition of a graph spreading `wrongNetworkOf`: the check finding
- * another network, carrying what it found and what was expected, and the
- * data every live node carries (`carry`).
+ * The transition of a graph spreading `wrongNetworkOf`: the chain check finding another network, carrying what it
+ * found and what was expected, the data every live node carries (`carry`), and what the graph's `wrongNetwork`
+ * carries besides (`wrongNetworkData`).
  *
- * @param options The check the graph's `connectionTransitions` share, and what every live node carries.
+ * @param options The chain check `connecting` makes, what every live node carries, and what `wrongNetwork` carries
+ *   besides (the wallet's `lastSwitchError`).
  * @returns The transitions, by name.
  */
-export function wrongNetworkTransitions<THealth, TCarried extends object>(options: {
-    check$: Observable<HealthCheck<THealth>>;
+export function wrongNetworkTransitions<TCarried extends object, TWrongNetwork extends object = object>(options: {
+    chainChecked$: Observable<ChainCheckOutcome>;
     carry: (source: TCarried) => TCarried;
+    wrongNetworkData?: TWrongNetwork;
 }) {
-    const { check$, carry } = options;
+    const { chainChecked$, carry, wrongNetworkData } = options;
     return {
         checkFoundOtherNetwork: {
-            $: () => withOutcome(check$, 'onOtherNetwork'),
+            $: () => withOutcome(chainChecked$, 'onOtherNetwork'),
             next: (
-                { url, found, expected }: Extract<HealthCheck<THealth>, { outcome: 'onOtherNetwork' }>,
+                { url, found, expected }: Extract<ChainCheckOutcome, { outcome: 'onOtherNetwork' }>,
                 _dest: unknown,
                 source: TCarried & { failedChecks: number }
-            ) => ({ ...carry(source), url, found, expected, failedChecks: source.failedChecks + 1 }),
+            ) => ({
+                ...carry(source),
+                ...(wrongNetworkData as TWrongNetwork),
+                url,
+                found,
+                expected,
+                failedChecks: source.failedChecks + 1,
+            }),
         },
     };
 }
 
 /** What the transitions of a graph built with `connectionOf` react to. */
-export interface ConnectionTransitionsOptions<THealth, TCarried extends object> {
-    /** One check per entry into `connecting`, shared by its outcome edges. */
-    check$: Observable<HealthCheck<THealth>>;
+export interface ConnectionTransitionsOptions<TCarried extends object> {
+    /** The probe's forced check, once per entry into `connecting`, with the endpoint it checked (`connectingChecks`). */
+    probeChecked$: Observable<ProbeCheckOutcome & { url: string }>;
+    /** The chain check, once the probe passed (`connectingChecks`). */
+    chainChecked$: Observable<ChainCheckOutcome>;
     /** A read failed to reach it. */
     readFailed$: Observable<unknown>;
     /** The network went offline. */
@@ -79,36 +116,43 @@ export interface ConnectionTransitionsOptions<THealth, TCarried extends object> 
 }
 
 /**
- * The transitions of a graph built with `connectionOf`: the check's
- * outcomes, a failed read, the doubling wait in `waitingToRetry`, going
- * offline and back, and closing; each carries the data every live node
- * carries (`carry`). Spread into the graph's `implement`, next to its own
- * transitions.
+ * The transitions of a graph built with `connectionOf`: `connecting`'s outcomes from its probe and its chain check,
+ * a failed read, the doubling wait in `waitingToRetry`, going offline and back, and closing; each carries the data
+ * every live node carries (`carry`). Spread into the graph's `implement`, next to its own transitions.
  *
- * @param options The check, the signals, the machine's states and the timings.
+ * - The probe failing, or the chain check unable to ask the chain, is `checkFailed`.
+ * - The chain check finding the expected network is `checkFoundExpectedNetwork`.
+ *
+ * @param options The checks, the signals, the machine's states and the timings.
  * @returns The transitions, by name.
  */
-export function connectionTransitions<THealth, TCarried extends object>(
-    options: ConnectionTransitionsOptions<THealth, TCarried>
-) {
-    const { check$, carry, timings } = options;
+export function connectionTransitions<TCarried extends object>(options: ConnectionTransitionsOptions<TCarried>) {
+    const { probeChecked$, chainChecked$, carry, timings } = options;
     type Source = TCarried & { failedChecks: number };
     return {
         checkFoundExpectedNetwork: {
-            $: () => withOutcome(check$, 'onExpectedNetwork'),
+            $: () => withOutcome(chainChecked$, 'onExpectedNetwork'),
             next: (
-                { url, health, checkedAt }: Extract<HealthCheck<THealth>, { outcome: 'onExpectedNetwork' }>,
+                { url, checkedAt }: Extract<ChainCheckOutcome, { outcome: 'onExpectedNetwork' }>,
                 _dest: unknown,
                 source: TCarried
-            ) => ({ ...carry(source), url, health, checkedAt }),
+            ) => ({ ...carry(source), url, checkedAt }),
         },
         checkFailed: {
-            $: () => withOutcome(check$, 'failed'),
-            next: (
-                { url, error }: Extract<HealthCheck<THealth>, { outcome: 'failed' }>,
-                _dest: unknown,
-                source: Source
-            ) => ({ ...carry(source), url, failedChecks: source.failedChecks + 1, error }),
+            $: () =>
+                merge(
+                    probeChecked$.pipe(
+                        filter((checked): checked is FailedProbeCheck & { url: string } => 'reason' in checked),
+                        map(({ url, reason }) => ({ url, error: reason }))
+                    ),
+                    withOutcome(chainChecked$, 'failed').pipe(map(({ url, error }) => ({ url, error })))
+                ),
+            next: ({ url, error }: { url: string; error: string }, _dest: unknown, source: Source) => ({
+                ...carry(source),
+                url,
+                failedChecks: source.failedChecks + 1,
+                error,
+            }),
         },
         readFailed: {
             $: () => options.readFailed$,

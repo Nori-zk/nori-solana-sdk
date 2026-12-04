@@ -1,22 +1,18 @@
 import { parseJsonWithBigInts } from '@solana/rpc-spec-types';
-import { map, switchMap } from 'rxjs';
-import { type HealthCheck } from '../connection/connection.impl.js';
-import { type TransportFailure } from '../connection/connectionCheck.js';
-import { type ConnectionProbeMachine } from '../connection/connectionProbe.impl.js';
+import { type TransportFailure } from '../connection/probe/check.js';
+import { type ConnectionProbeMachine } from '../connection/probe/ConnectionProbeGraph.impl.js';
 import { resolveHealthCheckTimings } from '../connection/healthCheckTimings.js';
 import {
-    jsonRpcErrorOf,
     jsonRpcHeartbeat,
-    jsonRpcRequest$,
     type JsonRpcSubscription,
     jsonRpcSubscriptionOnSocket$,
     webSocketRpc,
     type WebSocketRpc,
 } from '../connection/jsonRpcWebsocket.js';
 import { type NetworkMachine } from '../connection/network.impl.js';
-import { type ReconnectingWebSocketConfig } from '../connection/websocket.js';
+import { type ReconnectingWebSocketConfig, type ReconnectingWebSocketSubject } from '../connection/websocket.js';
 import { websocketConnection } from '../connection/websocketConnection.impl.js';
-import { type PooledTransport } from '../connection/websocketSeatPool.js';
+import { type PooledTransport, SubscriptionRefusedError } from '../connection/websocketSeatPool.js';
 
 /**
  * The websocket address of an HTTP(S) Solana RPC endpoint: the same host and
@@ -63,21 +59,38 @@ const solanaMessageOf = (event: MessageEvent): unknown => {
  * @param timeoutMs How long a request or a subscribe waits for its reply, once sent.
  * @returns The transport.
  */
-const solanaWebsocketTransport = (timeoutMs: number): PooledTransport<unknown, WebSocketRpc, JsonRpcSubscription> => ({
+const solanaWebsocketTransport = (
+    timeoutMs: number
+): PooledTransport<ReconnectingWebSocketSubject<unknown>, unknown, WebSocketRpc, JsonRpcSubscription> => ({
     clientOn: (socket, _url, subscribe$) => webSocketRpc(socket, timeoutMs, subscribe$),
-    subscriptionOnSocket$: (socket, socketNumber, subscription) => jsonRpcSubscriptionOnSocket$(socket, socketNumber, subscription, timeoutMs),
+    subscriptionOnSession$: (socket, socketNumber, subscription) => jsonRpcSubscriptionOnSocket$(socket, socketNumber, subscription, timeoutMs),
     closeIndicatesTooManySubscriptions: (failure: TransportFailure) => failure.code === 1013,
     // Agave's `-32603` "Node subscription limit reached", and Helius's `-32006`. `-32603` alone is any internal error,
     // so it counts only with a message naming the limit.
-    replyIndicatesTooManySubscriptions: (message: unknown) => {
-        const error = jsonRpcErrorOf(message);
-        return error?.code === -32006 || (error?.code === -32603 && /subscription limit/i.test(error.message ?? ''));
-    },
+    refusalIndicatesTooManySubscriptions: (refusal: unknown) =>
+        refusal instanceof SubscriptionRefusedError &&
+        (refusal.code === -32006 || (refusal.code === -32603 && /subscription limit/i.test(refusal.message))),
     // CHECKME: Helius's 1008 "Slow consumer" is from its documentation, not from our tests
     // (WEBSOCKET-LIMITS.md, "Documented, not tested").
     closeIndicatesTooManyPushes: (failure: TransportFailure) => failure.code === 1008 && /slow consumer/i.test(failure.reason),
     messageIndicatesTooManyPushes: () => false,
+    positionOfPush: slotOfPush,
 });
+
+/**
+ * The slot a Solana push is about: an account's, logs' or signature's
+ * `context.slot`, or a slot push's own `slot`. Pushes are parsed with
+ * `bigint`s (`solanaMessageOf`), so either may already be one.
+ *
+ * @param push A push's result.
+ * @returns The slot, or `undefined`.
+ */
+const slotOfPush = (push: unknown): bigint | undefined => {
+    if (typeof push !== 'object' || push === null) return undefined;
+    const { context, slot } = push as { context?: { slot?: unknown }; slot?: unknown };
+    const found = context?.slot ?? slot;
+    return typeof found === 'bigint' ? found : typeof found === 'number' ? BigInt(found) : undefined;
+};
 
 /**
  * Opens a Solana RPC node's reconnecting websocket, which the Solana changes
@@ -96,29 +109,16 @@ const solanaWebsocketTransport = (timeoutMs: number): PooledTransport<unknown, W
 export function solanaWebsocket(
     config: ReconnectingWebSocketConfig<unknown>,
     network: NetworkMachine,
-    networkConnectionProbe: Pick<ConnectionProbeMachine, 'event$'>
+    networkConnectionProbe: Pick<ConnectionProbeMachine, 'checkNow'>
 ) {
     const { healthCheckIntervalMs, healthCheckTimeoutMs } = resolveHealthCheckTimings(config);
-    return websocketConnection<unknown, undefined, WebSocketRpc, JsonRpcSubscription>({
+    return websocketConnection<unknown, WebSocketRpc, JsonRpcSubscription>({
         heartbeat: jsonRpcHeartbeat(healthCheckIntervalMs),
         ...config,
         deserializer: solanaMessageOf,
         network,
         networkConnectionProbe,
         transport: solanaWebsocketTransport(healthCheckTimeoutMs),
-        checkHealth: (socket, url) =>
-            jsonRpcRequest$(socket, 'slotSubscribe', [], healthCheckTimeoutMs).pipe(
-                switchMap((subscriptionId) => jsonRpcRequest$(socket, 'slotUnsubscribe', [subscriptionId], healthCheckTimeoutMs)),
-                map(
-                    (): Extract<HealthCheck<undefined>, { outcome: 'onExpectedNetwork' }> => ({
-                        outcome: 'onExpectedNetwork',
-                        url,
-                        health: undefined,
-                        checkedAt: Date.now(),
-                    })
-                )
-            ),
-        canFindAnotherNetwork: false,
     });
 }
 

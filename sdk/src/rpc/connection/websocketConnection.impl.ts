@@ -1,13 +1,13 @@
 import { type RunningMachine } from '@yaw-rx/ystate';
 import {
-    defer,
-    EMPTY,
     filter,
     map,
     merge,
     type Observable,
+    of,
     pairwise,
     ReplaySubject,
+    startWith,
     switchMap,
     take,
     throwError,
@@ -15,15 +15,14 @@ import {
     timer,
     withLatestFrom,
 } from 'rxjs';
-import { atNode, dataOnEntry$, requestOnEntry$, stateOf$, type StartedMachine, withOutcome } from '../../utils/machines.js';
+import { atNode, dataOnEntry$, stateOf$, type StartedMachine, withOutcome } from '../../utils/machines.js';
+import { type ChainCheckOutcome, type ConnectionChain } from './chain/chain.js';
+import { rpcChain } from './chain/rpc.js';
 import { SERVING_NODES } from './connection.js';
-import {
-    connectionTransitions,
-    type HealthCheck,
-    wrongNetworkTransitions,
-    settledHealthCheck$,
-} from './connection.impl.js';
-import { type ConnectionProbeMachine, createConnectionProbeMachine } from './connectionProbe.impl.js';
+import { connectingChecks, connectionTransitions, wrongNetworkTransitions } from './connection.impl.js';
+import { type ProbeCheckOutcome } from './probe/check.js';
+import { type ConnectionProbeMachine } from './probe/ConnectionProbeGraph.impl.js';
+import { createWebSocketConnectionProbeMachine } from './probe/probes/transports/websocketProbe.impl.js';
 import { type HealthCheckTimings, resolveHealthCheckTimings, retryDelayMs } from './healthCheckTimings.js';
 import { type NetworkMachine } from './network.impl.js';
 import { type ReconnectingWebSocketConfig, ReconnectingWebSocketSubject, type WebSocketHeartbeat } from './websocket.js';
@@ -36,19 +35,19 @@ import {
 } from './websocketConnection.js';
 
 /** Everything outside the graph that a websocket connection reacts to. */
-export interface WebSocketConnectionEnvironment<THealth>
-    extends Pick<HealthCheckTimings, 'retryBackoff' | 'healthCheckTimeoutMs'> {
+export interface WebSocketConnectionEnvironment extends Pick<HealthCheckTimings, 'retryBackoff' | 'healthCheckTimeoutMs'> {
     /** How many attempts may fail in a row before giving up (default: no limit). */
     maxFailedAttempts?: number;
     /** The URL the socket connects to, as it changes. */
     url$: Observable<string>;
     /** The held socket, once open: at once if it is, when it opens if not; errors if it fails to open. */
     socketOpen$: () => Observable<void>;
-    /**
-     * Checks the network the open socket serves, once. Emits what it found;
-     * errors when it gets no answer.
-     */
-    checkHealth: (machine: RunningMachine, url: string) => Observable<Exclude<HealthCheck<THealth>, { outcome: 'failed' }>>;
+    /** The websocket's probe: whether the socket is up. */
+    connectionProbe: Pick<ConnectionProbeMachine, 'checkNow'>;
+    /** The websocket's chain, for a websocket that can be asked it; one that cannot is on the expected chain once up. */
+    chain$?: ConnectionChain;
+    /** The chain the websocket should be on, for a websocket that can be asked it. */
+    expectedChain?: string;
     /** The held socket failed, or a reconnect was asked for, with the URL to connect to next. */
     dropped$: Observable<{ error: string; url: string }>;
     /** The owner asks to connect again after giving up. */
@@ -63,83 +62,77 @@ export interface WebSocketConnectionEnvironment<THealth>
     close$: Observable<unknown>;
     /**
      * Whether the connection is over the endpoint's limit and unstable, as the seat pool determines it: from each cut
-     * until the quiet window passes without another, and while a `wssOnly` warning stands. Replays its latest value.
+     * until the quiet window passes without another, and while a warning about `only` subscriptions stands. Replays its
+     * latest value.
      */
     overwhelmed$: Observable<boolean>;
     /** The running machine's states, from `stateOf$`. */
     connection$: Observable<WebSocketConnectionState | WebSocketConnectionWithWrongNetworkState>;
-    /** The running machine, once started. */
-    started$: Observable<RunningMachine>;
 }
 
 /** What the nodes that serve carry. */
-type Serving = { url: string; checkedAt: number; health: unknown };
+type Serving = { url: string; checkedAt: number };
 
 /**
  * The transitions every websocket connection has: `connectionOf`'s, with
- * one attempt per entry into `connecting` (open the socket, then check it),
- * the last one allowed going to `gaveUp`; the socket dropping; retrying
- * after giving up; and being over the endpoint's limit (`overwhelmed`).
+ * one attempt per entry into `connecting` (open the socket, force its probe,
+ * then check its chain), the last one allowed going to `gaveUp`; the socket
+ * dropping; retrying after giving up; and being over the endpoint's limit
+ * (`overwhelmed`).
  *
- * - A check that finds the expected network goes to `ready`, or, while
- *   reconnecting with a subscription fewer, to `overwhelmed`.
- * - From `ready`, the endpoint indicating too many subscriptions goes to
- *   `overwhelmed`; from `overwhelmed`, the reduced set being in place goes
- *   back to `ready`.
+ * - The chain check finding the expected network goes to `ready`, or to
+ *   `overwhelmed` while the seat pool of the URL says the connection is over
+ *   the endpoint's limit (`overwhelmed$`).
+ * - From `ready`, the seat pool saying so goes to `overwhelmed`: the endpoint
+ *   cut the socket recently, or a warning about `only` subscriptions stands.
+ *   From `overwhelmed`, the pool saying it no longer is goes back to `ready`:
+ *   the quiet window passed without another cut, and no such warning stands.
  *
- * @param environment The socket's signals, the check, the network, retry and
- *   close signals, the seat pool's facts, the machine's own states, the
- *   backoff and the attempts allowed.
+ * @param environment The socket's signals, the probe and the chain, the
+ *   network, retry and close signals, the seat pool's facts, the machine's
+ *   own states, the backoff and the attempts allowed.
  * @returns
  *   - `transitions`: the transitions, by name.
- *   - `check$`: each attempt's check but the last one allowed, which a network-checked graph's `wrongNetwork` reads too.
+ *   - `chainChecked$`: each attempt's chain check but the last one allowed, which a network-checked graph's `wrongNetwork` reads too.
  *   - `timings`: the timings resolved.
  */
-function websocketTransitions<THealth>(environment: WebSocketConnectionEnvironment<THealth>) {
+function websocketTransitions(environment: WebSocketConnectionEnvironment) {
     const timings = resolveHealthCheckTimings(environment);
     const maxFailedAttempts = environment.maxFailedAttempts ?? Infinity;
+    const ranOut = (failedChecks: number) => failedChecks + 1 >= maxFailedAttempts;
 
-    // One attempt per entry into `connecting`, shared by its outcome edges,
-    // with whether it was the last one allowed. Opening is bounded by the
-    // check timeout, and each check request by its own timeout from when it is sent.
-    const attempt$ = requestOnEntry$(environment.connection$, 'connecting', ({ failedChecks }) =>
-        environment.url$.pipe(
-            take(1),
-            switchMap((url) =>
-                settledHealthCheck$(
-                    environment.started$.pipe(
-                        take(1),
-                        switchMap((machine) =>
-                            environment
-                                .socketOpen$()
-                                .pipe(
-                                    timeout({
-                                        first: timings.healthCheckTimeoutMs,
-                                        with: () =>
-                                            throwError(
-                                                () => new Error(`${url} did not open within ${timings.healthCheckTimeoutMs}ms.`)
-                                            ),
-                                    }),
-                                    switchMap(() => environment.checkHealth(machine, url))
-                                )
-                        )
-                    ),
-                    url
-                )
+    // One attempt per entry into `connecting`, shared by its outcome edges: the socket opened, bounded by the check
+    // timeout, then the probe forced, then the chain checked (`connectingChecks`).
+    const { probeChecked$, chainChecked$ } = connectingChecks({
+        state$: environment.connection$,
+        probe$: of(environment.connectionProbe),
+        chain$: environment.chain$,
+        expectedChain: environment.expectedChain,
+        url$: () => environment.url$,
+        before$: (url) =>
+            environment.socketOpen$().pipe(
+                timeout({
+                    first: timings.healthCheckTimeoutMs,
+                    with: () => throwError(() => new Error(`${url} did not open within ${timings.healthCheckTimeoutMs}ms.`)),
+                })
             ),
-            map((check) => ({ check, ranOut: check.outcome === 'failed' && failedChecks + 1 >= maxFailedAttempts }))
-        )
+    });
+    // Each failed attempt, the probe's or the chain check's, with whether it was the last one allowed.
+    const failed$ = merge(
+        probeChecked$.pipe(
+            filter((checked): checked is Extract<ProbeCheckOutcome, { passed: false }> & { url: string; failedChecks: number } => 'reason' in checked),
+            map(({ reason, failedChecks }) => ({ error: reason, failedChecks }))
+        ),
+        withOutcome(chainChecked$, 'failed').pipe(map(({ error, failedChecks }) => ({ error, failedChecks })))
     );
+    const notLastProbeChecked$ = probeChecked$.pipe(filter((checked) => !('reason' in checked && ranOut(checked.failedChecks))));
+    const notLastChainChecked$ = chainChecked$.pipe(filter((checked) => !(checked.outcome === 'failed' && ranOut(checked.failedChecks))));
 
-    const check$ = attempt$.pipe(
-        filter(({ ranOut }) => !ranOut),
-        map(({ check }) => check)
-    );
-
-    // A check that found the expected network, with whether the connection is overwhelmed at that moment.
-    const foundExpectedNetwork$ = withOutcome(check$, 'onExpectedNetwork').pipe(withLatestFrom(environment.overwhelmed$));
-    const shared = connectionTransitions<THealth, object>({
-        check$,
+    // A chain check that found the expected network, with whether the connection is overwhelmed at that moment.
+    const foundExpectedNetwork$ = withOutcome(chainChecked$, 'onExpectedNetwork').pipe(withLatestFrom(environment.overwhelmed$));
+    const shared = connectionTransitions<object>({
+        probeChecked$: notLastProbeChecked$,
+        chainChecked$: notLastChainChecked$,
         readFailed$: environment.readFailed$,
         networkWentOffline$: environment.networkWentOffline$,
         networkCameOnline$: environment.networkCameOnline$,
@@ -151,13 +144,13 @@ function websocketTransitions<THealth>(environment: WebSocketConnectionEnvironme
 
     const transitions = {
         ...shared,
-        // A check that found the expected network goes to `ready` while the connection is not overwhelmed.
+        // A chain check that found the expected network goes to `ready` while the connection is not overwhelmed.
         checkFoundExpectedNetwork: {
             ...shared.checkFoundExpectedNetwork,
             $: () =>
                 foundExpectedNetwork$.pipe(
                     filter(([, overwhelmed]) => !overwhelmed),
-                    map(([check]) => check)
+                    map(([checked]) => checked)
                 ),
         },
         // And to `overwhelmed` while it is.
@@ -165,11 +158,10 @@ function websocketTransitions<THealth>(environment: WebSocketConnectionEnvironme
             $: () =>
                 foundExpectedNetwork$.pipe(
                     filter(([, overwhelmed]) => overwhelmed),
-                    map(([check]) => check)
+                    map(([checked]) => checked)
                 ),
-            next: ({ url, health, checkedAt }: Extract<HealthCheck<THealth>, { outcome: 'onExpectedNetwork' }>): Serving => ({
+            next: ({ url, checkedAt }: Extract<ChainCheckOutcome, { outcome: 'onExpectedNetwork' }>): Serving => ({
                 url,
-                health,
                 checkedAt,
             }),
         },
@@ -183,9 +175,9 @@ function websocketTransitions<THealth>(environment: WebSocketConnectionEnvironme
         },
         attemptsRanOut: {
             $: () =>
-                attempt$.pipe(
-                    filter(({ ranOut }) => ranOut),
-                    map(({ check }) => (check.outcome === 'failed' ? check.error : ''))
+                failed$.pipe(
+                    filter(({ failedChecks }) => ranOut(failedChecks)),
+                    map(({ error }) => error)
                 ),
             next: (error: string) => ({ error }),
         },
@@ -203,37 +195,35 @@ function websocketTransitions<THealth>(environment: WebSocketConnectionEnvironme
             next: () => ({ failedChecks: 0 }),
         },
     };
-    return { transitions, check$, timings };
+    return { transitions, chainChecked$: notLastChainChecked$, timings };
 }
 
 /**
  * Implements the websocket connection graph over its environment.
  *
- * @param environment The socket's signals, the check, the network, retry and
+ * @param environment The socket's signals, the probe, the network, retry and
  *   close signals, the seat pool's facts, the machine's own states, the
  *   backoff and the attempts allowed.
  * @returns The implemented YState machine; `.close().start('connecting')` runs it.
  */
-export function createWebSocketConnectionMachine<THealth>(environment: WebSocketConnectionEnvironment<THealth>) {
+export function createWebSocketConnectionMachine(environment: WebSocketConnectionEnvironment) {
     return WebSocketConnectionGraph.implement(websocketTransitions(environment).transitions);
 }
 
 /**
  * Implements the network-checked websocket connection graph over its
- * environment: the websocket's transitions, the check finding another
+ * environment: the websocket's transitions, the chain check finding another
  * network, and checking again from `wrongNetwork` on a fresh socket after a
  * wait that doubles with each failed check.
  *
- * @param environment As `createWebSocketConnectionMachine`'s.
+ * @param environment As `createWebSocketConnectionMachine`'s, with the chain.
  * @returns The implemented YState machine; `.close().start('connecting')` runs it.
  */
-export function createWebSocketConnectionWithWrongNetworkMachine<THealth>(
-    environment: WebSocketConnectionEnvironment<THealth>
-) {
-    const { transitions, check$, timings } = websocketTransitions(environment);
+export function createWebSocketConnectionWithWrongNetworkMachine(environment: WebSocketConnectionEnvironment) {
+    const { transitions, chainChecked$, timings } = websocketTransitions(environment);
     return WebSocketConnectionWithWrongNetworkGraph.implement({
         ...transitions,
-        ...wrongNetworkTransitions<THealth, object>({ check$, carry: () => ({}) }),
+        ...wrongNetworkTransitions<object>({ chainChecked$, carry: () => ({}) }),
         recheckDue: {
             $: () =>
                 dataOnEntry$(environment.connection$, 'wrongNetwork').pipe(
@@ -249,101 +239,133 @@ export function createWebSocketConnectionWithWrongNetworkMachine<THealth>(
 /**
  * Opens a reconnecting websocket with its running connection machine
  * (`WebSocketConnectionGraph`, or `WebSocketConnectionWithWrongNetworkGraph`
- * when its check can find another network), its probe, and its seat pools,
- * the websocket's counterpart of `httpConnection`. Each vendor's websocket
- * (Ethereum's, Solana's, Nori's) calls it with its transport and its check.
+ * when it can be asked its chain), its probe, and its seat pools, the
+ * websocket's counterpart of `httpConnection`. Each vendor's websocket
+ * (Ethereum's, Solana's, Nori's) calls it with its transport, and Ethereum's
+ * with how it is asked its chain.
  *
  * - `clientOf(url, machine)` gives the transport's client for the URL, one
  *   per URL and per machine. Its subscriptions go through that URL's seat
  *   pool on the machine's behalf, never straight onto the socket; the pool
  *   makes them on each socket and carries them across sockets.
  * - The probe checks the socket from what comes in on it and its transport
- *   failures, with the heartbeat as its test query. The connection drops
- *   when the probe finds the socket failed while the connection serves over
- *   it, or when a reconnect is asked for.
+ *   failures, with the heartbeat as its test query. While the connection
+ *   serves over the socket, a failed check that a transport failure started,
+ *   or during which the socket failed, drops it, as does a reconnect asked
+ *   for; any other failed check got no answer over the open socket, and
+ *   checks it again from `connecting` (`readFailed`).
  * - The connection is `overwhelmed` while the seat pool of the URL the socket
  *   connects to says so.
  * - When the socket connects to another URL, the seat pool of the URL it
  *   left is released, as the grants are on http: every asker is told, and
  *   asks again for the URL the socket now connects to.
  *
- * @param environment The socket's configuration and heartbeat, the network, the network's probe, the transport, the
- *   check of the open socket, and whether that check can find another network.
+ * @param environment The socket's configuration and heartbeat, the network, the network's probe, the transport, and,
+ *   for a websocket that can be asked its chain, how it is asked and the chain it should be on.
  * @returns The running machine, with:
  *   - `socket`: the reconnecting websocket.
  *   - `connectionProbe`: its running probe.
  *   - `clientOf(url, machine)`: the transport's client for the URL, its subscriptions on the machine's behalf.
  *   - `metrics$`: each second's measurements of the seat pool of the URL the socket connects to.
- *   - `warnings$`: the `wssOnly` subscriptions that endpoint will not carry, as they change.
+ *   - `warnings$`: the `only` subscriptions that endpoint will not carry, as they change.
  */
-export function websocketConnection<T, THealth, TClient, TSubscription>(
+export function websocketConnection<T, TClient, TSubscription>(
     environment: ReconnectingWebSocketConfig<T> & {
         heartbeat: WebSocketHeartbeat<T>;
         network: NetworkMachine;
-        networkConnectionProbe: Pick<ConnectionProbeMachine, 'event$'>;
-        transport: PooledTransport<T, TClient, TSubscription>;
-        checkHealth: (socket: ReconnectingWebSocketSubject<T>, url: string) => Observable<Exclude<HealthCheck<THealth>, { outcome: 'failed' }>>;
-        canFindAnotherNetwork: boolean;
+        networkConnectionProbe: Pick<ConnectionProbeMachine, 'checkNow'>;
+        transport: PooledTransport<ReconnectingWebSocketSubject<T>, T, TClient, TSubscription>;
+        /** Asks the socket for its chain, for a websocket that can be asked it; errors when it gets no answer. */
+        askChain?: (socket: ReconnectingWebSocketSubject<T>, url: string) => Observable<string>;
+        /** The chain the websocket should be on, for a websocket that can be asked it. */
+        expectedChain?: string;
     }
 ) {
-    const { network, networkConnectionProbe, transport, heartbeat } = environment;
+    const { network, networkConnectionProbe, transport, heartbeat, askChain, expectedChain } = environment;
     const started$ = new ReplaySubject<StartedMachine<WebSocketConnectionState | WebSocketConnectionWithWrongNetworkState>>(1);
-    const running$ = new ReplaySubject<RunningMachine>(1);
     const connection$ = stateOf$(started$);
     const timings = resolveHealthCheckTimings(environment);
     const socket = new ReconnectingWebSocketSubject<T>(environment, connection$);
-    const pooled = pooledClients(socket, transport, networkConnectionProbe);
-
-    const connectionProbe = createConnectionProbeMachine({
-        received$: socket.channel.received$,
-        transportFailures$: socket.transportFailures$,
-        testQuery: pingTestQuery(socket, heartbeat),
-        intervalMs: heartbeat.intervalMs,
-        timeoutMs: heartbeat.timeoutMs ?? timings.healthCheckTimeoutMs,
-    });
-    // The probe finding the socket failed, while the connection serves over it.
-    const probeFoundSocketFailed$ = connectionProbe.event$.pipe(
-        filter(({ to }) => to === 'disconnected'),
-        switchMap(() => connectionProbe.state$.pipe(filter(atNode('disconnected')), take(1))),
-        withLatestFrom(connection$, socket.url$),
-        filter(([, state]) => SERVING_NODES.includes(state.node)),
-        map(([{ data }, , url]) => ({ error: `The websocket to ${url} failed: ${data.reason}`, url }))
+    // A socket is one session of the pools.
+    const pooled = pooledClients(
+        socket,
+        { url$: socket.url$, serving$: socket.serving$, closes$: socket.channel.closes$, received$: socket.channel.received$ },
+        transport,
+        networkConnectionProbe
     );
 
-    const machineEnvironment: WebSocketConnectionEnvironment<THealth> = {
+    const connectionProbe = createWebSocketConnectionProbeMachine(socket, heartbeat, heartbeat.timeoutMs ?? timings.healthCheckTimeoutMs);
+    // The websocket's chain, for one that can be asked it: the chain of the URL its socket connects to on each attempt
+    // to connect, each entry into `connecting`, asked over the socket, each request timing out from when it is sent.
+    const attempt$ = connection$.pipe(
+        filter((state) => state.node === 'connecting'),
+        withLatestFrom(socket.url$),
+        map(([, url]) => url)
+    );
+    const chain$ =
+        askChain === undefined
+            ? undefined
+            : rpcChain(attempt$, connectionProbe, (url) =>
+                  askChain(socket, url).pipe(
+                      timeout({
+                          first: timings.healthCheckTimeoutMs,
+                          with: () => throwError(() => new Error(`${url} did not answer within ${timings.healthCheckTimeoutMs}ms.`)),
+                      })
+                  )
+              );
+    // When the socket last failed: the endpoint closed it, or it was lost.
+    const socketFailedAt$ = socket.transportFailures$.pipe(
+        map(() => Date.now()),
+        startWith(-Infinity)
+    );
+    // Each check the probe failed while the connection serves over the socket: one that a transport failure started,
+    // or during which the socket failed, found the socket failed; any other got no answer over it.
+    const probeCheckFailed$ = connectionProbe.state$.pipe(
+        pairwise(),
+        withLatestFrom(connection$, socket.url$, socketFailedAt$),
+        filter(([[checking, failed], state]) => checking.node === 'checking' && failed.node === 'disconnected' && SERVING_NODES.includes(state.node)),
+        map(([[checking, failed], , url, socketFailedAt]) => ({
+            socketFailed:
+                checking.node === 'checking' &&
+                (checking.data.transportFailure !== undefined || socketFailedAt >= checking.data.startedAt),
+            error: `The websocket to ${url} failed: ${failed.node === 'disconnected' ? failed.data.reason : ''}`,
+            url,
+        }))
+    );
+    const probeFoundSocketFailed$ = probeCheckFailed$.pipe(
+        filter(({ socketFailed }) => socketFailed),
+        map(({ error, url }) => ({ error, url }))
+    );
+    const probeGotNoAnswer$ = probeCheckFailed$.pipe(filter(({ socketFailed }) => !socketFailed));
+
+    const machineEnvironment: WebSocketConnectionEnvironment = {
         retryBackoff: environment.retryBackoff,
         healthCheckTimeoutMs: environment.healthCheckTimeoutMs,
         maxFailedAttempts: environment.maxFailedAttempts,
         url$: socket.url$,
         socketOpen$: () => socket.socketOpen$(),
+        connectionProbe,
+        chain$,
+        expectedChain,
         dropped$: merge(probeFoundSocketFailed$, socket.reconnectRequested$),
         retry$: socket.retry$,
-        readFailed$: socket.readFailed$,
+        readFailed$: probeGotNoAnswer$,
         networkWentOffline$: network.state$.pipe(filter(atNode('offline'))),
         networkCameOnline$: network.state$.pipe(filter(atNode('online'))),
         close$: socket.close$,
         connection$,
-        started$: running$,
         overwhelmed$: socket.url$.pipe(switchMap((url) => pooled.overwhelmedOf(url))),
-        // The check times out from when it is sent, so a check whose answer never comes fails the attempt.
-        checkHealth: (_machine, url) =>
-            environment.checkHealth(socket, url).pipe(
-                timeout({
-                    first: timings.healthCheckTimeoutMs,
-                    with: () => throwError(() => new Error(`${url} did not answer its check within ${timings.healthCheckTimeoutMs}ms.`)),
-                })
-            ),
     };
 
     // The seat pool of a URL the socket leaves is released.
     const leaving = socket.url$.pipe(pairwise()).subscribe(([left]) => pooled.release(left, `The websocket moved on from ${left}.`));
 
     const connection: StartedMachine<WebSocketConnectionState | WebSocketConnectionWithWrongNetworkState> &
-        Pick<RunningMachine, 'status$' | 'event$'> = environment.canFindAnotherNetwork
-        ? createWebSocketConnectionWithWrongNetworkMachine<THealth>(machineEnvironment).close().start('connecting')
-        : createWebSocketConnectionMachine<THealth>(machineEnvironment).close().start('connecting');
+        Pick<RunningMachine, 'status$' | 'event$'> =
+        chain$ !== undefined
+            ? createWebSocketConnectionWithWrongNetworkMachine(machineEnvironment).close().start('connecting')
+            : createWebSocketConnectionMachine(machineEnvironment).close().start('connecting');
     started$.next(connection);
-    running$.next(connection);
     // The probe, the pools and the socket end with the machine.
     connection.status$
         .pipe(
@@ -362,32 +384,10 @@ export function websocketConnection<T, THealth, TClient, TSubscription>(
         clientOf: pooled.clientOf,
         /** Each second's measurements of the seat pool of the URL the socket connects to. */
         metrics$: socket.url$.pipe(switchMap((url) => pooled.metricsOf(url))),
-        /** The `wssOnly` subscriptions the endpoint the socket connects to will not carry, as they change. */
+        /** The `only` subscriptions the endpoint the socket connects to will not carry, as they change. */
         warnings$: socket.url$.pipe(switchMap((url) => pooled.warningsOf(url))),
     });
 }
 
 /** A websocket's running connection machine, with its socket, probe and clients. */
-export type WebSocketConnection<TClient> = ReturnType<typeof websocketConnection<unknown, unknown, TClient, unknown>>;
-
-/**
- * The socket's test query, from its heartbeat: the reply listened for, then
- * `ping` sent.
- *
- * @param socket The reconnecting websocket.
- * @param heartbeat Its heartbeat.
- * @returns The test query: the reply once.
- */
-const pingTestQuery =
-    <T>(socket: ReconnectingWebSocketSubject<T>, heartbeat: WebSocketHeartbeat<T>) =>
-    (): Observable<T> =>
-        merge(
-            socket.channel.received$.pipe(
-                map(({ message }) => message),
-                filter(heartbeat.isPong)
-            ),
-            defer(() => {
-                socket.next(heartbeat.ping);
-                return EMPTY;
-            })
-        ).pipe(take(1));
+export type WebSocketConnection<TClient> = ReturnType<typeof websocketConnection<unknown, TClient, unknown>>;

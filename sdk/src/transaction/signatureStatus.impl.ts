@@ -2,6 +2,7 @@ import { type ResolveNodeData } from '@yaw-rx/ystate';
 import { type Commitment, type Signature, signature as signatureOf } from '@solana/kit';
 import { filter, interval, map, merge, NEVER, type Observable, switchMap, take } from 'rxjs';
 import { type ProofRequestConnections } from '../proofRequest/connectedRead.js';
+import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
 import { type ChainChanges, changesOf$ } from '../rpc/connection/chainChanges.impl.js';
 import { solanaSubscriptionsOf } from '../rpc/connection/connections.js';
 import { type ReadRetryBackoff, startReadThroughConnectionsMachine, dueOn } from '../rpc/connection/readThroughConnections.impl.js';
@@ -49,19 +50,23 @@ export const signatureDue$ = (
  * @param commitment The commitment it is followed to (default: `finalized`).
  * @param lastValidBlockHeight The block height after which the transaction's blockhash no longer lands, if known.
  * @param backoff How long a failed read waits before reading again.
+ * @param transportSupport Which transports its reads and its signature trigger may go through, and which first
+ *   (default: any transport).
  * @returns The running machine; `current` carries the status, and `expired` ends it. Its controls:
  *   - `retry()`: reads again now, without waiting, while failed.
  *   - `close()`: moves the machine to `closed`.
+ * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
 export const createSignatureStatusMachine = (
     connections: ProofRequestConnections,
     signature: Signature,
     commitment: Commitment = 'finalized',
     lastValidBlockHeight?: number,
-    backoff: ReadRetryBackoff = {}
+    backoff: ReadRetryBackoff = {},
+    transportSupport: ApiMethodTransportSupport = 'any'
 ) => {
-    const { pollIntervalMs } = solanaSubscriptionsOf(connections.solana);
-    const signatureReached = createSolanaChangesMachine(connections.solana, { signature, commitment });
+    const { pollIntervalMs } = solanaSubscriptionsOf(connections.solana, transportSupport);
+    const signatureReached = createSolanaChangesMachine(connections.solana, { signature, commitment }, transportSupport);
 
     return startReadThroughConnectionsMachine(SignatureStatusGraph, {
         connections,
@@ -78,6 +83,7 @@ export const createSignatureStatusMachine = (
         // A read that finds the transaction expired moves there, not to `current`.
         arrivedElsewhere: expired,
         needs: ['solana'],
+        transportSupport,
         backoff,
         owns: [signatureReached],
         ownTransitions: (read$) => ({

@@ -81,7 +81,8 @@
         "esm-iso-logger": "1.0.2",
         "ethers": "^6.16.0",
         "rxjs": "^7.8.2",
-        "@solana/program-client-core": "^8.3.0"
+        "@solana/program-client-core": "^8.3.0",
+        "@solana/rpc-spec-types": "^8.3.0"
     },
     "peerDependencies": {
         "@solana/kit": "^8.3.0"

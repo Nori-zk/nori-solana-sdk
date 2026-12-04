@@ -1,24 +1,6 @@
-import {
-    asapScheduler,
-    catchError,
-    defer,
-    EMPTY,
-    filter,
-    first,
-    fromEvent,
-    map,
-    merge,
-    type Observable,
-    observeOn,
-    of,
-    ReplaySubject,
-    switchMap,
-    take,
-    timer,
-} from 'rxjs';
-import { dataOnEntry$, requestOnEntry$, stateOf$, type StartedMachine } from '../../utils/machines.js';
-import { type TransportFailure } from './connectionCheck.js';
-import { ConnectionProbeGraph, type ConnectionProbeState } from './connectionProbe.js';
+import { catchError, defer, EMPTY, first, fromEvent, map, merge, type Observable, of, switchMap, take, timer } from 'rxjs';
+import { type ProbeCheck, type ProbeCheckOutcome, transportFailureCheck } from '../../check.js';
+import { startProbeMachine } from '../../ConnectionProbeGraph.impl.js';
 
 /** Endpoints probed for connectivity when the app gives none: any one answering means online. */
 export const DEFAULT_CONNECTIVITY_PROBE_URLS = [
@@ -97,69 +79,49 @@ export function browserEvent$(type: 'online' | 'offline'): Observable<number> {
  * internet: `online` only makes a check due at once, and `offline` fails a
  * check at once. In a browser the endpoints should be a file the app hosts
  * on its own origin, because cross-site requests to third parties get
- * blocked; in Node, absolute URLs.
+ * blocked; in Node, absolute URLs. Its checks run from a queue, as every
+ * probe's do (`startProbeMachine`).
  *
- * - The first check starts at once.
+ * - The first check is due at once.
  * - A check falls due again `probeIntervalMs` after the last one ended, or
  *   at once on the browser's `online` event.
- * - While `connected`, the browser's `offline` event starts a check at
- *   once, and the check fails with it.
+ * - While `connected`, the browser's `offline` event queues a check that
+ *   fails with it.
+ * - The check `checkNow()` forces is the test, sent when the check starts.
  *
  * @param options The endpoints to probe, how often, and how long each probe may take.
- * @returns The running probe. Its owner ends it with `stop()`.
+ * @returns The running probe, with `checkNow()`. Its owner ends it with `stop()`.
  */
 export function createTestEndpointsConnectionProbeMachine({
     probeUrls = DEFAULT_CONNECTIVITY_PROBE_URLS,
     probeIntervalMs = 15_000,
     probeTimeoutMs = 5000,
 }: NetworkOptions = {}) {
-    const started$ = new ReplaySubject<StartedMachine<ConnectionProbeState>>(1);
-    const state$ = stateOf$(started$);
-
-    // One probe per entry into `checking`, shared by its outcome edges. A check the browser going offline started
-    // fails on the next tick, so that `checking` shows on `state$`.
-    const probed$ = requestOnEntry$(state$, 'checking', ({ transportFailure }) =>
-        transportFailure === undefined
-            ? probe$(probeUrls, probeTimeoutMs)
-            : of<Probe>({ answered: false, at: Date.now() }).pipe(observeOn(asapScheduler))
-    );
-
-    /**
-     * The next check, on entry into `node`: one interval later, or at once when the browser comes back online.
-     *
-     * @param node `connected` or `disconnected`.
-     * @returns One emission, when the next check is due.
-     */
-    const nextCheckDueFrom$ = (node: 'connected' | 'disconnected') =>
-        dataOnEntry$(state$, node).pipe(switchMap(() => merge(timer(probeIntervalMs), browserEvent$('online')).pipe(take(1))));
-
-    const machine = ConnectionProbeGraph.implement({
-        checkDue: {
-            $: () =>
-                merge(
-                    merge(dataOnEntry$(state$, 'unknown'), nextCheckDueFrom$('connected'), nextCheckDueFrom$('disconnected')).pipe(
-                        map((): TransportFailure | undefined => undefined)
-                    ),
-                    dataOnEntry$(state$, 'connected').pipe(
-                        switchMap(() => browserEvent$('offline')),
-                        map((): TransportFailure | undefined => ({ reason: 'The browser went offline.' }))
-                    )
-                ),
-            next: (transportFailure: TransportFailure | undefined) => ({ startedAt: Date.now(), transportFailure }),
-        },
-        checkPassed: {
-            $: () => probed$.pipe(filter(({ answered }) => answered)),
-            next: ({ at }: Probe) => ({ checkedAt: at }),
-        },
-        checkFailed: {
-            $: () => probed$.pipe(filter(({ answered }) => !answered)),
-            next: ({ at }: Probe) => ({ since: at, reason: `None of ${probeUrls.join(', ')} answered.`, code: undefined }),
-        },
+    const testCheck = (): ProbeCheck => ({
+        transportFailure: undefined,
+        check$: () =>
+            probe$(probeUrls, probeTimeoutMs).pipe(
+                map(({ answered, at }): ProbeCheckOutcome =>
+                    answered
+                        ? { passed: true, at }
+                        : { passed: false, at, reason: `None of ${probeUrls.join(', ')} answered.`, code: undefined }
+                )
+            ),
     });
-
-    const running = machine.close().start('unknown');
-    started$.next(running);
-    return running;
+    return startProbeMachine({
+        scheduled$: (state$) =>
+            state$.pipe(
+                switchMap((state) => {
+                    if (state.node === 'checking') return EMPTY;
+                    if (state.node === 'unknown') return of(testCheck());
+                    const due$ = merge(timer(probeIntervalMs), browserEvent$('online')).pipe(take(1), map(testCheck));
+                    if (state.node !== 'connected') return due$;
+                    const wentOffline$ = browserEvent$('offline').pipe(map(() => transportFailureCheck({ reason: 'The browser went offline.' })));
+                    return merge(due$, wentOffline$).pipe(take(1));
+                })
+            ),
+        forced: testCheck,
+    });
 }
 
 /** The fallback loop's running probe. */

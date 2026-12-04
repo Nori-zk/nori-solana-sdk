@@ -4,17 +4,12 @@ import {
     type KeyTransitionStageMessageTypes,
     type WebSocketServiceTopicSubscriptionMessage,
 } from '@nori-zk/pts-types';
-import { filter, map, type Observable, share, shareReplay } from 'rxjs';
-import { type ReconnectingWebSocketSubject } from '../connection/websocket.js';
+import { catchError, EMPTY, filter, map, type Observable, share, shareReplay, switchMap, throwError } from 'rxjs';
+import { type SeatedSubscriptionEvent, SeatPoolReleasedError } from '../connection/websocketSeatPool.js';
+import { type NoriTopic, type NoriWebsocket } from './noriWebsocket.js';
 
-/** A topic Nori's websocket server publishes. */
-type NoriTopic = WebSocketServiceTopicSubscriptionMessage['topic'];
-
-/** Each socket's topic streams, one per topic, so listeners share one server subscription. */
-const topicsBySocket = new WeakMap<
-    ReconnectingWebSocketSubject<unknown>,
-    Map<NoriTopic, Observable<WebSocketServiceTopicSubscriptionMessage>>
->();
+/** Each Nori websocket's topic streams, one per topic, so listeners share one server subscription. */
+const topicsBySocket = new WeakMap<NoriWebsocket, Map<NoriTopic, Observable<WebSocketServiceTopicSubscriptionMessage>>>();
 
 /** The topics the server sends its current value on when one subscribes; every other topic is live only. */
 const TOPICS_WITH_CURRENT_VALUE: ReadonlySet<NoriTopic> = new Set<NoriTopic>([
@@ -24,40 +19,44 @@ const TOPICS_WITH_CURRENT_VALUE: ReadonlySet<NoriTopic> = new Set<NoriTopic>([
 ]);
 
 /**
- * Returns an observable emitting one topic's messages. The topic is
- * subscribed on the server while anyone listens, through `multiplex`: again
- * every time the socket opens, and unsubscribed when the last listener stops.
- * Every listener shares the one server subscription; on a topic the server
- * sends its current value for, a listener joining later gets the latest
- * message the first listener received.
+ * Returns an observable emitting one topic's messages. The topic goes
+ * through the seat pool of the URL Nori's websocket connects to, asked for by
+ * the websocket's own connection machine, which owns the topics the
+ * connections share: the pool subscribes it on the server on every socket
+ * that comes to serve while anyone listens, and unsubscribes it when the last
+ * listener stops. Nori's websocket is the only way to its topics, so each
+ * asks for an `only` seat. When the websocket moves to another URL, the topic
+ * is asked of that URL's pool. Every listener shares the one server
+ * subscription; on a topic the server sends its current value for, a
+ * listener joining later gets the latest message the first listener received.
  *
- * @param noriSocket Nori's reconnecting websocket.
+ * @param nori Nori's websocket.
  * @param topic The topic.
  * @returns Observable emitting the topic's messages.
  */
-const getTopic$ = (noriSocket: ReconnectingWebSocketSubject<unknown>, topic: NoriTopic) => {
-    let topics = topicsBySocket.get(noriSocket);
+const getTopic$ = (nori: NoriWebsocket, topic: NoriTopic) => {
+    let topics = topicsBySocket.get(nori);
     if (topics === undefined) {
         topics = new Map();
-        topicsBySocket.set(noriSocket, topics);
+        topicsBySocket.set(nori, topics);
     }
     let topic$ = topics.get(topic);
     if (topic$ === undefined) {
-        topic$ = noriSocket
-            .multiplex<WebSocketServiceTopicSubscriptionMessage>(
-                () => ({ method: 'subscribe', topic }),
-                () => ({ method: 'unsubscribe', topic }),
-                (message) =>
-                    typeof message === 'object' &&
-                    message !== null &&
-                    'topic' in message &&
-                    message.topic === topic
-            )
+        topic$ = nori.socket.url$
             .pipe(
-                TOPICS_WITH_CURRENT_VALUE.has(topic)
-                    ? shareReplay({ bufferSize: 1, refCount: true })
-                    : share()
-            );
+                switchMap((url) =>
+                    nori
+                        .clientOf(url, nori)
+                        .topic$<WebSocketServiceTopicSubscriptionMessage>(topic, 'only')
+                        .pipe(catchError((error: unknown) => (error instanceof SeatPoolReleasedError ? EMPTY : throwError(() => error))))
+                ),
+                filter(
+                    (event): event is Extract<SeatedSubscriptionEvent<WebSocketServiceTopicSubscriptionMessage>, { kind: 'received' }> =>
+                        event.kind === 'received'
+                ),
+                map(({ event }) => event)
+            )
+            .pipe(TOPICS_WITH_CURRENT_VALUE.has(topic) ? shareReplay({ bufferSize: 1, refCount: true }) : share());
         topics.set(topic, topic$);
     }
     return topic$;
@@ -75,12 +74,12 @@ const getTopic$ = (noriSocket: ReconnectingWebSocketSubject<unknown>, topic: Nor
  *
  * The stream is shared and replays the latest state to every subscriber.
  *
- * @param noriSocket Nori's reconnecting websocket.
+ * @param nori Nori's websocket.
  * @returns Observable emitting bridge state updates.
  */
-export const bridgeStateTopic$ = (noriSocket: ReconnectingWebSocketSubject<unknown>) =>
+export const bridgeStateTopic$ = (nori: NoriWebsocket) =>
     (
-        getTopic$(noriSocket, 'state.bridge').pipe(
+        getTopic$(nori,'state.bridge').pipe(
             // Suppress events when the state is 'unknown'
             filter(
                 (message) =>
@@ -114,11 +113,11 @@ export const bridgeStateTopic$ = (noriSocket: ReconnectingWebSocketSubject<unkno
  *
  * The stream is shared and replays the latest timings to every subscriber.
  *
- * @param noriSocket Nori's reconnecting websocket.
+ * @param nori Nori's websocket.
  * @returns Observable emitting transition timing updates.
  */
-export const bridgeTimingsTopic$ = (noriSocket: ReconnectingWebSocketSubject<unknown>) =>
-    getTopic$(noriSocket, 'timings.notices.transition').pipe(
+export const bridgeTimingsTopic$ = (nori: NoriWebsocket) =>
+    getTopic$(nori,'timings.notices.transition').pipe(
         filter(
             (message): message is Extract<
                 WebSocketServiceTopicSubscriptionMessage,
@@ -137,12 +136,12 @@ export const bridgeTimingsTopic$ = (noriSocket: ReconnectingWebSocketSubject<unk
  * Emits the latest known finality slot and block number from the Ethereum network.
  * The stream is shared and replays the latest state to every subscriber.
  *
- * @param noriSocket Nori's reconnecting websocket.
+ * @param nori Nori's websocket.
  * @returns Observable emitting Ethereum finality state updates.
  */
-export const ethStateTopic$ = (noriSocket: ReconnectingWebSocketSubject<unknown>) =>
+export const ethStateTopic$ = (nori: NoriWebsocket) =>
     (
-        getTopic$(noriSocket, 'state.eth').pipe(
+        getTopic$(nori,'state.eth').pipe(
             // Suppress events when the state is 'unknown'
             filter(
                 (message) =>
@@ -160,18 +159,18 @@ export const ethStateTopic$ = (noriSocket: ReconnectingWebSocketSubject<unknown>
  * Returns an observable emitting the prover pipeline's transition notices,
  * as they happen (`notices.transition.*`).
  *
- * @param noriSocket Nori's reconnecting websocket.
+ * @param nori Nori's websocket.
  * @returns Observable emitting each transition notice.
  */
-export const transitionNoticesTopic$ = (noriSocket: ReconnectingWebSocketSubject<unknown>) =>
-    getTopic$(noriSocket, 'notices.transition.*') as Observable<AllTransitionNoticeMessages>;
+export const transitionNoticesTopic$ = (nori: NoriWebsocket) =>
+    getTopic$(nori,'notices.transition.*') as Observable<AllTransitionNoticeMessages>;
 
 /**
  * Returns an observable emitting Nori's services starting and heartbeating
  * (`notices.system.*`).
  *
- * @param noriSocket Nori's reconnecting websocket.
+ * @param nori Nori's websocket.
  * @returns Observable emitting each system notice.
  */
-export const systemNoticesTopic$ = (noriSocket: ReconnectingWebSocketSubject<unknown>) =>
-    getTopic$(noriSocket, 'notices.system.*') as Observable<AllSystemNoticeMessages>;
+export const systemNoticesTopic$ = (nori: NoriWebsocket) =>
+    getTopic$(nori,'notices.system.*') as Observable<AllSystemNoticeMessages>;

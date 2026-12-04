@@ -13,7 +13,11 @@ import {
     take,
     timer,
 } from 'rxjs';
-import { type ProofRequestConnections, unusableRpcConnections$ } from '../proofRequest/connectedRead.js';
+import {
+    type ProofRequestConnections,
+    rpcDependencyBecameUnavailable$,
+    unavailableRpcDependencies$,
+} from '../proofRequest/connectedRead.js';
 import { type BridgeUpdate } from '../rpc/solana/bridgeUpdates.js';
 import { atNode, dataOnEntry$, stateOf$, type StartedMachine } from '../utils/machines.js';
 import { OperatorGraph, type OperatorState } from './operator.js';
@@ -212,13 +216,16 @@ export function createOperatorMachine(
             next: () => ({}),
         },
         rpcDependencyBecameUnavailable: {
-            // Placeholder until the connection probes report which RPC connections are usable.
-            $: () => unusableRpcConnections$(connections, ['solana']),
-            next: () => ({}),
+            $: () => rpcDependencyBecameUnavailable$(connections, ['solana']),
+            next: () => ({ unavailableRpcDependencies$: unavailableRpcDependencies$(connections, ['solana']) }),
         },
     });
 
-    const running = machine.close().start('undetermined');
+    const running = machine
+        .close()
+        .start('undetermined', undefined, {
+            undetermined: { unavailableRpcDependencies$: unavailableRpcDependencies$(connections, ['solana']) },
+        });
     started$.next(running);
     return running;
 }

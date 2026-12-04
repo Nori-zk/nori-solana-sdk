@@ -2,6 +2,7 @@ import { type ResolveNodeData } from '@yaw-rx/ystate';
 import { dataLength, type Interface, isError, type Signer } from 'ethers';
 import { catchError, defer, filter, map, type Observable, of, switchMap, take, withLatestFrom } from 'rxjs';
 import { type ConnectedReadClients, type ProofRequestConnections, type RpcConnection } from '../proofRequest/connectedRead.js';
+import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
 import { changesOf$, createChainChangesMachine } from '../rpc/connection/chainChanges.impl.js';
 import { type ReadThroughConnectionsRead } from '../rpc/connection/readThroughConnections.impl.js';
 import { type EthereumTransactionReceipt } from '../rpc/eth/transactionReceipt.js';
@@ -53,10 +54,18 @@ const followOf = (sent: SentTransaction): TransactionFollow => ({ ...sent, nonce
  *
  * @param connections The Ethereum and Solana chains, with their running connectivity machines.
  * @param droppedAfterBlocks Blocks the node may not know it before it counts as dropped.
- * @returns The `read`, `refreshOn`, `arrivedElsewhere`, `needs` and `owns` of `startReadThroughConnectionsMachine`.
+ * @param transportSupport Which transports the reads following it and their new-block trigger may go through, and
+ *   which first (default: any transport in the configurer's order). The send itself goes through what sends it.
+ * @returns The `read`, `refreshOn`, `arrivedElsewhere`, `needs`, `transportSupport` and `owns` of
+ *   `startReadThroughConnectionsMachine`.
+ * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
-export const sentTransactionRead = (connections: ProofRequestConnections, droppedAfterBlocks = DROPPED_AFTER_BLOCKS) => {
-    const newBlocks = createChainChangesMachine(connections.ethereum);
+export const sentTransactionRead = (
+    connections: ProofRequestConnections,
+    droppedAfterBlocks = DROPPED_AFTER_BLOCKS,
+    transportSupport: ApiMethodTransportSupport = 'any'
+) => {
+    const newBlocks = createChainChangesMachine(connections.ethereum, undefined, transportSupport);
     return {
         read: (clients: ConnectedReadClients, sent: SentTransaction) =>
             clients.ethereum((provider) => transactionFollow$(provider, followOf(sent))).pipe(
@@ -75,6 +84,7 @@ export const sentTransactionRead = (connections: ProofRequestConnections, droppe
         arrivedElsewhere: (sent: SentTransaction) =>
             mined(sent) || replaced(followOf(sent)) || dropped(followOf(sent), droppedAfterBlocks),
         needs: ['ethereum' as const],
+        transportSupport,
         owns: [newBlocks],
         droppedAfterBlocks,
     };

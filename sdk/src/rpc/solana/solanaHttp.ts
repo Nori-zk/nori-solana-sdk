@@ -6,7 +6,7 @@ import {
     type RpcTransport,
     SOLANA_ERROR__RPC__TRANSPORT_HTTP_ERROR,
 } from '@solana/kit';
-import { defer, filter, finalize, from, map, type Observable, of, Subject, switchMap } from 'rxjs';
+import { defer, filter, finalize, from, type Observable, Subject } from 'rxjs';
 import { SOLANA_NETWORKS } from '../../chains/solana.const.js';
 import { atNode } from '../../utils/machines.js';
 import {
@@ -17,7 +17,6 @@ import {
 } from '../connection/httpGrants.js';
 import { type HealthCheckTimings, resolveHealthCheckTimings } from '../connection/healthCheckTimings.js';
 import { type HttpConnectionState } from '../connection/httpConnection.js';
-import { type HealthCheck } from '../connection/connection.impl.js';
 import { httpConnection } from '../connection/httpConnection.impl.js';
 import { type NetworkMachine } from '../connection/network.impl.js';
 import { SolanaRpcTransportError } from './errors.js';
@@ -49,7 +48,7 @@ export type SolanaCluster = keyof typeof PUBLIC_SOLANA_CLUSTERS;
  * - any other cluster (e.g. a local validator), through `rpcUrls`, checked
  *   against its `expectedGenesisHash`.
  *
- * With several endpoints, a failed health check moves on to the next one.
+ * With several endpoints, a failed check moves on to the next one.
  */
 export type SolanaHttpOptions = HealthCheckTimings &
     (
@@ -57,13 +56,8 @@ export type SolanaHttpOptions = HealthCheckTimings &
         | { rpcUrls: string[]; expectedGenesisHash: string }
     );
 
-/** What a passing health check of a Solana RPC node found: its latest finalized slot. */
-export interface SolanaHealth {
-    slot: bigint;
-}
-
 /** The Solana HTTP connection's state: a node of the HTTP connection graph and its data. */
-export type SolanaHttpConnectionState = HttpConnectionState<SolanaHealth>;
+export type SolanaHttpConnectionState = HttpConnectionState;
 
 /**
  * The default HTTP transport for `rpcUrl`, its requests failing with
@@ -185,56 +179,44 @@ const retryAfterMs = (outcome: RequestResult<unknown>): number | undefined =>
         ? retryAfterMsOf(outcome.failed.context.headers.get('retry-after'))
         : undefined;
 
+/**
+ * Whether a request reached a Solana RPC node: an answer did, and so did an
+ * HTTP error response, which kit raises as a `SolanaError` carrying its
+ * status; any other failure (the network, a timeout) did not.
+ *
+ * @param outcome How the request came back.
+ * @returns `true` when the node answered.
+ */
+const reachedEndpoint = (outcome: RequestResult<unknown>): boolean =>
+    'answered' in outcome || isSolanaError(outcome.failed, SOLANA_ERROR__RPC__TRANSPORT_HTTP_ERROR);
+
 /** The Solana RPC reads go through. */
 export type SolanaRpc = ReturnType<typeof createSolanaRpc>;
 
 /**
- * A Solana RPC node's health check: its cluster by genesis hash, then, on
- * the expected cluster, its latest finalized slot.
+ * The chain of a Solana RPC URL: its genesis hash.
  *
- * @param rpc The node's RPC.
- * @param expectedGenesisHash The cluster it should serve.
- * @param url What is checked, for the result.
- * @returns What the check found, once; errors when it cannot be reached.
+ * @param rpc The RPC URL's RPC.
+ * @returns The genesis hash, once; errors when it cannot be reached.
  */
-const clusterHealthCheck$ = (
-    rpc: SolanaRpc,
-    expectedGenesisHash: string,
-    url: string
-): Observable<Exclude<HealthCheck<SolanaHealth>, { outcome: 'failed' }>> =>
-    solanaRpcRead$((abortSignal) => rpc.getGenesisHash().send({ abortSignal }), 'Failed to read the genesis hash.').pipe(
-        switchMap((genesisHash) =>
-            genesisHash !== expectedGenesisHash
-                ? of({ outcome: 'onOtherNetwork' as const, url, found: genesisHash, expected: expectedGenesisHash })
-                : solanaRpcRead$(
-                      (abortSignal) => rpc.getSlot({ commitment: 'finalized' }).send({ abortSignal }),
-                      'Failed to read the finalized slot.'
-                  ).pipe(
-                      map((slot) => ({
-                          outcome: 'onExpectedNetwork' as const,
-                          url,
-                          health: { slot },
-                          checkedAt: Date.now(),
-                      }))
-                  )
-        )
-    );
+const genesisHash$ = (rpc: SolanaRpc): Observable<string> =>
+    solanaRpcRead$((abortSignal) => rpc.getGenesisHash().send({ abortSignal }), 'Failed to read the genesis hash.');
 
 /**
  * Opens the Solana RPC endpoints reads go through and runs their HTTP
  * connection machine. Solana wallets do not serve reads, so reads always go
  * through an RPC node: the cluster's public endpoint, unless the app gives
- * its own. The health check reads the genesis hash (the cluster) and the
- * latest finalized slot. Every request times out, so one to a node that
- * stopped answering fails instead of hanging.
+ * its own. The connection's chain is the genesis hash of the RPC URL it is
+ * on. Every request times out, so one to a node that stopped answering
+ * fails instead of hanging.
  *
  * @param options The cluster and endpoints, and timings.
  * @param network The running network machine the connection follows.
  * @returns
  *   - `connection`: the running HTTP connection machine; `ready` names the URL that passed its check.
+ *   - `connectionProbe`: its running probe.
  *   - `rpcOf(url, subscriber)`: the RPC of one of its URLs, every request of which takes the subscriber's turn.
  *   - `load$`: each second's count of the requests to its endpoints, and the rate after it.
- *   - `reportReadFailed()`: tells the machine a request failed to reach the node.
  *   - `close()`: moves the machine to `closed`.
  */
 export function solanaHttp(options: SolanaHttpOptions, network: NetworkMachine) {
@@ -248,29 +230,30 @@ export function solanaHttp(options: SolanaHttpOptions, network: NetworkMachine) 
     if (rpcUrls.length === 0) throw new RangeError('At least one Solana RPC URL is needed.');
 
     const { requestTimeoutMs } = resolveHealthCheckTimings(options);
-    const readFailed$ = new Subject<void>();
     const close$ = new Subject<void>();
 
-    const connection = httpConnection<SolanaHealth, SolanaRpc>({
+    const connection = httpConnection<SolanaRpc>({
         ...options,
         urls: rpcUrls,
         transport: {
             clientOn: (url, send$) => createSolanaRpc(url, requestTimeoutMs, send$),
             turnedAway,
             retryAfterMs,
+            reachedEndpoint,
         },
-        checkHealth: (rpc, url) => clusterHealthCheck$(rpc, expectedGenesisHash, url),
+        expectedChain: expectedGenesisHash,
+        askChain: genesisHash$,
         networkWentOffline$: network.state$.pipe(filter(atNode('offline'))),
         networkCameOnline$: network.state$.pipe(filter(atNode('online'))),
-        readFailed$,
         close$,
     });
 
     return {
         connection,
+        /** The connection's checks, each one shown as it happens. */
+        connectionProbe: connection.connectionProbe,
         rpcOf: connection.clientOf,
         load$: connection.load$,
-        reportReadFailed: () => readFailed$.next(),
         close: () => close$.next(),
     };
 }

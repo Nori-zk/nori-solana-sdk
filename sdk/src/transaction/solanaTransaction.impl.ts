@@ -39,6 +39,7 @@ import {
 import { TOKEN_PROGRAM_ADDRESS } from '../program/programs/token.js';
 import * as tokenErrors from '../program/errors/token.js';
 import { type ConnectedReadClients, type ProofRequestConnections, type RpcConnection } from '../proofRequest/connectedRead.js';
+import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
 import { ConnectionNotReadyError } from '../rpc/connection/connectionNotReady.js';
 import { forSolana$, type Solana, solanaSubscriptionsOf } from '../rpc/connection/connections.js';
 import { type ReadRetryBackoff, type ReadThroughConnectionsRead } from '../rpc/connection/readThroughConnections.impl.js';
@@ -94,6 +95,12 @@ export interface SolanaTransactionMachineOptions {
     commitment?: Commitment;
     /** How long a failed read waits before reading again. */
     backoff?: ReadRetryBackoff;
+    /**
+     * Which transports the reads following the sent transaction and their
+     * signature trigger may go through, and which first (default: any
+     * transport). The send goes through what sends it.
+     */
+    transportSupport?: ApiMethodTransportSupport;
 }
 
 /**
@@ -147,9 +154,17 @@ const refusalOf = (error: unknown, instructions: InstructionToSend[], errorNames
  *
  * @param connections The Ethereum and Solana chains, with their running connectivity machines.
  * @param commitment The commitment it is followed to.
- * @returns The `read`, `refreshOn`, `arrivedElsewhere`, `needs` and `owns` of `startReadThroughConnectionsMachine`, and `startedAs`.
+ * @param transportSupport Which transports the reads following it and their signature trigger may go through, and
+ *   which first (default: any transport). The send itself goes through what sends it.
+ * @returns The `read`, `refreshOn`, `arrivedElsewhere`, `needs`, `transportSupport` and `owns` of
+ *   `startReadThroughConnectionsMachine`, and `startedAs`.
+ * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
-export const sentSolanaTransactionRead = (connections: ProofRequestConnections, commitment: Commitment) => {
+export const sentSolanaTransactionRead = (
+    connections: ProofRequestConnections,
+    commitment: Commitment,
+    transportSupport: ApiMethodTransportSupport = 'any'
+) => {
     const started$ = new ReplaySubject<{ state$: Observable<{ node: string; data: unknown }> }>(1);
     // The signature the machine sent last, as it enters `loading` with it.
     const sentSignature$ = started$.pipe(
@@ -160,8 +175,8 @@ export const sentSolanaTransactionRead = (connections: ProofRequestConnections, 
         distinctUntilChanged(),
         map(signatureOf)
     );
-    const signatureReached = createSolanaChangesMachine(connections.solana, { signature: sentSignature$, commitment });
-    const { pollIntervalMs } = solanaSubscriptionsOf(connections.solana);
+    const signatureReached = createSolanaChangesMachine(connections.solana, { signature: sentSignature$, commitment }, transportSupport);
+    const { pollIntervalMs } = solanaSubscriptionsOf(connections.solana, transportSupport);
     return {
         read: (clients: ConnectedReadClients, sent: SentSolanaTransaction) =>
             clients
@@ -172,6 +187,7 @@ export const sentSolanaTransactionRead = (connections: ProofRequestConnections, 
         arrivedElsewhere: (sent: SentSolanaTransaction) =>
             (sent.status !== undefined && reached(sent.status, commitment)) || expired(sent),
         needs: ['solana' as const],
+        transportSupport,
         owns: [signatureReached],
         startedAs: (machine: { state$: Observable<{ node: string; data: unknown }> }) => started$.next(machine),
     };

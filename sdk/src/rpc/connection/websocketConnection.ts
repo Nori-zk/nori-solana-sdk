@@ -20,15 +20,16 @@ const socketEdges = {
 /**
  * The node and edges for a websocket over its endpoint's limit:
  * `overwhelmed`, an unstable state, which still serves the subscriptions on
- * the socket.
+ * the socket. Whether it is over the limit is the seat pool's of the URL the
+ * socket connects to: from each cut until the quiet window passes without
+ * another, and while a warning about `only` subscriptions the endpoint will
+ * not carry stands.
  *
- * - From `ready` when the endpoint indicates too many subscriptions on a
- *   socket that stays up (`becameOverwhelmed`).
- * - From `connecting` when reconnecting with one subscription fewer, after
- *   the socket closed without a reason while the internet was working
- *   (`reconnectedWithFewerSubscriptions`).
- * - Back to `ready` once the reduced set of subscriptions is in place on the
- *   socket (`relieved`).
+ * - From `ready` when the pool says so (`becameOverwhelmed`).
+ * - From `connecting` when the check finds the expected network while the
+ *   pool says so, as after a socket the endpoint cut, reconnected with fewer
+ *   subscriptions (`reconnectedWithFewerSubscriptions`).
+ * - Back to `ready` once the pool says it no longer is (`relieved`).
  * - As from `ready`, a failed read checks again, going offline pauses it,
  *   closing ends it, and the socket dropping waits to retry.
  */
@@ -92,15 +93,3 @@ export type WebSocketConnectionState = StateUnion<typeof WebSocketConnectionGrap
 
 /** A network-checked websocket connection's state: a node of the graph and its data. */
 export type WebSocketConnectionWithWrongNetworkState = StateUnion<typeof WebSocketConnectionWithWrongNetworkGraph.nodes>;
-
-// /** @deprecated `WebSocketConnectionGraph`. */
-// export const RateLimitedWebSocketGraph = WebSocketConnectionGraph;
-//
-// /** @deprecated `WebSocketConnectionState`. */
-// export type RateLimitedWebSocketState = WebSocketConnectionState;
-//
-// /** @deprecated `WebSocketConnectionWithWrongNetworkGraph`. */
-// export const RateLimitedWebSocketWithWrongNetworkGraph = WebSocketConnectionWithWrongNetworkGraph;
-//
-// /** @deprecated `WebSocketConnectionWithWrongNetworkState`. */
-// export type RateLimitedWebSocketWithWrongNetworkState = WebSocketConnectionWithWrongNetworkState;

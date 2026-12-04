@@ -81,7 +81,7 @@ const isStage = (name: string): name is NoriBridgeInfraStage =>
  *   - `close()`: stops following.
  */
 export function startNoriBridgeInfraTransitions(nori: NoriWebsocket) {
-    const notices$ = transitionNoticesTopic$(nori.socket);
+    const notices$ = transitionNoticesTopic$(nori);
 
     const state$ = notices$.pipe(
         filter(isNode),
@@ -93,7 +93,7 @@ export function startNoriBridgeInfraTransitions(nori: NoriWebsocket) {
     );
     const stage$ = merge(
         // The current stage, with the time already spent in it.
-        bridgeStateTopic$(nori.socket).pipe(
+        bridgeStateTopic$(nori).pipe(
             filter(({ stage_name }) => isStage(stage_name)),
             map(
                 ({ stage_name, elapsed_sec }): NoriBridgeInfraStageSince => ({

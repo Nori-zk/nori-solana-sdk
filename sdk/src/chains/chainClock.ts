@@ -1,0 +1,149 @@
+import { define, type StateUnion } from '@yaw-rx/ystate';
+import { readThroughConnectionsOf } from '../rpc/connection/readThroughConnections.js';
+
+/**
+ * One sample of a chain's position that the clock fits its estimate to: the
+ * chain's slot or block, and the moment on our clock it was read at, midway
+ * between the request going out and its answer coming back.
+ */
+export type ChainClockFittedSample = { position: number; at: number };
+
+/**
+ * The estimate every live node of the clock carries: a straight line through
+ * the samples, fitted by least squares, that says which slot or block the
+ * chain is at for any moment on our clock, and how far that may be off.
+ *
+ * The line is `meanPosition + positionsPerMs * (now - meanAt)`. How far it
+ * may be off at `now`, in slots or blocks, is the line's own uncertainty
+ * there, `residualSd * sqrt(1 / samples.length + (now - meanAt)^2 / spreadOfSampleTimes)`,
+ * plus half the shortest round trip in slots or blocks, which bounds when
+ * each sample was read. Every sample that agrees with the line adds to it,
+ * so the uncertainty shrinks and the samples come further apart.
+ */
+const estimate = {
+    /** The samples the line is fitted to, oldest first. */
+    samples: [] as ChainClockFittedSample[],
+    /** The round trips of the latest samples, in ms, the ones set aside included. */
+    roundTripsMs: [] as number[],
+    /** A sample the line could not explain, set aside; a second one in a row restarts the line from the two. */
+    setAside: undefined as ChainClockFittedSample | undefined,
+    /** The mean of the samples' moments on our clock. */
+    meanAt: undefined as number | undefined,
+    /** The mean of the samples' positions. */
+    meanPosition: undefined as number | undefined,
+    /** The chain's slots or blocks per ms of our clock: the line's slope. */
+    positionsPerMs: undefined as number | undefined,
+    /** The spread of the samples' moments: the sum of their squared distances from `meanAt`, in ms². */
+    spreadOfSampleTimes: undefined as number | undefined,
+    /** How far the samples fall from the line, as a standard deviation in slots or blocks. */
+    residualSd: undefined as number | undefined,
+    /** Every sample that landed, set aside or not. */
+    samplesTaken: 0,
+    /** Samples that failed since the last one that landed; the sample retries by itself. */
+    failedSamples: 0,
+    /** What the last failed sample said. */
+    error: '',
+};
+
+/**
+ * A chain's clock: which slot or block the chain is at, on our clock, kept
+ * by sampling the chain rather than by being pushed every slot or block. It
+ * synchronises the chain's time with ours, so a subscription's lag (the
+ * chain's current slot or block past the one its newest push is about) can
+ * be measured. The tick length (400 ms on Solana, 12 s on Ethereum) changes
+ * only the numbers.
+ *
+ * Each sample is a machine of its own (`ChainClockSampleGraph`), read
+ * through the chain's connections. The time to the next sample is worked out
+ * after each one: it grows while the samples agree with the line and
+ * shrinks when one does not, between 500 ms and 60 s.
+ *
+ * - `unsynced`: the chain's rate is not known yet: fewer than two samples,
+ *   at least 2 s apart, agree on it.
+ * - `tracking`: the line says where the chain is within 2 slots or blocks.
+ *   Each sample that agrees with it adds to it (`sampledWhileTracking`). A
+ *   sample it cannot explain is set aside; a second in a row restarts the
+ *   line from the two, or from nothing when they are too close to give a
+ *   rate (`estimateRestartedWhileTracking`).
+ * - `stale`: the line is kept, but no sample confirmed it before it grew
+ *   past 2 slots or blocks, or the connection was lost since. It still
+ *   answers, and says how far off it may be; a sample brings it back
+ *   (`recovered`).
+ * - `waitingForConnection`: the sample waits for the chain's connection,
+ *   named in `waitingOn`. The line is kept; once the connection is back the
+ *   clock is `stale` until the sample lands, or `unsynced` when it had no
+ *   rate.
+ * - A failed sample is recorded in `failedSamples` and `error`; it retries
+ *   by itself and leaves the clock in its node.
+ * - `closed` is terminal.
+ */
+export const ChainClockGraph = define({
+    nodes: {
+        unsynced: { ...estimate },
+        tracking: { ...estimate },
+        stale: { ...estimate },
+        waitingForConnection: { ...estimate, waitingOn: [] as string[] },
+        closed: {},
+    },
+    edges: {
+        sampledWhileUnsynced: { from: 'unsynced', to: 'unsynced', on: 'sampleLeftRateUnknown.next' },
+        synced: { from: 'unsynced', to: 'tracking', on: 'sampleGaveRate.next' },
+        sampleSetAsideWhileUnsynced: { from: 'unsynced', to: 'unsynced', on: 'sampleSetAside.next' },
+        sampleFailedWhileUnsynced: { from: 'unsynced', to: 'unsynced', on: 'sampleFailed.next' },
+        connectionLostWhileUnsynced: { from: 'unsynced', to: 'waitingForConnection', on: 'connectionLost.next' },
+
+        sampledWhileTracking: { from: 'tracking', to: 'tracking', on: 'sampleGaveRate.next' },
+        estimateRestartedWhileTracking: { from: 'tracking', to: 'unsynced', on: 'sampleLeftRateUnknown.next' },
+        sampleSetAsideWhileTracking: { from: 'tracking', to: 'tracking', on: 'sampleSetAside.next' },
+        sampleFailedWhileTracking: { from: 'tracking', to: 'tracking', on: 'sampleFailed.next' },
+        bandExpired: { from: 'tracking', to: 'stale', on: 'bandPastTolerance.next' },
+        connectionLostWhileTracking: { from: 'tracking', to: 'waitingForConnection', on: 'connectionLost.next' },
+
+        recovered: { from: 'stale', to: 'tracking', on: 'sampleGaveRate.next' },
+        estimateRestartedWhileStale: { from: 'stale', to: 'unsynced', on: 'sampleLeftRateUnknown.next' },
+        sampleSetAsideWhileStale: { from: 'stale', to: 'stale', on: 'sampleSetAside.next' },
+        sampleFailedWhileStale: { from: 'stale', to: 'stale', on: 'sampleFailed.next' },
+        connectionLostWhileStale: { from: 'stale', to: 'waitingForConnection', on: 'connectionLost.next' },
+
+        connectionsChangedWhileWaiting: {
+            from: 'waitingForConnection',
+            to: 'waitingForConnection',
+            on: 'connectionsChanged.next',
+        },
+        connectionRestoredWithRateKnown: {
+            from: 'waitingForConnection',
+            to: 'stale',
+            on: 'connectionRestoredWithRateKnown.next',
+        },
+        connectionRestoredWithRateUnknown: {
+            from: 'waitingForConnection',
+            to: 'unsynced',
+            on: 'connectionRestoredWithRateUnknown.next',
+        },
+
+        closedWhileUnsynced: { from: 'unsynced', to: 'closed', on: 'close.next' },
+        closedWhileTracking: { from: 'tracking', to: 'closed', on: 'close.next' },
+        closedWhileStale: { from: 'stale', to: 'closed', on: 'close.next' },
+        closedWhileWaitingForConnection: { from: 'waitingForConnection', to: 'closed', on: 'close.next' },
+    },
+});
+
+/** The clock's state: a node of the graph and its data. */
+export type ChainClockState = StateUnion<typeof ChainClockGraph.nodes>;
+
+/**
+ * One sample of a chain's clock, read through the chain's connections
+ * (`readThroughConnectionsOf`) once: the slot or block the chain's node
+ * answered with, and the moments on our clock the request went out and the
+ * answer came back. `position` is `undefined` until read.
+ */
+export const ChainClockSampleGraph = define(
+    readThroughConnectionsOf({
+        position: undefined as number | undefined,
+        sentAt: 0,
+        receivedAt: 0,
+    })
+);
+
+/** A clock sample's state: a node of the graph and its data. */
+export type ChainClockSampleState = StateUnion<typeof ChainClockSampleGraph.nodes>;

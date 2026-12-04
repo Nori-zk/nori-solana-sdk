@@ -1,7 +1,12 @@
 import { type Address } from '@solana/kit';
 import { combineLatest, distinctUntilChanged, filter, map, ReplaySubject, scan, startWith, switchMap, take } from 'rxjs';
 import { TOKEN_PROGRAM_ADDRESS } from '../program/programs/token.js';
-import { bothReady$, type ProofRequestConnections, unusableRpcConnections$ } from '../proofRequest/connectedRead.js';
+import {
+    bothReady$,
+    type ProofRequestConnections,
+    rpcDependencyBecameUnavailable$,
+    unavailableRpcDependencies$,
+} from '../proofRequest/connectedRead.js';
 import { type BridgeUpdate, bridgeUpdateOf } from '../rpc/solana/bridgeUpdates.js';
 import { type createTransactionLogsMachine } from '../solana/transactionLogs.impl.js';
 import { atNode, dataOnEntry$, heldAcrossMoves, stateOf$, type StartedMachine } from '../utils/machines.js';
@@ -106,13 +111,21 @@ export function createRecentBridgeUpdatesMachine(
             next: (held) => held,
         },
         rpcDependencyBecameUnavailable: {
-            // Placeholder until the connection probes report which RPC connections are usable.
-            $: () => unusableRpcConnections$(connections, ['solana']),
-            next: (_unusable, _dest, held) => held,
+            $: () => rpcDependencyBecameUnavailable$(connections, ['solana']),
+            next: (_unavailable, _dest, held) => ({
+                ...held,
+                unavailableRpcDependencies$: unavailableRpcDependencies$(connections, ['solana']),
+            }),
         },
     });
 
-    const running = machine.close().start('undetermined');
+    const running = machine.close().start('undetermined', undefined, {
+        undetermined: {
+            updates: [],
+            historyEnded: false,
+            unavailableRpcDependencies$: unavailableRpcDependencies$(connections, ['solana']),
+        },
+    });
     started$.next(running);
     return running;
 }

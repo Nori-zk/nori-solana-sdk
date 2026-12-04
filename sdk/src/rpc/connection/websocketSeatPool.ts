@@ -20,6 +20,7 @@ import {
     of,
     pairwise,
     ReplaySubject,
+    retry,
     scan,
     share,
     shareReplay,
@@ -33,88 +34,156 @@ import {
     timer,
     withLatestFrom,
 } from 'rxjs';
-import { type TransportFailure } from './connectionCheck.js';
-import { type ConnectionProbeMachine } from './connectionProbe.impl.js';
-import { type ReconnectingWebSocketSubject } from './websocket.js';
+import { type ChannelClose, type ReceivedMessage } from './channel.js';
+import { type TransportFailure, transportFailureOfClose } from './probe/check.js';
+import { type ConnectionProbeMachine } from './probe/ConnectionProbeGraph.impl.js';
 
 /**
- * How much a subscription needs the socket: `wssOnly` must be pushed,
- * `preferWss` is pushed when the socket has room and polled when it has not,
- * `either` takes whatever room is left.
+ * How much a subscription needs a seat in the pool, from the API method's
+ * transport support for the pool's transport: `only` when the method takes
+ * pushes only through the transports it lists and this is one of them,
+ * `prefer` when it lists this transport first, and `any` otherwise.
  */
-export type SubscriptionMode = 'wssOnly' | 'preferWss' | 'either';
+export type SeatPriority = 'only' | 'prefer' | 'any';
 
-/** The order seats are given in: every `wssOnly` subscription first, then `preferWss`, then `either`. */
-const SEATING_ORDER: readonly SubscriptionMode[] = ['wssOnly', 'preferWss', 'either'];
+/** The order seats are given in: every `only` subscription first, then `prefer`, then `any`. */
+const SEATING_ORDER: readonly SeatPriority[] = ['only', 'prefer', 'any'];
 
 /**
- * How long the socket has to go without a cut before it counts as not cut
+ * How long the channel has to go without a cut before it counts as not cut
  * recently. Endpoints let a socket run 28 to 60 s before cutting it again
  * (WEBSOCKET-LIMITS.md), so the window is longer than that.
  */
 const QUIET_WINDOW_MS = 90_000;
 
-/** What one subscription brings on one socket: the endpoint accepting it there, then each push. */
+/** What one subscription brings on one session: the endpoint accepting it there, then each push. */
 export type SubscriptionEvent<TPush> = { kind: 'acknowledged' } | { kind: 'notification'; result: TPush };
 
-/** What the asker of a seat sees: whether it has a seat, as that changes, and while it has one, each push for its subscription. */
+/**
+ * What the asker of a seat sees: whether it has a seat, as that changes, and
+ * while it has one, the endpoint accepting its subscription on each session,
+ * each subscribe that failed without the endpoint refusing it (no answer in
+ * time, or a wallet error that is no refusal), after which it is not
+ * accepted until it is made again and acknowledged, and each push for it.
+ */
 export type SeatedSubscriptionEvent<TEvent> =
     | { kind: 'hasSeat' }
     | { kind: 'noSeat' }
+    | { kind: 'acknowledged' }
+    | { kind: 'unacknowledged' }
     | { kind: 'received'; event: TEvent };
 
 /**
+ * How long a subscribe that got no answer, or failed without the endpoint
+ * refusing it, waits before it is made again on the same session: doubling
+ * from the first wait to the longest.
+ */
+const UNANSWERED_FIRST_WAIT_MS = 1_000;
+const UNANSWERED_LONGEST_WAIT_MS = 30_000;
+
+/** Thrown when an endpoint (a node, a wallet) refuses a subscription, with the code it refused it with, if it gave one. */
+export class SubscriptionRefusedError extends Error {
+    /**
+     * @param message Why it was refused.
+     * @param code The code the endpoint refused it with, if it gave one.
+     */
+    constructor(
+        message: string,
+        readonly code?: number
+    ) {
+        super(message);
+        this.name = 'SubscriptionRefusedError';
+    }
+}
+
+/** Thrown to every asker of a pool once it is released: the channel moved on, and the asker asks the pool of where it went. */
+export class SeatPoolReleasedError extends Error {
+    /**
+     * @param reason Why the pool was released.
+     */
+    constructor(reason: string) {
+        super(reason);
+        this.name = 'SeatPoolReleasedError';
+    }
+}
+
+/**
  * How a client's subscriptions ask the pool for a seat, on the asking
- * machine's behalf. The subscription is made on the socket only while it
- * has a seat, and the pool makes it again on each socket that comes to serve.
+ * machine's behalf. The subscription is made on the channel only while it
+ * has a seat, and the pool makes it again on each session that comes to serve.
  */
 export type PooledSubscribe<TSubscription> = <TPush>(
     subscription: TSubscription,
-    mode: SubscriptionMode
+    priority: SeatPriority
 ) => Observable<SeatedSubscriptionEvent<TPush>>;
 
-/** Which constraint the endpoint cut us for: how many subscriptions we had on the socket, or how much they pushed. */
+/**
+ * A channel whose subscriptions a pool seats: a websocket, whose sessions
+ * are its sockets, or a wallet, whose sessions are each stretch it serves.
+ *
+ * @template TMessage What the channel receives.
+ */
+export interface PoolChannel<TMessage> {
+    /** What the channel connects to, as it changes: a websocket's URL, a wallet's uuid. */
+    url$: Observable<string>;
+    /** Each session's number, each time the channel comes to serve over it. */
+    serving$: Observable<number>;
+    /** Each session ending, and how; our own closes included. */
+    closes$: Observable<ChannelClose>;
+    /** Every message received. */
+    received$: Observable<ReceivedMessage<TMessage>>;
+}
+
+/** Which constraint the endpoint cut us for: how many subscriptions we had on the channel, or how much they pushed. */
 export type ConstraintExceeded = 'subscriptionCount' | 'pushes';
 
-/** What is measured on one socket's seat pool each second. */
-export interface WebSocketSeatPoolMetrics {
+/** What is measured on one pool each second. */
+export interface SeatPoolMetrics {
     /** The subscriptions asking for a seat. */
     seatRequests: number;
     /** The subscriptions with a seat. */
     subscriptionsWithASeat: number;
-    /** The subscriptions open on the socket: each one the endpoint accepted on it. */
-    socketSubscriptions: number;
-    /** The most subscriptions we put on the socket; `Infinity` before a cut sets one. */
+    /** The subscriptions open on the channel: each one the endpoint accepted on the session serving now. */
+    sessionSubscriptions: number;
+    /** The most subscriptions we put on the channel; `Infinity` before a cut sets one. */
     assumedMaxSubscriptionCount: number;
-    /** The pushes this second, from every subscription on the socket together. */
+    /** The pushes this second, from every subscription on the channel together. */
     pushesPerSecond: number;
+    /**
+     * The greatest lag among the subscriptions with a seat: how many slots
+     * or blocks the chain's current one is past the one its newest push is
+     * about. `undefined` until the chain's clock gives where the chain is,
+     * and for subscriptions whose pushes are about no slot or block.
+     */
+    greatestLag: bigint | undefined;
 }
 
-/** The `wssOnly` subscriptions the endpoint will not carry: the app will not work as it should. */
+/** The `only` subscriptions the endpoint will not carry: the app will not work as it should. */
 export interface SeatWarning {
-    /** The endpoint. */
+    /** The endpoint: a websocket's URL, a wallet's uuid. */
     url: string;
     /** Which constraint the endpoint cut us for. */
     constraintExceeded: ConstraintExceeded;
-    /** The machines whose `wssOnly` subscriptions the endpoint will not carry. */
+    /** The machines whose `only` subscriptions the endpoint will not carry. */
     machines: readonly RunningMachine[];
 }
 
-/** One subscription asking for a seat: what to subscribe to, its mode, the machine that asked, and its pushes per second. */
+/** One subscription asking for a seat: what to subscribe to, its priority, the machine that asked, and its pushes per second. */
 interface SeatRequest {
     subscription: unknown;
-    mode: SubscriptionMode;
+    priority: SeatPriority;
     machine: RunningMachine;
     pushesPerSecond$: Observable<number>;
 }
 
 /**
  * What happened to a subscription with a seat: the endpoint accepted it on
- * the socket, a push arrived for it, the endpoint refused it, or it came off
- * the socket.
+ * the session, a push arrived for it, the endpoint refused it, or it came
+ * off the channel.
  */
 type SubscriptionActivity =
     | { request: SeatRequest; acknowledged: true }
+    | { request: SeatRequest; unacknowledged: true }
     | { request: SeatRequest; received: unknown }
     | { request: SeatRequest; failed: unknown }
     | { request: SeatRequest; ended: true };
@@ -124,72 +193,71 @@ type Cut = { pushRates: readonly PushRate[] } & (
     | { constraintExceeded: 'subscriptionCount'; assumedMaxSubscriptionCount: number }
     | {
           constraintExceeded: 'pushes';
-          /** The subscription cut: the busiest `either`, or the busiest `preferWss` when no `either` is on the socket. */
+          /** The subscription cut: the busiest `any`, or the busiest `prefer` when no `any` is on the channel. */
           busiestSubscriptionCut: SeatRequest | undefined;
-          /** The `wssOnly` subscriptions the endpoint will not carry. They are never cut. */
-          wssOnlyNotCarried: readonly SeatRequest[];
+          /** The `only` subscriptions the endpoint will not carry. They are never cut. */
+          onlyNotCarried: readonly SeatRequest[];
       }
 );
 
-/** A subscription on the socket and its pushes per second. */
+/** A subscription on the channel and its pushes per second. */
 type PushRate = { request: SeatRequest; rate: number };
 
 /**
- * The busiest subscription among those given: the one with the most pushes per second, in one mode, or in any.
+ * The busiest subscription among those given: the one with the most pushes per second, at one priority, or at any.
  *
  * @param rates The subscriptions and their pushes per second.
- * @param mode The mode to look in; every mode when left out.
- * @returns The busiest, or `undefined` when none is in that mode.
+ * @param priority The priority to look at; every priority when left out.
+ * @returns The busiest, or `undefined` when none is at that priority.
  */
-const busiestOf = (rates: readonly PushRate[], mode?: SubscriptionMode): SeatRequest | undefined =>
+const busiestOf = (rates: readonly PushRate[], priority?: SeatPriority): SeatRequest | undefined =>
     rates
-        .filter(({ request }) => mode === undefined || request.mode === mode)
+        .filter(({ request }) => priority === undefined || request.priority === priority)
         .reduce<PushRate | undefined>((busiest, next) => (busiest === undefined || next.rate > busiest.rate ? next : busiest), undefined)
         ?.request;
 
 /**
  * The subscriptions with a seat:
  *
- * - A `wssOnly` subscription that has a seat keeps it, even when the assumed
+ * - An `only` subscription that has a seat keeps it, even when the assumed
  *   max subscription count goes down.
- * - The seats left under the count go to the other `wssOnly` ones first, in
- *   the order asked, then `preferWss`, then `either`, leaving out the busiest
- *   subscriptions moved to http. A `wssOnly` that asks when the seats are
- *   full gets none.
- * - `preferWss` and `either` are each ordered from the lightest to the
- *   heaviest by their pushes per second at the cuts. So when the count goes
- *   down, the heaviest `either` loses its seat first, then the heaviest
- *   `preferWss`.
- * - A subscription that has not been on the socket at a cut has no pushes
- *   recorded. It goes after the others in its mode, so it never takes the
+ * - The seats left under the count go to the other `only` ones first, in the
+ *   order asked, then `prefer`, then `any`, leaving out the busiest
+ *   subscriptions moved off the channel. An `only` that asks when the seats
+ *   are full gets none.
+ * - `prefer` and `any` are each ordered from the lightest to the heaviest by
+ *   their pushes per second at the cuts. So when the count goes down, the
+ *   heaviest `any` loses its seat first, then the heaviest `prefer`.
+ * - A subscription that has not been on the channel at a cut has no pushes
+ *   recorded. It goes after the others at its priority, so it never takes the
  *   seat of one already seated. Equal ones keep the order asked.
  *
  * @param seatRequests The subscriptions asking for a seat, in the order asked.
- * @param assumedMaxSubscriptionCount The most subscriptions we put on the socket.
- * @param busiestSubscriptionsMovedToHttp The busiest subscriptions taken off the socket because it was cut for pushes.
- * @param pushesPerSecondAtCuts Each subscription's pushes per second at the last cut it was on the socket for.
+ * @param assumedMaxSubscriptionCount The most subscriptions we put on the channel.
+ * @param busiestSubscriptionsMovedOff The busiest subscriptions taken off the channel because it was cut for pushes.
+ * @param pushesPerSecondAtCuts Each subscription's pushes per second at the last cut it was on the channel for.
  * @param withASeat The subscriptions with a seat now.
  * @returns The subscriptions with a seat next.
  */
 const seatingOf = (
     seatRequests: readonly SeatRequest[],
     assumedMaxSubscriptionCount: number,
-    busiestSubscriptionsMovedToHttp: readonly SeatRequest[],
+    busiestSubscriptionsMovedOff: readonly SeatRequest[],
     pushesPerSecondAtCuts: ReadonlyMap<SeatRequest, number>,
     withASeat: ReadonlySet<SeatRequest>
 ): ReadonlySet<SeatRequest> => {
-    const wssOnlyKeepingTheirSeats = seatRequests.filter((request) => request.mode === 'wssOnly' && withASeat.has(request));
-    const inSeatingOrder = SEATING_ORDER.flatMap((mode) => {
-        const inMode = seatRequests.filter(
+    const onlyKeepingTheirSeats = seatRequests.filter((request) => request.priority === 'only' && withASeat.has(request));
+    const inSeatingOrder = SEATING_ORDER.flatMap((priority) => {
+        const atPriority = seatRequests.filter(
             (request) =>
-                request.mode === mode && !wssOnlyKeepingTheirSeats.includes(request) && !busiestSubscriptionsMovedToHttp.includes(request)
+                request.priority === priority && !onlyKeepingTheirSeats.includes(request) && !busiestSubscriptionsMovedOff.includes(request)
         );
-        return mode === 'wssOnly'
-            ? inMode
-            : inMode.sort((a, b) => (pushesPerSecondAtCuts.get(a) ?? Infinity) - (pushesPerSecondAtCuts.get(b) ?? Infinity));
+        return priority === 'only'
+            ? atPriority
+            : atPriority.sort((a, b) => (pushesPerSecondAtCuts.get(a) ?? Infinity) - (pushesPerSecondAtCuts.get(b) ?? Infinity));
     });
-    const seatsLeft = Math.max(0, assumedMaxSubscriptionCount - wssOnlyKeepingTheirSeats.length);
-    return new Set([...wssOnlyKeepingTheirSeats, ...inSeatingOrder.slice(0, seatsLeft)]);
+    const seatsLeft = Math.max(0, assumedMaxSubscriptionCount - onlyKeepingTheirSeats.length);
+    return new Set([...onlyKeepingTheirSeats, ...inSeatingOrder.slice(0, seatsLeft)]);
 };
 
 /** Whether two sets hold the same members. */
@@ -201,90 +269,110 @@ const sameList = <TMember>(a: readonly TMember[], b: readonly TMember[]): boolea
     a.length === b.length && a.every((member, i) => b[i] === member);
 
 /**
- * The seat pool of one URL a websocket connects to: the only way a
- * subscription gets onto the socket. An endpoint limits how many
- * subscriptions a socket can have and how much they push, and cuts the
- * socket when we go over, so the pool decides which subscriptions go on the
- * socket, and every other one polls over http. It owns each subscription's
- * life on the socket.
+ * The seat pool of one URL a channel connects to (a websocket's URL, a
+ * wallet's uuid): the only way a subscription gets onto the channel. An
+ * endpoint limits how many subscriptions a channel can have and how much
+ * they push, and cuts the channel when we go over, so the pool decides which
+ * subscriptions go on the channel, and every other one is kept current
+ * another way (the next transport in its order, or polling). It owns each
+ * subscription's life on the channel.
  *
- * - Seats go to `wssOnly` subscriptions first, then `preferWss`, then
- *   `either`, up to the assumed max subscription count, leaving out the
- *   busiest subscriptions moved to http.
- * - A subscription lives only on the socket it was made on. So the pool makes
- *   each one with a seat on each socket that comes to serve this URL, through
- *   the vendor's `subscriptionOnSocket$`, ends it when that socket closes,
- *   whoever closed it, and makes it again on the next one. Its seat and its
- *   pushes at the cuts stay with it throughout, and nothing the asker sees
- *   ends because a socket did. A failure that reaches the pool came while
- *   its socket was up: the endpoint refused it, and the asker is told.
- * - It counts from its own runs: a subscription is open on the socket from
+ * - Seats go to `only` subscriptions first, then `prefer`, then `any`, up to
+ *   the assumed max subscription count, leaving out the busiest
+ *   subscriptions moved off the channel.
+ * - A subscription lives only on the session it was made on. So the pool
+ *   makes each one with a seat on each session that comes to serve this URL,
+ *   through the transport's `subscriptionOnSession$`, ends it when that
+ *   session closes, whoever closed it, and makes it again on the next one.
+ *   Its seat and its pushes at the cuts stay with it throughout, and nothing
+ *   the asker sees ends because a session did.
+ * - The endpoint refusing a subscribe because there are too many
+ *   subscriptions is a cut, not a refusal of that subscription: it is made
+ *   again on the same session once the cut leaves room for it, or it loses
+ *   its seat. Any other refusal reaches the asker as an error.
+ * - It counts from its own runs: a subscription is open on the session from
  *   the endpoint accepting it there, and every push is counted toward push
  *   volume.
- * - Each cut lowers what we put on the socket:
- *   - The endpoint tells us there are too many subscriptions: the assumed
- *     max subscription count becomes how many were open on the socket.
- *   - The socket closes without a reason: if the network's next check
+ * - Each cut lowers what we put on the channel:
+ *   - The endpoint tells us there are too many subscriptions, by closing the
+ *     session or by refusing a subscribe: the assumed max subscription
+ *     count becomes how many were open on the session.
+ *   - The session closes without a reason: if the network's next check
  *     passes, the internet was up and the endpoint cut us, so the assumed
- *     max subscription count becomes one fewer than were open on the socket.
- *     If the check fails, the internet was down, and nothing changes.
- *   - The endpoint tells us the pushes are too much: the busiest `either`
- *     subscription, the one with the most pushes per second, moves to http,
- *     or the busiest `preferWss` when no `either` is on the socket.
- * - The socket is cut recently from each cut until the quiet window passes
+ *     max subscription count becomes one fewer than were open on the
+ *     session. If the check fails, the internet was down, and nothing
+ *     changes.
+ *   - The endpoint tells us the pushes are too much: the busiest `any`
+ *     subscription, the one with the most pushes per second, is moved off
+ *     the channel, or the busiest `prefer` when no `any` is on it.
+ * - The channel is cut recently from each cut until the quiet window passes
  *   without another.
- * - `wssOnly` subscriptions are never cut. The endpoint will not carry them
- *   when the assumed max subscription count leaves them without a seat, when
- *   one is the busiest subscription on the socket at a pushes cut, or when a
- *   pushes cut finds no `either` or `preferWss` left to cut. Then a warning
- *   names them, on `warnings$` and with `console.warn`.
- * - When the socket connects to another URL, the pool is released, as the
- *   grants are on http: every asker is told why, and asks again for the URL
- *   the socket now connects to.
+ * - `only` subscriptions are never cut. The endpoint will not carry them when
+ *   the assumed max subscription count leaves them without a seat, when one
+ *   is the busiest subscription on the channel at a pushes cut, or when a
+ *   pushes cut finds no `any` or `prefer` left to cut. Then a warning names
+ *   them, on `warnings$` and with `console.warn`.
+ * - When the channel connects to another URL, the pool is released, as the
+ *   grants are on http: every asker is told why (`SeatPoolReleasedError`),
+ *   and asks again for the URL the channel now connects to.
  *
- * @param socket The reconnecting websocket.
+ * @param channel The channel's URL, sessions, closes and messages.
  * @param url The URL this pool is for.
  * @param networkConnectionProbe The network's connection probe: whether the internet is up.
- * @param evidenceOfTooManySubscriptions$ The vendor's evidence that the endpoint told us there are too many subscriptions.
- * @param evidenceOfTooManyPushes$ The vendor's evidence that the endpoint told us the pushes are too much.
- * @param subscriptionOnSocket$ The vendor's one subscription on one socket: made on the socket numbered as given, it
- *   emits `acknowledged` when the endpoint accepts it, then each push; it errors when the endpoint refuses it, and is
- *   unmade on that same socket when it ends.
+ * @param evidenceOfTooManySubscriptions$ The transport's evidence, from the channel, that the endpoint told us there
+ *   are too many subscriptions.
+ * @param evidenceOfTooManyPushes$ The transport's evidence that the endpoint told us the pushes are too much.
+ * @param subscriptionOnSession$ The transport's one subscription on one session: made on the session numbered as
+ *   given, it emits `acknowledged` when the endpoint accepts it, then each push; it errors when the endpoint refuses
+ *   it, and is unmade on that same session when it ends.
+ * @param refusalIndicatesTooManySubscriptions Whether a refusal of a subscribe says there are too many subscriptions.
+ * @param positionOfPush The slot or block a push is about, by the transport, if it is about one.
+ * @param chainPosition$ The chain's current slot or block, from its clock (spec 9.6), as it moves.
  * @returns
- *   - `askForSeat$(subscription, mode, machine)`: subscribing asks for a seat, unsubscribing gives it up. Emits
- *     `hasSeat` or `noSeat` as that changes, and while it has a seat, each push for the subscription; errors when the
- *     endpoint refuses it, or when the pool is released.
- *   - `overwhelmed$`: true while the socket was cut recently or a warning stands.
- *   - `warnings$`: each change in the `wssOnly` subscriptions the endpoint will not carry.
+ *   - `askForSeat$(subscription, priority, machine)`: subscribing asks for a seat, unsubscribing gives it up. Emits
+ *     `hasSeat` or `noSeat` as that changes, and while it has a seat, `acknowledged` each time the endpoint accepts
+ *     the subscription on a session and each push for it; errors when the endpoint refuses it, or with
+ *     `SeatPoolReleasedError` when the pool is released.
+ *   - `overwhelmed$`: true while the channel was cut recently or a warning stands.
+ *   - `warnings$`: each change in the `only` subscriptions the endpoint will not carry.
  *   - `metrics$`: each second's measurements.
  *   - `release(reason)`: tells every asker the pool is done with, now and later, and why.
  *   - `close()`: stops seating and subscribing.
  */
-export function websocketSeatPool<T, TSubscription>(
-    socket: ReconnectingWebSocketSubject<T>,
+export function seatPool<TSubscription>(
+    channel: Pick<PoolChannel<unknown>, 'url$' | 'serving$' | 'closes$'>,
     url: string,
-    networkConnectionProbe: Pick<ConnectionProbeMachine, 'event$'>,
+    networkConnectionProbe: Pick<ConnectionProbeMachine, 'checkNow'>,
     evidenceOfTooManySubscriptions$: Observable<unknown>,
     evidenceOfTooManyPushes$: Observable<unknown>,
-    subscriptionOnSocket$: (socketNumber: number, subscription: TSubscription) => Observable<SubscriptionEvent<unknown>>
+    subscriptionOnSession$: (sessionNumber: number, subscription: TSubscription) => Observable<SubscriptionEvent<unknown>>,
+    refusalIndicatesTooManySubscriptions: (refusal: unknown) => boolean,
+    positionOfPush: (push: unknown) => bigint | undefined,
+    chainPosition$: Observable<bigint>
 ) {
     /** A stream made hot, replaying its latest value to whoever subscribes later. */
     const replayLatest = <TValue>(source$: Observable<TValue>) =>
         connectable(source$, { connector: () => new ReplaySubject<TValue>(1), resetOnDisconnect: false });
 
-    /** What happens while the socket connects to this pool's URL; nothing from another URL concerns this pool. */
+    /** What happens while the channel connects to this pool's URL; nothing from another URL concerns this pool. */
     const atThisUrl = <TValue>(source$: Observable<TValue>): Observable<TValue> =>
         source$.pipe(
-            withLatestFrom(socket.url$),
+            withLatestFrom(channel.url$),
             filter(([, current]) => current === url),
             map(([value]) => value)
         );
 
-    // Each socket's number, each time it comes to serve this URL.
-    const servingThisUrl$ = atThisUrl(socket.serving$).pipe(distinctUntilChanged());
+    // Each session's number, each time it comes to serve this URL.
+    const servingThisUrl$ = atThisUrl(channel.serving$).pipe(distinctUntilChanged());
 
     // Why the pool was released, once it is.
     const released = new ReplaySubject<string>(1);
+
+    // Each subscribe the endpoint refused because there were too many subscriptions on the session.
+    const refusedForTooManySubscriptions = new Subject<void>();
+
+    // Each subscribe that failed without the endpoint refusing it, for the subscription it was for.
+    const unacknowledged = new Subject<SubscriptionActivity>();
 
     const requestChanges = new Subject<{ joined: SeatRequest } | { left: SeatRequest }>();
     const seatRequests$ = replayLatest(
@@ -298,9 +386,9 @@ export function websocketSeatPool<T, TSubscription>(
         )
     );
 
-    // The subscriptions open on the socket: each one the endpoint accepted on it, until it is refused or comes off it.
-    // Empty again on each socket that comes to serve.
-    const socketSubscriptions$ = replayLatest(
+    // The subscriptions open on the session: each one the endpoint accepted on it, until it is refused or comes off it.
+    // Empty again on each session that comes to serve.
+    const sessionSubscriptions$ = replayLatest(
         servingThisUrl$.pipe(
             switchMap(() =>
                 defer(() => allSubscriptionActivity$).pipe(
@@ -331,44 +419,38 @@ export function websocketSeatPool<T, TSubscription>(
         )
     );
 
-    // The subscription on the socket with the most pushes per second, of any mode.
+    // The subscription on the channel with the most pushes per second, at any priority.
     const busiestSubscription$ = pushRatesOfSubscriptionsWithASeat$.pipe(map((rates) => busiestOf(rates)));
 
-    // The network's next check after now: true if it passed, false if it failed.
-    const nextNetworkCheck$ = networkConnectionProbe.event$.pipe(
-        filter(({ to }) => to === 'checking'),
-        take(1),
-        switchMap(() =>
-            networkConnectionProbe.event$.pipe(
-                filter(({ to }) => to === 'connected' || to === 'disconnected'),
-                take(1)
-            )
-        ),
-        map(({ to }) => to === 'connected')
-    );
+    const closedWithoutAReason$ = atThisUrl(channel.closes$.pipe(filter((close) => close.closed === 'lostWithoutCloseFrame')));
 
-    const closedWithoutAReason$ = atThisUrl(socket.channel.closes$.pipe(filter((close) => close.closed === 'lostWithoutCloseFrame')));
+    // How many were open on the session when the endpoint told us there were too many, as a cut.
+    const tooManySubscriptionsCut = (source$: Observable<unknown>): Observable<Cut> =>
+        source$.pipe(
+            withLatestFrom(sessionSubscriptions$, pushRatesOfSubscriptionsWithASeat$),
+            map(
+                ([, open, pushRates]): Cut => ({
+                    constraintExceeded: 'subscriptionCount',
+                    assumedMaxSubscriptionCount: open.size,
+                    pushRates,
+                })
+            )
+        );
 
     const cuts$ = connectable(
         merge(
-            // Told too many subscriptions: the assumed max subscription count is how many were open on the socket.
-            atThisUrl(evidenceOfTooManySubscriptions$).pipe(
-                withLatestFrom(socketSubscriptions$, pushRatesOfSubscriptionsWithASeat$),
-                map(
-                    ([, open, pushRates]): Cut => ({
-                        constraintExceeded: 'subscriptionCount',
-                        assumedMaxSubscriptionCount: open.size,
-                        pushRates,
-                    })
-                )
-            ),
-            // Closed without a reason: if the internet was up, one fewer than were open on the socket. The push rates
-            // are the ones at the close.
+            // Told too many subscriptions, by a close or by refusing a subscribe: the assumed max subscription count is
+            // how many were open on the session.
+            tooManySubscriptionsCut(atThisUrl(evidenceOfTooManySubscriptions$)),
+            tooManySubscriptionsCut(refusedForTooManySubscriptions),
+            // Closed without a reason: if the internet was up, one fewer than were open on the session. Whether it was up
+            // is the network's check forced after the close, which only an answer to a query sent after it passes. The
+            // push rates are the ones at the close.
             closedWithoutAReason$.pipe(
-                withLatestFrom(socketSubscriptions$, pushRatesOfSubscriptionsWithASeat$),
+                withLatestFrom(sessionSubscriptions$, pushRatesOfSubscriptionsWithASeat$),
                 switchMap(([, open, pushRates]) =>
-                    nextNetworkCheck$.pipe(
-                        filter((passed) => passed),
+                    networkConnectionProbe.checkNow().pipe(
+                        filter(({ passed }) => passed),
                         map(
                             (): Cut => ({
                                 constraintExceeded: 'subscriptionCount',
@@ -379,20 +461,20 @@ export function websocketSeatPool<T, TSubscription>(
                     )
                 )
             ),
-            // Told the pushes are too much: the busiest `either` is cut, or the busiest `preferWss` when no `either` is
-            // on the socket. `wssOnly` is never cut: the endpoint will not carry it when it is the busiest on the
-            // socket, or when no `either` or `preferWss` was left to cut.
+            // Told the pushes are too much: the busiest `any` is cut, or the busiest `prefer` when no `any` is on the
+            // channel. `only` is never cut: the endpoint will not carry it when it is the busiest on the channel, or
+            // when no `any` or `prefer` was left to cut.
             atThisUrl(evidenceOfTooManyPushes$).pipe(
                 withLatestFrom(busiestSubscription$, pushRatesOfSubscriptionsWithASeat$),
                 map(([, busiest, rates]): Cut => {
-                    const busiestSubscriptionCut = busiestOf(rates, 'either') ?? busiestOf(rates, 'preferWss');
-                    const wssOnlyOnTheSocket = rates.map(({ request }) => request).filter((request) => request.mode === 'wssOnly');
+                    const busiestSubscriptionCut = busiestOf(rates, 'any') ?? busiestOf(rates, 'prefer');
+                    const onlyOnTheChannel = rates.map(({ request }) => request).filter((request) => request.priority === 'only');
                     return {
                         pushRates: rates,
                         constraintExceeded: 'pushes',
                         busiestSubscriptionCut,
-                        wssOnlyNotCarried:
-                            busiest?.mode === 'wssOnly' ? [busiest] : busiestSubscriptionCut === undefined ? wssOnlyOnTheSocket : [],
+                        onlyNotCarried:
+                            busiest?.priority === 'only' ? [busiest] : busiestSubscriptionCut === undefined ? onlyOnTheChannel : [],
                     };
                 })
             )
@@ -408,7 +490,7 @@ export function websocketSeatPool<T, TSubscription>(
         )
     );
 
-    const busiestSubscriptionsMovedToHttp$ = replayLatest(
+    const busiestSubscriptionsMovedOff$ = replayLatest(
         cuts$.pipe(
             filter((cut) => cut.constraintExceeded === 'pushes'),
             map((cut) => cut.busiestSubscriptionCut),
@@ -418,7 +500,7 @@ export function websocketSeatPool<T, TSubscription>(
         )
     );
 
-    // Each subscription's pushes per second at the last cut it was on the socket for. Seating sorts by these, so the
+    // Each subscription's pushes per second at the last cut it was on the channel for. Seating sorts by these, so the
     // order changes only at a cut, never because a subscription stopped pushing when it lost its seat.
     const pushesPerSecondAtCuts$ = replayLatest(
         merge(cuts$, requestChanges.pipe(filter((change): change is { left: SeatRequest } => 'left' in change))).pipe(
@@ -432,13 +514,12 @@ export function websocketSeatPool<T, TSubscription>(
         )
     );
 
-    // The `wssOnly` subscriptions that exceed the pushes constraint, from the last pushes cut. If the busiest subscription
-    // on the socket was `wssOnly`, it is that one. If there was no `either` or `preferWss` left to cut, it is every
-    // `wssOnly` one.
-    const wssOnlyNotCarriedForPushes$ = replayLatest(
+    // The `only` subscriptions that exceed the pushes constraint, from the last pushes cut. If the busiest subscription
+    // on the channel was `only`, it is that one. If there was no `any` or `prefer` left to cut, it is every `only` one.
+    const onlyNotCarriedForPushes$ = replayLatest(
         cuts$.pipe(
             filter((cut): cut is Extract<Cut, { constraintExceeded: 'pushes' }> => cut.constraintExceeded === 'pushes'),
-            map((cut) => cut.wssOnlyNotCarried),
+            map((cut) => cut.onlyNotCarried),
             startWith<readonly SeatRequest[]>([])
         )
     );
@@ -453,7 +534,7 @@ export function websocketSeatPool<T, TSubscription>(
     );
 
     const subscriptionsWithASeat$ = replayLatest(
-        combineLatest([seatRequests$, assumedMaxSubscriptionCount$, busiestSubscriptionsMovedToHttp$, pushesPerSecondAtCuts$]).pipe(
+        combineLatest([seatRequests$, assumedMaxSubscriptionCount$, busiestSubscriptionsMovedOff$, pushesPerSecondAtCuts$]).pipe(
             scan(
                 (withASeat: ReadonlySet<SeatRequest>, [requests, count, moved, atCuts]) =>
                     seatingOf(requests, count, moved, atCuts, withASeat),
@@ -463,27 +544,53 @@ export function websocketSeatPool<T, TSubscription>(
         )
     );
 
+    // Room on the session for one more subscription: fewer open on it than the assumed max subscription count.
+    const room$ = combineLatest([sessionSubscriptions$, assumedMaxSubscriptionCount$]).pipe(
+        filter(([open, count]) => open.size < count),
+        take(1)
+    );
+
     /**
      * One subscription's activity, from when it gets a seat until it loses it.
-     * A subscription lives only on the socket it was made on, so it is made on
-     * each socket that comes to serve this URL and ended when that socket
-     * closes, whoever closed it. Ending it as its socket closes comes before
-     * anything the closing socket fails it with, so a failure that does reach
-     * here came while its socket was up: the endpoint refused it.
+     * A subscription lives only on the session it was made on, so it is made
+     * on each session that comes to serve this URL and ended when that session
+     * closes, whoever closed it. Ending it as its session closes comes before
+     * anything the closing session fails it with, so a failure that does reach
+     * here came while its session was up:
+     *
+     * - A refusal for too many subscriptions is a cut, and the subscription is
+     *   made again on the same session once there is room.
+     * - Any other refusal (`SubscriptionRefusedError`) reaches the asker.
+     * - A failure that is no refusal (no answer in time, a wallet error that
+     *   is no refusal) tells the asker it is not accepted (`unacknowledged`),
+     *   so its machine falls back while it waits, and makes it again on the
+     *   same session after a wait that doubles each time, from 1 s to 30 s.
      *
      * @param request The subscription.
-     * @returns The endpoint accepting it on each socket, each push for it, or how the endpoint refused it, then that it
-     *   came off the socket.
+     * @returns The endpoint accepting it on each session, each push for it, or how the endpoint refused it, then that
+     *   it came off the channel.
      */
     const subscriptionActivity$ = (request: SeatRequest): Observable<SubscriptionActivity> =>
         servingThisUrl$.pipe(
-            switchMap((socketNumber) =>
-                subscriptionOnSocket$(socketNumber, request.subscription as TSubscription).pipe(
+            switchMap((sessionNumber) =>
+                defer(() => subscriptionOnSession$(sessionNumber, request.subscription as TSubscription)).pipe(
+                    retry({
+                        resetOnSuccess: true,
+                        delay: (failure: unknown, failuresInARow: number) => {
+                            if (refusalIndicatesTooManySubscriptions(failure)) {
+                                refusedForTooManySubscriptions.next();
+                                return room$;
+                            }
+                            if (failure instanceof SubscriptionRefusedError) return throwError(() => failure);
+                            unacknowledged.next({ request, unacknowledged: true });
+                            return timer(Math.min(UNANSWERED_FIRST_WAIT_MS * 2 ** (failuresInARow - 1), UNANSWERED_LONGEST_WAIT_MS));
+                        },
+                    }),
                     map(
                         (event): SubscriptionActivity =>
                             event.kind === 'acknowledged' ? { request, acknowledged: true } : { request, received: event.result }
                     ),
-                    takeUntil(socket.channel.closes$)
+                    takeUntil(channel.closes$)
                 )
             ),
             catchError((failed: unknown) => of<SubscriptionActivity>({ request, failed })),
@@ -493,24 +600,27 @@ export function websocketSeatPool<T, TSubscription>(
 
     // Every subscription's activity, each from when it gets a seat until it loses it.
     const allSubscriptionActivity$: Connectable<SubscriptionActivity> = connectable(
-        subscriptionsWithASeat$.pipe(
-            startWith(new Set<SeatRequest>()),
-            pairwise(),
-            mergeMap(([before, after]) => from([...after].filter((request) => !before.has(request)))),
-            mergeMap(subscriptionActivity$)
+        merge(
+            subscriptionsWithASeat$.pipe(
+                startWith(new Set<SeatRequest>()),
+                pairwise(),
+                mergeMap(([before, after]) => from([...after].filter((request) => !before.has(request)))),
+                mergeMap(subscriptionActivity$)
+            ),
+            unacknowledged
         ),
         { connector: () => new Subject<SubscriptionActivity>(), resetOnDisconnect: false }
     );
 
     const askForSeat$ = <TPush>(
         subscription: TSubscription,
-        mode: SubscriptionMode,
+        priority: SeatPriority,
         machine: RunningMachine
     ): Observable<SeatedSubscriptionEvent<TPush>> =>
         defer(() => {
             const request: SeatRequest = {
                 subscription,
-                mode,
+                priority,
                 machine,
                 // Counted from when it asks until it gives up its seat request.
                 pushesPerSecond$: defer(() =>
@@ -523,14 +633,18 @@ export function websocketSeatPool<T, TSubscription>(
                     )
                 ).pipe(shareReplay({ bufferSize: 1, refCount: false })),
             };
-            const received$ = allSubscriptionActivity$.pipe(
-                filter((activity) => activity.request === request && ('received' in activity || 'failed' in activity)),
-                mergeMap(
-                    (activity): Observable<SeatedSubscriptionEvent<TPush>> =>
-                        'received' in activity
-                            ? of({ kind: 'received', event: activity.received as TPush })
-                            : throwError(() => (activity as { failed: unknown }).failed)
-                )
+            const activity$ = allSubscriptionActivity$.pipe(
+                filter(
+                    (activity) =>
+                        activity.request === request &&
+                        ('acknowledged' in activity || 'unacknowledged' in activity || 'received' in activity || 'failed' in activity)
+                ),
+                mergeMap((activity): Observable<SeatedSubscriptionEvent<TPush>> => {
+                    if ('acknowledged' in activity) return of({ kind: 'acknowledged' });
+                    if ('unacknowledged' in activity) return of({ kind: 'unacknowledged' });
+                    if ('received' in activity) return of({ kind: 'received', event: activity.received as TPush });
+                    return throwError(() => (activity as { failed: unknown }).failed);
+                })
             );
             // Subscribing to askForSeat$ adds this request to the seat requests; unsubscribing removes it.
             const asking$ = defer(() => {
@@ -542,28 +656,28 @@ export function websocketSeatPool<T, TSubscription>(
                 distinctUntilChanged(),
                 map((hasSeat): SeatedSubscriptionEvent<TPush> => ({ kind: hasSeat ? 'hasSeat' : 'noSeat' }))
             );
-            // Once the pool is released, the asker is told why, and asks again for the URL the socket now connects to.
-            const release$ = released.pipe(switchMap((reason) => throwError(() => new Error(reason))));
-            return merge(received$, asking$, seat$, release$);
+            // Once the pool is released, the asker is told why, and asks again for the URL the channel now connects to.
+            const release$ = released.pipe(switchMap((reason) => throwError(() => new SeatPoolReleasedError(reason))));
+            return merge(activity$, asking$, seat$, release$);
         });
 
-    // The `wssOnly` subscriptions the assumed max subscription count leaves without a seat.
-    const wssOnlyWithoutASeat$ = combineLatest([seatRequests$, subscriptionsWithASeat$]).pipe(
-        map(([requests, withASeat]) => requests.filter((request) => request.mode === 'wssOnly' && !withASeat.has(request))),
+    // The `only` subscriptions the assumed max subscription count leaves without a seat.
+    const onlyWithoutASeat$ = combineLatest([seatRequests$, subscriptionsWithASeat$]).pipe(
+        map(([requests, withASeat]) => requests.filter((request) => request.priority === 'only' && !withASeat.has(request))),
         distinctUntilChanged(sameList)
     );
 
-    // The `wssOnly` subscriptions a pushes cut found the endpoint will not carry, among those still asking for a seat.
-    const wssOnlyOverThePushLimit$ = combineLatest([seatRequests$, wssOnlyNotCarriedForPushes$]).pipe(
+    // The `only` subscriptions a pushes cut found the endpoint will not carry, among those still asking for a seat.
+    const onlyOverThePushLimit$ = combineLatest([seatRequests$, onlyNotCarriedForPushes$]).pipe(
         map(([requests, notCarried]) => notCarried.filter((request) => requests.includes(request))),
         distinctUntilChanged(sameList)
     );
 
     /**
-     * The warnings for one constraint: each change in the `wssOnly` subscriptions it leaves uncarried, while there are any,
+     * The warnings for one constraint: each change in the `only` subscriptions it leaves uncarried, while there are any,
      * each also printed with `console.warn`.
      *
-     * @param notCarried$ The `wssOnly` subscriptions the constraint leaves uncarried.
+     * @param notCarried$ The `only` subscriptions the constraint leaves uncarried.
      * @param constraintExceeded The constraint.
      * @returns The warnings.
      */
@@ -573,47 +687,84 @@ export function websocketSeatPool<T, TSubscription>(
             map((notCarried) => ({ url, constraintExceeded, machines: notCarried.map(({ machine }) => machine) })),
             tap(({ machines }) =>
                 console.warn(
-                    `${url} will not carry ${machines.length} wssOnly subscription(s) (constraint exceeded: ${constraintExceeded}); the app will not work as it should.`
+                    `${url} will not carry ${machines.length} subscription(s) whose API method takes pushes only through it (constraint exceeded: ${constraintExceeded}); the app will not work as it should.`
                 )
             )
         );
 
     const warnings$ = connectable(
-        merge(warningsFor$(wssOnlyWithoutASeat$, 'subscriptionCount'), warningsFor$(wssOnlyOverThePushLimit$, 'pushes')),
+        merge(warningsFor$(onlyWithoutASeat$, 'subscriptionCount'), warningsFor$(onlyOverThePushLimit$, 'pushes')),
         { connector: () => new Subject<SeatWarning>(), resetOnDisconnect: false }
     );
 
-    const overwhelmed$ = combineLatest([cutRecently$, wssOnlyWithoutASeat$, wssOnlyOverThePushLimit$]).pipe(
+    const overwhelmed$ = combineLatest([cutRecently$, onlyWithoutASeat$, onlyOverThePushLimit$]).pipe(
         map(([cut, withoutASeat, overThePushLimit]) => cut || withoutASeat.length > 0 || overThePushLimit.length > 0),
         distinctUntilChanged()
     );
 
-    const metrics$: Observable<WebSocketSeatPoolMetrics> = allSubscriptionActivity$.pipe(
+    // Each subscription's newest push's slot or block, from when it asks until it gives up its seat request.
+    const newestPositions$ = replayLatest(
+        merge(
+            allSubscriptionActivity$.pipe(
+                filter((activity): activity is Extract<SubscriptionActivity, { received: unknown }> => 'received' in activity),
+                map(({ request, received }) => ({ request, position: positionOfPush(received) }))
+            ),
+            requestChanges.pipe(filter((change): change is { left: SeatRequest } => 'left' in change))
+        ).pipe(
+            scan((newest: ReadonlyMap<SeatRequest, bigint>, event) => {
+                const next = new Map(newest);
+                if ('left' in event) next.delete(event.left);
+                else if (event.position !== undefined && event.position > (next.get(event.request) ?? -1n))
+                    next.set(event.request, event.position);
+                return next;
+            }, new Map<SeatRequest, bigint>()),
+            startWith<ReadonlyMap<SeatRequest, bigint>>(new Map<SeatRequest, bigint>())
+        )
+    );
+
+    // The greatest lag among the subscriptions with a seat: the chain's current slot or block past the one their newest
+    // push is about. Nothing until the chain's clock says where the chain is.
+    const greatestLag$ = combineLatest([chainPosition$, newestPositions$, subscriptionsWithASeat$]).pipe(
+        map(([current, newest, withASeat]) =>
+            [...withASeat]
+                .map((request) => newest.get(request))
+                .filter((position): position is bigint => position !== undefined)
+                .reduce<bigint | undefined>((greatest, position) => {
+                    const lag = current - position;
+                    return greatest === undefined || lag > greatest ? lag : greatest;
+                }, undefined)
+        ),
+        startWith<bigint | undefined>(undefined)
+    );
+
+    const metrics$: Observable<SeatPoolMetrics> = allSubscriptionActivity$.pipe(
         filter((activity) => 'received' in activity),
         bufferTime(1000),
-        withLatestFrom(seatRequests$, subscriptionsWithASeat$, socketSubscriptions$, assumedMaxSubscriptionCount$),
-        map(([pushes, requests, withASeat, open, count]) => ({
+        withLatestFrom(seatRequests$, subscriptionsWithASeat$, sessionSubscriptions$, assumedMaxSubscriptionCount$, greatestLag$),
+        map(([pushes, requests, withASeat, open, count, greatestLag]) => ({
             seatRequests: requests.length,
             subscriptionsWithASeat: withASeat.size,
-            socketSubscriptions: open.size,
+            sessionSubscriptions: open.size,
             assumedMaxSubscriptionCount: count,
             pushesPerSecond: pushes.length,
+            greatestLag,
         })),
         share()
     );
 
     const connections = [
         seatRequests$.connect(),
-        socketSubscriptions$.connect(),
+        sessionSubscriptions$.connect(),
         pushRatesOfSubscriptionsWithASeat$.connect(),
         cuts$.connect(),
         assumedMaxSubscriptionCount$.connect(),
-        busiestSubscriptionsMovedToHttp$.connect(),
+        busiestSubscriptionsMovedOff$.connect(),
         pushesPerSecondAtCuts$.connect(),
-        wssOnlyNotCarriedForPushes$.connect(),
+        onlyNotCarriedForPushes$.connect(),
         cutRecently$.connect(),
         subscriptionsWithASeat$.connect(),
         allSubscriptionActivity$.connect(),
+        newestPositions$.connect(),
         warnings$.connect(),
     ];
 
@@ -626,87 +777,96 @@ export function websocketSeatPool<T, TSubscription>(
         close: () => {
             connections.reverse().forEach((connection) => connection.unsubscribe());
             requestChanges.complete();
+            refusedForTooManySubscriptions.complete();
         },
     };
 }
 
 /** The seat pool of one URL. */
-export type WebSocketSeatPool<TSubscription> = ReturnType<typeof websocketSeatPool<unknown, TSubscription>>;
+export type SeatPool<TSubscription> = ReturnType<typeof seatPool<TSubscription>>;
 
 /**
- * What a transport gives for its subscriptions to reach an endpoint over a
- * websocket: the contract every websocket transport fills, as
- * `GrantedTransport` is for requests on http.
+ * What a transport gives for its subscriptions to reach an endpoint through
+ * a pool: the contract every pooled transport fills (a websocket, a wallet),
+ * as `GrantedTransport` is for requests on http.
  *
- * @template T The socket's messages.
+ * @template TChannel The transport's channel: its socket, its wallet.
+ * @template TMessage What the channel receives.
  * @template TClient The transport's client.
  * @template TSubscription What its client subscribes to.
  */
-export interface PooledTransport<T, TClient, TSubscription> {
+export interface PooledTransport<TChannel, TMessage, TClient, TSubscription> {
     /** Its client for one URL and the machine it is made for, every subscription of which goes through `subscribe$`. */
-    clientOn: (socket: ReconnectingWebSocketSubject<T>, url: string, subscribe$: PooledSubscribe<TSubscription>, machine: RunningMachine) => TClient;
+    clientOn: (channel: TChannel, url: string, subscribe$: PooledSubscribe<TSubscription>, machine: RunningMachine) => TClient;
     /**
-     * One subscription on the socket numbered `socketNumber` (as `serving$` numbers them): made on that socket, it
-     * emits `acknowledged` when the endpoint accepts it, then each push; it errors when the endpoint refuses it; when
-     * it ends, it is unmade on that same socket, so nothing it sends reaches another one.
+     * One subscription on the session numbered `sessionNumber` (as the pool channel's `serving$` numbers them): made
+     * on that session, it emits `acknowledged` when the endpoint accepts it, then each push; it errors when the
+     * endpoint refuses it; when it ends, it is unmade on that same session, so nothing it sends reaches another one.
      */
-    subscriptionOnSocket$: (
-        socket: ReconnectingWebSocketSubject<T>,
-        socketNumber: number,
-        subscription: TSubscription
-    ) => Observable<SubscriptionEvent<unknown>>;
-    /** Whether the socket closing, as the transport failed, indicates it held too many subscriptions, by what the endpoints send. */
+    subscriptionOnSession$: (channel: TChannel, sessionNumber: number, subscription: TSubscription) => Observable<SubscriptionEvent<unknown>>;
+    /** Whether a session closing, as the transport failed, indicates it held too many subscriptions, by what the endpoints send. */
     closeIndicatesTooManySubscriptions: (failure: TransportFailure) => boolean;
-    /** Whether a message received indicates a subscribe was refused for too many subscriptions, by what the endpoints send. */
-    replyIndicatesTooManySubscriptions: (message: T) => boolean;
-    /** Whether the socket closing, as the transport failed, indicates it was sent too many pushes, by what the endpoints send. */
+    /** Whether a subscribe's refusal says there are too many subscriptions on the session, by what the endpoints send. */
+    refusalIndicatesTooManySubscriptions: (refusal: unknown) => boolean;
+    /** Whether a session closing, as the transport failed, indicates it was sent too many pushes, by what the endpoints send. */
     closeIndicatesTooManyPushes: (failure: TransportFailure) => boolean;
-    /** Whether a message received indicates the socket is sent too many pushes, by what the endpoints send. */
-    messageIndicatesTooManyPushes: (message: T) => boolean;
+    /** Whether a message received indicates the channel is sent too many pushes, by what the endpoints send. */
+    messageIndicatesTooManyPushes: (message: TMessage) => boolean;
+    /** The slot or block a push is about, if it is about one: what its subscription's lag is measured from. */
+    positionOfPush: (push: unknown) => bigint | undefined;
 }
 
 /**
- * A websocket's seat pools, one per URL it connects to, and its transport's
+ * A channel's seat pools, one per URL it connects to, and its transport's
  * clients over them: one client per URL and machine, every subscription of
  * which asks that URL's pool for a seat on that machine's behalf. It is the
- * only way to the pools, so every subscription on the socket has a seat,
- * whatever the transport. The websocket's counterpart of `grantedClients`.
+ * only way to the pools, so every subscription on the channel has a seat,
+ * whatever the transport. The pooled counterpart of `grantedClients`.
  *
- * @param socket The reconnecting websocket.
- * @param transport The transport's client, its one subscription on one socket, and what too many looks like to it.
+ * @param channel The transport's channel, which its clients and subscriptions use.
+ * @param poolChannel The channel's URL, sessions, closes and messages.
+ * @param transport The transport's client, its one subscription on one session, and what too many looks like to it.
  * @param networkConnectionProbe The network's connection probe: whether the internet is up.
+ * @param chainPosition$ The chain's current slot or block, from its clock (spec 9.6), which each subscription's lag is
+ *   measured against. Until the clocks exist it is `NEVER`, and every lag is unknown.
  * @returns
  *   - `clientOf(url, machine)`: the transport's client for the URL, its subscriptions on the machine's behalf.
  *   - `overwhelmedOf(url)`: whether the URL's pool says the connection is over the endpoint's limit and unstable.
  *   - `metricsOf(url)`: each second's measurements of the URL's pool.
- *   - `warningsOf(url)`: the `wssOnly` subscriptions the URL's endpoint will not carry, as they change.
+ *   - `warningsOf(url)`: the `only` subscriptions the URL's endpoint will not carry, as they change.
  *   - `release(url, reason)`: tells every asker of the URL's pool it is done with, and why, and forgets its clients.
  *   - `close()`: stops every pool.
  */
-export function pooledClients<T, TClient, TSubscription>(
-    socket: ReconnectingWebSocketSubject<T>,
-    transport: PooledTransport<T, TClient, TSubscription>,
-    networkConnectionProbe: Pick<ConnectionProbeMachine, 'event$'>
+export function pooledClients<TChannel, TMessage, TClient, TSubscription>(
+    channel: TChannel,
+    poolChannel: PoolChannel<TMessage>,
+    transport: PooledTransport<TChannel, TMessage, TClient, TSubscription>,
+    networkConnectionProbe: Pick<ConnectionProbeMachine, 'checkNow'>,
+    chainPosition$: Observable<bigint> = NEVER
 ) {
-    const evidenceOfTooManySubscriptions$ = merge(
-        socket.transportFailures$.pipe(filter(transport.closeIndicatesTooManySubscriptions)),
-        socket.channel.received$.pipe(filter(({ message }) => transport.replyIndicatesTooManySubscriptions(message)))
+    const transportFailures$ = poolChannel.closes$.pipe(
+        map(transportFailureOfClose),
+        filter((failure): failure is TransportFailure => failure !== undefined)
     );
+    const evidenceOfTooManySubscriptions$ = transportFailures$.pipe(filter(transport.closeIndicatesTooManySubscriptions));
     const evidenceOfTooManyPushes$ = merge(
-        socket.transportFailures$.pipe(filter(transport.closeIndicatesTooManyPushes)),
-        socket.channel.received$.pipe(filter(({ message }) => transport.messageIndicatesTooManyPushes(message)))
+        transportFailures$.pipe(filter(transport.closeIndicatesTooManyPushes)),
+        poolChannel.received$.pipe(filter(({ message }) => transport.messageIndicatesTooManyPushes(message)))
     );
-    const poolsByUrl = new Map<string, WebSocketSeatPool<TSubscription>>();
-    const poolOf = (url: string): WebSocketSeatPool<TSubscription> => {
+    const poolsByUrl = new Map<string, SeatPool<TSubscription>>();
+    const poolOf = (url: string): SeatPool<TSubscription> => {
         const made = poolsByUrl.get(url);
         if (made !== undefined) return made;
-        const pool = websocketSeatPool<T, TSubscription>(
-            socket,
+        const pool = seatPool<TSubscription>(
+            poolChannel,
             url,
             networkConnectionProbe,
             evidenceOfTooManySubscriptions$,
             evidenceOfTooManyPushes$,
-            (socketNumber, subscription) => transport.subscriptionOnSocket$(socket, socketNumber, subscription)
+            (sessionNumber, subscription) => transport.subscriptionOnSession$(channel, sessionNumber, subscription),
+            transport.refusalIndicatesTooManySubscriptions,
+            transport.positionOfPush,
+            chainPosition$
         );
         poolsByUrl.set(url, pool);
         return pool;
@@ -717,7 +877,12 @@ export function pooledClients<T, TClient, TSubscription>(
         clients.set(url, byMachine);
         const made = byMachine.get(machine);
         if (made !== undefined) return made;
-        const client = transport.clientOn(socket, url, (subscription, mode) => poolOf(url).askForSeat$(subscription, mode, machine), machine);
+        const client = transport.clientOn(
+            channel,
+            url,
+            (subscription, priority) => poolOf(url).askForSeat$(subscription, priority, machine),
+            machine
+        );
         byMachine.set(machine, client);
         return client;
     };
@@ -740,5 +905,5 @@ export function pooledClients<T, TClient, TSubscription>(
     };
 }
 
-/** A websocket's seat pools and its transport's clients over them. */
-export type PooledClients<TClient> = ReturnType<typeof pooledClients<unknown, TClient, unknown>>;
+/** A channel's seat pools and its transport's clients over them. */
+export type PooledClients<TClient> = ReturnType<typeof pooledClients<unknown, unknown, TClient, unknown>>;

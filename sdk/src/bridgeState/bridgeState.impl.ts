@@ -2,7 +2,12 @@ import { combineLatest, distinctUntilChanged, filter, map, merge, ReplaySubject,
 import { ETHEREUM_NETWORKS } from '../chains/ethereum.const.js';
 import { type NoriSolTokenBridge } from '../program/accounts/noriSolTokenBridge.js';
 import { type createBridgeStateMachine as createBridgeStateAccountMachine } from '../proofQueue/bridgeState.impl.js';
-import { bothReady$, type ProofRequestConnections, unusableRpcConnections$ } from '../proofRequest/connectedRead.js';
+import {
+    bothReady$,
+    type ProofRequestConnections,
+    rpcDependencyBecameUnavailable$,
+    unavailableRpcDependencies$,
+} from '../proofRequest/connectedRead.js';
 import {
     atNode,
     dataOnEntry$,
@@ -154,13 +159,14 @@ export function createBridgeStateMachine(
             next: ({ latestHead, queueCursor }) => ({ latestHead, queueCursor }),
         },
         rpcDependencyBecameUnavailable: {
-            // Placeholder until the connection probes report which RPC connections are usable.
-            $: () => unusableRpcConnections$(connections),
-            next: () => ({}),
+            $: () => rpcDependencyBecameUnavailable$(connections),
+            next: () => ({ unavailableRpcDependencies$: unavailableRpcDependencies$(connections) }),
         },
     });
 
-    const running = machine.close().start('undetermined');
+    const running = machine
+        .close()
+        .start('undetermined', undefined, { undetermined: { unavailableRpcDependencies$: unavailableRpcDependencies$(connections) } });
     started$.next(running);
     return running;
 }

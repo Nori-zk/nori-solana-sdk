@@ -2,8 +2,8 @@ import { type RunningMachine } from '@yaw-rx/ystate';
 import { BrowserProvider, Network } from 'ethers';
 import { firstValueFrom, map } from 'rxjs';
 import { type EthereumProvider } from '@nori-zk/ethereum-solana-bridge/iso-provider';
-import { type TransportFailure } from '../connection/connectionCheck.js';
-import { type ConnectionProbeMachine } from '../connection/connectionProbe.impl.js';
+import { type TransportFailure } from '../connection/probe/check.js';
+import { type ConnectionProbeMachine } from '../connection/probe/ConnectionProbeGraph.impl.js';
 import { resolveHealthCheckTimings } from '../connection/healthCheckTimings.js';
 import {
     jsonRpcErrorOf,
@@ -15,10 +15,11 @@ import {
     type WebSocketRpc,
 } from '../connection/jsonRpcWebsocket.js';
 import { type NetworkMachine } from '../connection/network.impl.js';
-import { type ReconnectingWebSocketConfig } from '../connection/websocket.js';
+import { type ReconnectingWebSocketConfig, type ReconnectingWebSocketSubject } from '../connection/websocket.js';
 import { websocketConnection } from '../connection/websocketConnection.impl.js';
-import { type PooledTransport } from '../connection/websocketSeatPool.js';
-import { chainHealthCheck$, type EthereumHealth } from './ethereumHttp.js';
+import { type PooledTransport, SubscriptionRefusedError } from '../connection/websocketSeatPool.js';
+import { blockOfPush } from './blockNumber.js';
+import { chainId$ } from './chainId.js';
 
 /**
  * What an Ethereum node's websocket gives for its subscriptions: its client
@@ -35,24 +36,26 @@ import { chainHealthCheck$, type EthereumHealth } from './ethereumHttp.js';
  * @param timeoutMs How long a request or a subscribe waits for its reply, once sent.
  * @returns The transport.
  */
-const ethereumWebsocketTransport = (timeoutMs: number): PooledTransport<unknown, WebSocketRpc, JsonRpcSubscription> => ({
+const ethereumWebsocketTransport = (
+    timeoutMs: number
+): PooledTransport<ReconnectingWebSocketSubject<unknown>, unknown, WebSocketRpc, JsonRpcSubscription> => ({
     clientOn: (socket, _url, subscribe$) => webSocketRpc(socket, timeoutMs, subscribe$),
-    subscriptionOnSocket$: (socket, socketNumber, subscription) => jsonRpcSubscriptionOnSocket$(socket, socketNumber, subscription, timeoutMs),
+    subscriptionOnSession$: (socket, socketNumber, subscription) => jsonRpcSubscriptionOnSocket$(socket, socketNumber, subscription, timeoutMs),
     // CHECKME: dRPC's close 1008 "Limit exceeded" is from the 2026-11-30 runs, which WEBSOCKET-LIMITS.md's amendment
     // says cannot be trusted.
     closeIndicatesTooManySubscriptions: (failure: TransportFailure) => failure.code === 1008 && /limit exceeded/i.test(failure.reason),
     // reth's `-32006` "Too many subscriptions on the connection", and Alchemy's `-32603`. `-32603` alone is any internal
     // error, so it counts only with a message naming the limit.
-    replyIndicatesTooManySubscriptions: (message: unknown) => {
-        const error = jsonRpcErrorOf(message);
-        return error?.code === -32006 || (error?.code === -32603 && /subscription limit|too many subscriptions/i.test(error.message ?? ''));
-    },
+    refusalIndicatesTooManySubscriptions: (refusal: unknown) =>
+        refusal instanceof SubscriptionRefusedError &&
+        (refusal.code === -32006 || (refusal.code === -32603 && /subscription limit|too many subscriptions/i.test(refusal.message))),
     closeIndicatesTooManyPushes: () => false,
     // CHECKME: dRPC's code 36 and code 15 are from runs WEBSOCKET-LIMITS.md's amendment says cannot be trusted.
     messageIndicatesTooManyPushes: (message: unknown) => {
         const code = jsonRpcErrorOf(message)?.code;
         return code === 36 || code === 15;
     },
+    positionOfPush: blockOfPush,
 });
 
 /**
@@ -73,23 +76,19 @@ const ethereumWebsocketTransport = (timeoutMs: number): PooledTransport<unknown,
 export function ethereumWebsocket(
     config: ReconnectingWebSocketConfig<unknown>,
     network: NetworkMachine,
-    networkConnectionProbe: Pick<ConnectionProbeMachine, 'event$'>,
+    networkConnectionProbe: Pick<ConnectionProbeMachine, 'checkNow'>,
     expectedChainId: bigint
 ) {
     const { healthCheckIntervalMs, healthCheckTimeoutMs } = resolveHealthCheckTimings(config);
-    const connection = websocketConnection<unknown, EthereumHealth, WebSocketRpc, JsonRpcSubscription>({
+    const connection = websocketConnection<unknown, WebSocketRpc, JsonRpcSubscription>({
         heartbeat: jsonRpcHeartbeat(healthCheckIntervalMs),
         ...config,
         network,
         networkConnectionProbe,
         transport: ethereumWebsocketTransport(healthCheckTimeoutMs),
-        checkHealth: (socket, url) =>
-            chainHealthCheck$(
-                (method) => jsonRpcRequest$(socket, method, [], healthCheckTimeoutMs).pipe(map((result) => BigInt(result as string))),
-                expectedChainId,
-                url
-            ),
-        canFindAnotherNetwork: true,
+        askChain: (socket) =>
+            chainId$((method) => jsonRpcRequest$(socket, method, [], healthCheckTimeoutMs).pipe(map((result) => BigInt(result as string)))),
+        expectedChain: expectedChainId.toString(),
     });
 
     // One ethers provider per URL and machine, over its client.

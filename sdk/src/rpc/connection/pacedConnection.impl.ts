@@ -1,6 +1,22 @@
 import { filter, type Observable, switchMap, take } from 'rxjs';
-import { dataOnEntry$, type GraphState } from '../../utils/machines.js';
+import { dataOnEntry$, type GraphState, requestOnEntry$ } from '../../utils/machines.js';
 import { type ConnectionLoad, type GrantedClients } from './httpGrants.js';
+import { type ConnectionProbeMachine, nextCheckEnded$ } from './probe/ConnectionProbeGraph.impl.js';
+
+/**
+ * The probe failing its next check after each entry into `overwhelmed`: the endpoint stopped answering while the
+ * connection served it at the rate it takes. It is a failed read, which checks the connection again from
+ * `connecting` (`recheckStartedWhileOverwhelmed`).
+ *
+ * @param probe The connection's probe.
+ * @param state$ The connection machine's states.
+ * @returns Each such failed check.
+ */
+export const probeFailedWhileOverwhelmed$ = (
+    probe: Pick<ConnectionProbeMachine, 'state$'>,
+    state$: Observable<GraphState>
+): Observable<unknown> =>
+    requestOnEntry$(state$, 'overwhelmed', () => nextCheckEnded$(probe)).pipe(filter(({ node }) => node === 'disconnected'));
 
 /** What the transitions of a graph spreading `pacedOf` react to. */
 export interface PacedTransitionsOptions<TServing extends object> {

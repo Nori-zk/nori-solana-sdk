@@ -21,7 +21,8 @@ import {
     timeout,
     timer,
 } from 'rxjs';
-import { type TransportFailure } from './connectionCheck.js';
+import { messageOf } from '../../utils/messageOf.js';
+import { type TransportFailure } from './probe/check.js';
 
 /** The HTTP status an endpoint turns a request away with when it gets too many. */
 export const TOO_MANY_REQUESTS = 429;
@@ -71,6 +72,16 @@ export function retryAfterMsOf(value: string | null | undefined): number | undef
 
 /** How one request came back, as its transport tells it. */
 export type RequestResult<T> = { answered: T } | { failed: unknown };
+
+/** One request sent to the endpoint, and how it came back, as it came back. */
+export interface RequestOutcome {
+    /** When it came back. */
+    at: number;
+    /** The machine whose turn it took. */
+    subscriber: RunningMachine;
+    /** How it came back. */
+    outcome: RequestResult<unknown>;
+}
 
 /** One request waiting for its subscriber's turn. */
 interface Waiting {
@@ -124,6 +135,8 @@ function connectionGrants(quietSecondsToLift: number) {
     let closed = false;
     const resuming = new Subscription();
     const paused = () => Date.now() < pausedUntil;
+    // Every request sent, and how it came back, as it came back: turned away ones included, as the endpoint answered.
+    const outcomes = new Subject<RequestOutcome>();
 
     const enqueue = (waiting: Waiting, atFront: boolean) => {
         const queue = queues.get(waiting.subscriber) ?? [];
@@ -278,6 +291,7 @@ function connectionGrants(quietSecondsToLift: number) {
                     )
                 ),
                 switchMap((outcome) => {
+                    outcomes.next({ at: Date.now(), subscriber, outcome });
                     const tooMany = turnedAway(outcome);
                     second.push({ subscriber, tooMany });
                     if (!tooMany) return 'answered' in outcome ? of(outcome.answered) : throwError(() => outcome.failed);
@@ -299,6 +313,7 @@ function connectionGrants(quietSecondsToLift: number) {
         send$,
         load$,
         ratePerSecond$: rate$.pipe(distinctUntilChanged()),
+        requestOutcome$: outcomes.asObservable(),
         release,
         close: () => {
             closed = true;
@@ -307,6 +322,7 @@ function connectionGrants(quietSecondsToLift: number) {
             resuming.unsubscribe();
             rate$.complete();
             release('its connection closed.');
+            outcomes.complete();
         },
     };
 }
@@ -330,6 +346,13 @@ export interface GrantedTransport<TClient> {
     turnedAway: (outcome: RequestResult<unknown>) => boolean;
     /** How long the endpoint asked to be left alone when it turned a request away (its `Retry-After`), if it said. */
     retryAfterMs?: (outcome: RequestResult<unknown>) => number | undefined;
+    /**
+     * Whether a request reached the endpoint, from how it came back: any
+     * answer did, an error answer included, and only a request that got none
+     * (a transport failure, a timeout) did not (default: whether it was
+     * answered at all).
+     */
+    reachedEndpoint?: (outcome: RequestResult<unknown>) => boolean;
 }
 
 /**
@@ -342,11 +365,15 @@ export interface GrantedTransport<TClient> {
  * @param transport The transport's client, and what too many requests look like to it.
  * @param quietSecondsToLift How many seconds in a row with nothing waiting and nothing turned away lift a limit.
  * @returns
- *   - `clientOf(url, subscriber, timeoutMs?)`: the transport's client for the URL, its requests on the
- *     subscriber's turns; with `timeoutMs`, each request fails once sent and unanswered for that long (the
- *     wait for its turn is not counted).
+ *   - `clientOf(url, subscriber, timeoutMs?, joinsIdenticalRequests?)`: the transport's client for the URL, its
+ *     requests on the subscriber's turns; with `timeoutMs`, each request fails once sent and unanswered for that
+ *     long (the wait for its turn is not counted). With `joinsIdenticalRequests` false, each of its requests is sent
+ *     on its own and never joins, nor is joined by, an identical one: a probe's test query, whose answer must answer
+ *     that query (default: true).
  *   - `loadOf(url)`: each second's count at the URL, and the rate after it.
  *   - `rateOf(url)`: the URL's limit, as it changes; `Infinity` while unlimited.
+ *   - `evidenceOf(url)`: what the requests at the URL say of the endpoint, as they come back, for its probe:
+ *     `received$`, each one that reached it, and `transportFailures$`, each one that did not.
  *   - `release(url, reason)`: fails every request still waiting at the URL, never sent.
  *   - `close()`: stops granting at every URL, and releases what still waits.
  */
@@ -366,30 +393,45 @@ export function grantedClients<TClient>(
         return grants;
     };
     const clients = new Map<string, WeakMap<RunningMachine, TClient>>();
-    const clientOf = (url: string, subscriber: RunningMachine, timeoutMs?: number): TClient => {
-        const key = `${url} ${timeoutMs ?? ''}`;
+    const clientOf = (url: string, subscriber: RunningMachine, timeoutMs?: number, joinsIdenticalRequests = true): TClient => {
+        const key = `${url} ${timeoutMs ?? ''} ${joinsIdenticalRequests}`;
         const byUrl = clients.get(key) ?? new WeakMap<RunningMachine, TClient>();
         clients.set(key, byUrl);
         const made = byUrl.get(subscriber);
         if (made !== undefined) return made;
         const grants = grantsOf(url);
-        // A client with its own timeout shares only with clients with the same one.
+        // A client with its own timeout shares only with clients with the same one; one that joins no identical
+        // request sends each of its own.
         const send$: GrantedSend = (request, key) =>
             grants.send$(
                 subscriber,
                 timeoutMs === undefined ? request : () => request().pipe(timeout(timeoutMs)),
                 transport.turnedAway,
                 transport.retryAfterMs,
-                key === undefined ? undefined : `${timeoutMs ?? ''} ${key}`
+                key === undefined || !joinsIdenticalRequests ? undefined : `${timeoutMs ?? ''} ${key}`
             );
         const client = transport.clientOn(url, send$, subscriber);
         byUrl.set(subscriber, client);
         return client;
     };
+    const reachedEndpoint = transport.reachedEndpoint ?? ((outcome: RequestResult<unknown>) => 'answered' in outcome);
+    const evidenceOf = (url: string) => {
+        const outcome$ = grantsOf(url).requestOutcome$;
+        return {
+            received$: outcome$.pipe(filter(({ outcome }) => reachedEndpoint(outcome))),
+            transportFailures$: outcome$.pipe(
+                filter(({ outcome }) => !reachedEndpoint(outcome)),
+                map(({ outcome }): TransportFailure => ({
+                    reason: `A request to ${url} got no answer: ${'failed' in outcome ? messageOf(outcome.failed) : 'no reason given'}`,
+                }))
+            ),
+        };
+    };
     return {
         clientOf,
         loadOf: (url: string) => grantsOf(url).load$,
         rateOf: (url: string) => grantsOf(url).ratePerSecond$,
+        evidenceOf,
         release: (url: string, reason: string) => grantsByUrl.get(url)?.release(reason),
         close: () => {
             closed = true;

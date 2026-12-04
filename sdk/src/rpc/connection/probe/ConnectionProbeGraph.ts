@@ -1,12 +1,16 @@
 import { define, type StateUnion } from '@yaw-rx/ystate';
 
 /**
- * The checks of one connection, each one shown as it happens.
+ * The checks of one probe, each one shown as it happens: a connection's, the
+ * test endpoints', or the network's union of them. Checks run one at a time
+ * from the probe's queue (`startProbeMachine`), whether the probe made them
+ * due itself or `checkNow()` forced them.
  *
  * - `unknown`: no check has run yet.
- * - `checking`: a check started at `startedAt` and is running. Something
- *   coming in on the connection passes it, and the transport failing fails
- *   it; with nothing coming in for a whole interval, a test query is sent.
+ * - `checking`: a check started at `startedAt` and is running: a test query
+ *   whose answer it waits for, or an outcome already known as it started
+ *   (something came in on the connection since the last check, or the
+ *   members' checks settled the union's). The transport failing fails it.
  *   A check started by the transport failing carries that failure
  *   (`transportFailure`), and it fails with it.
  * - `connected`: the last check passed, at `checkedAt`.
@@ -16,8 +20,8 @@ import { define, type StateUnion } from '@yaw-rx/ystate';
  *   got no answer). `code` is the number the connection gave with it, such
  *   as a websocket's close code or a JSON-RPC error code, and is `undefined`
  *   when it gave none.
- * - A check falls due one interval after the last one started, from
- *   `connected` or `disconnected`, so every check passes through `checking`.
+ * - Every check, made due or forced, passes through `checking`, from
+ *   `unknown`, `connected` or `disconnected`.
  */
 export const ConnectionProbeGraph = define({
     nodes: {

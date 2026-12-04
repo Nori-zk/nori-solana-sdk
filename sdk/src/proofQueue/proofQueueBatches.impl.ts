@@ -1,6 +1,7 @@
 import { catchError, concat, EMPTY, expand, forkJoin, last, map, merge, type Observable, of, switchMap } from 'rxjs';
 import { type ConnectedReadClients, type ProofRequestConnections } from '../proofRequest/connectedRead.js';
 import { type ProofRequestHistoryAddresses } from '../proofRequest/fetchProofRequestHistory.js';
+import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
 import { enqueuedProofRequests$ } from '../rpc/eth/enqueuedProofRequests.js';
 import {
     proofRequestsByTarget$,
@@ -73,9 +74,14 @@ const newestIndices = (batchCount: bigint, count: number): bigint[] =>
  * @param sources The bridge state and Ethereum blocks machines the view reads from.
  * @param recheckTrigger$ An extra refresh signal, e.g. Nori's stage changing on its websocket.
  * @param backoff How long a failed read waits before reading again.
+ * @param transportSupport Which transports its reads may go through, and which first (default: any transport in
+ *   the configurer's order). It reads logs over many block ranges, heavy for whichever transport carries them, so an
+ *   app reading through a user's wallet may keep it off the wallet with `{ only: ['http', 'websocket'] }`. Its
+ *   sources' machines keep their own.
  * @returns The running machine; its states carry the view. Its controls:
  *   - `retry()`: reads again now, without waiting, while failed.
  *   - `close()`: moves the machine to `closed`.
+ * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
 export function createProofQueueBatchesMachine(
     connections: ProofRequestConnections,
@@ -83,7 +89,8 @@ export function createProofQueueBatchesMachine(
     query: ProofQueueBatchesQuery,
     sources: ProofQueueBatchesSources,
     recheckTrigger$: Observable<unknown> = EMPTY,
-    backoff: ReadRetryBackoff = {}
+    backoff: ReadRetryBackoff = {},
+    transportSupport: ApiMethodTransportSupport = 'any'
 ) {
     /**
      * The bridge's queue cursor and batch count, and Ethereum's blocks, from
@@ -257,6 +264,7 @@ export function createProofQueueBatchesMachine(
                 )
             ),
         kind: 'logs',
+        transportSupport,
         backoff,
         // The submitting address it is filtered on is its starting data.
         start: { node: 'loading', data: { target: query.target, view: EMPTY_PROOF_QUEUE_BATCHES_VIEW, failedReads: 0 } },

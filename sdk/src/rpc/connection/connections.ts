@@ -6,11 +6,13 @@ import {
     combineLatest,
     defer,
     distinctUntilChanged,
+    EMPTY,
     filter,
     map,
     NEVER,
     type Observable,
     of,
+    ReplaySubject,
     startWith,
     switchMap,
     take,
@@ -24,7 +26,6 @@ import { ethereumHttp, type EthereumHttp } from '../eth/ethereumHttp.js';
 import { ethereumWallet, type EthereumWallet } from '../eth/ethereumWallet.impl.js';
 import { ethereumWebsocket, type EthereumWebsocket } from '../eth/ethereumWebsocket.js';
 import { createWalletAccountMachine } from '../eth/walletAccount.impl.js';
-import { walletSubscription$, walletSubscriptionEvents$ } from '../eth/walletSubscriptions.js';
 import { startNoriBridgeInfraTransitions } from '../nori/noriBridgeInfraTransitions.impl.js';
 import { noriWebsocket } from '../nori/noriWebsocket.js';
 import { arrived } from '../nori/state.js';
@@ -40,47 +41,42 @@ import {
     type SolanaRpc,
 } from '../solana/solanaHttp.js';
 import { solanaWebsocket, type SolanaWebsocket, solanaWebsocketUrlOf } from '../solana/solanaWebsocket.js';
+import {
+    type ApiMethodTransportSupport,
+    type EthereumOrder,
+    type ProvidedTransports,
+    providedSubscriptionTransports,
+    providedSupportedTransportsInConfigurersOrder,
+    type RequestKind,
+    type RequestTransport,
+    seatPriorityOf,
+    type SubscriptionTransport,
+} from './apiMethodTransportSupport.js';
 import { SERVING_NODES } from './connection.js';
 import { RequestNotSentError } from './httpGrants.js';
 import { ConnectionNotReadyError, type TransportName, type TransportState } from './connectionNotReady.js';
+import { type ConnectionProbeMachine } from './probe/ConnectionProbeGraph.impl.js';
 import { type HealthCheckTimings, resolveHealthCheckTimings } from './healthCheckTimings.js';
-import { type SubscriptionEvent } from './websocketSeatPool.js';
-import { createNetworkMachine, type NetworkOptions } from './network.impl.js';
+import { type JsonRpcSubscription } from './jsonRpcWebsocket.js';
+import { createNetworkMachine } from './network.impl.js';
+import { createNetworkConnectionProbeMachine } from './probe/probes/network/networkProbe.impl.js';
+import { createTestEndpointsConnectionProbeMachine, type NetworkOptions } from './probe/probes/network/testEndpointsProbe.impl.js';
+import { type SeatedSubscriptionEvent, SeatPoolReleasedError } from './websocketSeatPool.js';
 
 /** A machine's states, as far as being usable is concerned. */
 type MachineStates = StartedMachine<GraphState>;
 
-/** An Ethereum transport that serves requests: http, the websocket or the wallet. */
-export type RequestTransport = 'http' | 'websocket' | 'wallet';
-
-/** An Ethereum transport that serves subscriptions: the websocket or the wallet. */
-export type SubscriptionTransport = 'websocket' | 'wallet';
-
-/** The order Ethereum's transports are tried in, per kind of request; the caller's. */
-export interface EthereumOrder {
-    calls?: RequestTransport[];
-    logs?: RequestTransport[];
-    subscriptions?: SubscriptionTransport[];
-}
-
-/** Something to send `eth_subscribe` through: the websocket, or the wallet. */
-export interface EthereumSubscriptionSocket {
-    /** The subscription's results. */
-    ethSubscribe<T>(params: unknown[]): Observable<T>;
-    /** The node acknowledging the subscription, each time it is made, then each result. */
-    ethSubscribeEvents<T>(params: unknown[]): Observable<SubscriptionEvent<T>>;
-}
+/** The transports that can serve subscriptions on Ethereum. */
+const ETHEREUM_SUBSCRIPTION_TRANSPORTS: readonly RequestTransport[] = ['websocket', 'wallet'];
 
 /** What makes up the Ethereum chain object: the transports the app configured. */
 export interface EthereumTransports {
-    http?: Pick<EthereumHttp, 'connection' | 'current' | 'load$' | 'reportReadFailed' | 'close'>;
-    websocket?: Pick<
-        EthereumWebsocket,
-        'connection' | 'connectionProbe' | 'socket' | 'current' | 'clientOf' | 'load$' | 'subscriptionMetrics$' | 'reportReadFailed' | 'close'
-    >;
+    http?: Pick<EthereumHttp, 'connection' | 'connectionProbe' | 'current' | 'load$' | 'close'>;
+    websocket?: Pick<EthereumWebsocket, 'connection' | 'connectionProbe' | 'socket' | 'providerOf' | 'clientOf' | 'metrics$' | 'warnings$'>;
     wallet?: Pick<
         EthereumWallet,
         | 'connection'
+        | 'connectionProbe'
         | 'current'
         | 'load$'
         | 'currentWalletProvider'
@@ -88,17 +84,18 @@ export interface EthereumTransports {
         | 'walletEvents$'
         | 'chooseWallet'
         | 'switchToExpectedChain'
-        | 'reportReadFailed'
+        | 'uuid$'
+        | 'subscriptionsOf'
+        | 'metrics$'
+        | 'warnings$'
         | 'close'
     >;
 }
 
 /** What makes up the Solana chain object: the RPC endpoints and the websocket. */
 export interface SolanaTransports {
-    http: Pick<SolanaHttp, 'connection' | 'rpcOf' | 'load$' | 'reportReadFailed' | 'close'>;
-    websocket: Pick<SolanaWebsocket, 'connection' | 'connectionProbe' | 'socket' | 'clientOf' | 'load$' | 'subscriptionMetrics$'> & {
-        close(): void;
-    };
+    http: Pick<SolanaHttp, 'connection' | 'connectionProbe' | 'rpcOf' | 'load$' | 'close'>;
+    websocket: Pick<SolanaWebsocket, 'connection' | 'connectionProbe' | 'socket' | 'clientOf' | 'metrics$' | 'warnings$'>;
     /** The user's Solana wallet, which signs and sends the app's Solana transactions. */
     wallet?: SolanaWallet;
 }
@@ -175,23 +172,25 @@ function readyOf<TClient>(
 }
 
 /**
- * The caller's order for one kind of request, keeping only configured
- * transports. With no order given, the one configured transport that can
- * serve it is used; with several, the caller must give the order.
+ * The configurer's order for one kind of request, as given. With no order
+ * given, the one configured transport that can serve it is used; with
+ * several, the configurer must give the order. A transport the given order
+ * names that was not provided is left out when an API method's transport
+ * support is applied (`providedSupportedTransportsInConfigurersOrder`).
  *
  * @param kind The kind of request, for the error.
- * @param given The caller's order, if any.
+ * @param given The configurer's order, if any.
  * @param capable The transports that can serve it.
  * @param configured Which transports are configured.
- * @returns The transports to try, in order.
+ * @returns The configurer's order.
  */
 function orderFor<TTransport extends RequestTransport>(
-    kind: keyof EthereumOrder,
+    kind: RequestKind,
     given: TTransport[] | undefined,
     capable: TTransport[],
     configured: (transport: TTransport) => boolean
 ): TTransport[] {
-    if (given !== undefined) return given.filter(configured);
+    if (given !== undefined) return given;
     const available = capable.filter(configured);
     if (available.length <= 1) return available;
     throw new Error(
@@ -199,14 +198,18 @@ function orderFor<TTransport extends RequestTransport>(
     );
 }
 
+/** Whether a failure is the pool being released as its channel moved on: the asker asks the next pool. */
+const releasedAsTheChannelMovedOn = (error: unknown): boolean => error instanceof SeatPoolReleasedError;
+
 /**
  * The Ethereum chain object over the transports the app configured: each
  * transport with its machine and `close()` (the wallet also `ready$()`, to
  * sign), and `forCalls$`, `forLogs$` and `subscriptionsOf`, which go
- * through them in the caller's order.
+ * through them in the configurer's order with an API method's transport
+ * support applied.
  *
  * @param transports The configured transports.
- * @param order The caller's order per kind of request.
+ * @param order The configurer's order per kind of request.
  * @param pollIntervalMs How often the chain changes machine polls while no transport can subscribe.
  * @returns The chain object.
  */
@@ -217,20 +220,46 @@ export function ethereumChain(
 ) {
     const { http, websocket, wallet } = transports;
     const configured = (transport: RequestTransport) => transports[transport] !== undefined;
+    const provided: ProvidedTransports = { http: configured('http'), websocket: configured('websocket'), wallet: configured('wallet') };
     const transportName = (transport: RequestTransport): TransportName => `ethereum.${transport}`;
-    const report = {
-        http: () => http?.reportReadFailed(),
-        websocket: () => websocket?.reportReadFailed(),
-        wallet: () => wallet?.reportReadFailed(),
+    const configurersOrder: Record<RequestKind, RequestTransport[]> = {
+        calls: orderFor('calls', order.calls, ['http', 'websocket', 'wallet'], configured),
+        logs: orderFor('logs', order.logs, ['http', 'websocket', 'wallet'], configured),
+        subscriptions: orderFor('subscriptions', order.subscriptions, ['websocket', 'wallet'], configured),
     };
-    const callsOrder = orderFor('calls', order.calls, ['http', 'websocket', 'wallet'], configured);
-    const logsOrder = orderFor('logs', order.logs, ['http', 'websocket', 'wallet'], configured);
-    const subscriptionsOrder = orderFor(
-        'subscriptions',
-        order.subscriptions,
-        ['websocket', 'wallet'],
-        configured
-    );
+
+    /**
+     * The transports a read of one kind goes through for an API method:
+     * the configurer's order with its transport support applied, kept to
+     * those provided.
+     *
+     * @throws As `providedSupportedTransportsInConfigurersOrder`.
+     */
+    const transportsFor = (kind: 'calls' | 'logs', support: ApiMethodTransportSupport): RequestTransport[] =>
+        providedSupportedTransportsInConfigurersOrder(support, configurersOrder[kind], provided);
+
+    /**
+     * The transports an API method's trigger subscribes through: the
+     * configurer's subscriptions order with its transport support applied,
+     * kept to those provided; empty when it polls.
+     *
+     * @throws As `providedSubscriptionTransports`.
+     */
+    const subscriptionTransportsFor = (support: ApiMethodTransportSupport): SubscriptionTransport[] =>
+        providedSubscriptionTransports(support, configurersOrder.subscriptions, provided, ETHEREUM_SUBSCRIPTION_TRANSPORTS).filter(
+            (transport): transport is SubscriptionTransport => transport !== 'http'
+        );
+
+    /**
+     * The provider of a transport for a subscriber, while its machine is in
+     * `state`: the websocket's for the URL it serves over.
+     */
+    const providerIn = (transport: RequestTransport, state: GraphState, subscriber: RunningMachine): EthereumProvider | undefined => {
+        if (transport === 'http') return http?.current(subscriber);
+        if (transport === 'wallet') return wallet?.current(subscriber);
+        const url = (state.data as { url?: unknown }).url;
+        return websocket !== undefined && typeof url === 'string' ? websocket.providerOf(url, subscriber) : undefined;
+    };
 
     /**
      * Runs `op` on the first transport in `transportOrder` whose machine is
@@ -240,31 +269,30 @@ export function ethereumChain(
      * (`ConnectionNotReadyError`). Unsubscribing cancels it.
      */
     const runInOrder$ = <T>(
-        transportOrder: RequestTransport[],
+        transportOrder: () => RequestTransport[],
         subscriber: RunningMachine,
         op: (provider: EthereumProvider) => Observable<T>
     ): Observable<T> =>
         defer(() => {
+            const inOrder = transportOrder();
             const notReady: TransportState[] = [];
             const attempt = (index: number): Observable<T> => {
-                if (index >= transportOrder.length)
+                if (index >= inOrder.length)
                     return throwError(() => new ConnectionNotReadyError(notReady));
-                const transport = transportOrder[index];
+                const transport = inOrder[index];
                 const machine: MachineStates | undefined = transports[transport]?.connection;
                 if (machine === undefined) return attempt(index + 1);
                 return machine.state$.pipe(
                     take(1),
                     switchMap((state) => {
-                        const provider = transports[transport]?.current(subscriber) as EthereumProvider | undefined;
-                        if (!SERVING_NODES.includes(state.node) || provider === undefined) {
+                        const provider = SERVING_NODES.includes(state.node) ? providerIn(transport, state, subscriber) : undefined;
+                        if (provider === undefined) {
                             notReady.push({ transport: transportName(transport), state });
                             return attempt(index + 1);
                         }
                         return op(provider).pipe(
                             catchError((error: unknown) => {
                                 if (!neverReachedNode(error)) return throwError(() => error);
-                                // A request never sent (its connection moved on) says nothing of the endpoint.
-                                if (!notSent(error)) report[transport]();
                                 notReady.push({
                                     transport: transportName(transport),
                                     state: { node: 'noResponse', data: { error: messageOf(error) } },
@@ -278,37 +306,18 @@ export function ethereumChain(
             return attempt(0);
         });
 
-    const forCalls$ = <T>(subscriber: RunningMachine, op: (provider: EthereumProvider) => Observable<T>): Observable<T> =>
-        runInOrder$(callsOrder, subscriber, op);
+    const forCalls$ = <T>(
+        subscriber: RunningMachine,
+        op: (provider: EthereumProvider) => Observable<T>,
+        support: ApiMethodTransportSupport = 'any'
+    ): Observable<T> => runInOrder$(() => transportsFor('calls', support), subscriber, op);
 
-    const forLogs$ = <T>(subscriber: RunningMachine, op: (provider: EthereumProvider) => Observable<T>): Observable<T> =>
-        runInOrder$(logsOrder, subscriber, op);
+    const forLogs$ = <T>(
+        subscriber: RunningMachine,
+        op: (provider: EthereumProvider) => Observable<T>,
+        support: ApiMethodTransportSupport = 'any'
+    ): Observable<T> => runInOrder$(() => transportsFor('logs', support), subscriber, op);
 
-    /** Where `eth_subscribe` goes for each subscription transport, its requests on the subscriber's turns. */
-    const subscriptionSockets: Record<
-        SubscriptionTransport,
-        (subscriber: RunningMachine) => EthereumSubscriptionSocket | undefined
-    > = {
-        websocket: (subscriber) => {
-            const client = websocket?.clientOf(subscriber);
-            return (
-                client && {
-                    ethSubscribe: <T>(params: unknown[]) => client.topic$<T>('eth_subscribe', params, 'eth_unsubscribe'),
-                    ethSubscribeEvents: <T>(params: unknown[]) =>
-                        client.subscription$<T>('eth_subscribe', params, 'eth_unsubscribe'),
-                }
-            );
-        },
-        wallet: (subscriber) => {
-            const provider = wallet?.currentWalletProvider(subscriber);
-            return (
-                provider && {
-                    ethSubscribe: <T>(params: unknown[]) => walletSubscription$<T>(provider, params),
-                    ethSubscribeEvents: <T>(params: unknown[]) => walletSubscriptionEvents$<T>(provider, params),
-                }
-            );
-        },
-    };
     /**
      * Whether a transport's machine is usable, as it changes.
      *
@@ -328,45 +337,63 @@ export function ethereumChain(
               );
     };
 
+    /** The transports of a list whose machine is usable, in that order, as it changes. */
+    const usableInOrder$ = <TTransport extends RequestTransport>(inOrder: TTransport[], whileConnecting = false): Observable<TTransport[]> =>
+        inOrder.length === 0
+            ? NEVER.pipe(startWith([]))
+            : combineLatest(inOrder.map((transport) => transportUsable$(transport, whileConnecting))).pipe(
+                  map((usable) => inOrder.filter((_, i) => usable[i]))
+              );
+
     const forTransport$ = <T>(
         transport: RequestTransport,
         subscriber: RunningMachine,
         op: (provider: EthereumProvider) => Observable<T>
-    ): Observable<T> => runInOrder$([transport], subscriber, op);
-
-    /** The transports in the caller's subscriptions order whose machine is usable, in that order, as it changes. */
-    const subscribable$: Observable<SubscriptionTransport[]> =
-        subscriptionsOrder.length === 0
-            ? NEVER.pipe(startWith([]))
-            : combineLatest(subscriptionsOrder.map((transport) => transportUsable$(transport))).pipe(
-                  map((usable) => subscriptionsOrder.filter((_, i) => usable[i]))
-              );
+    ): Observable<T> => runInOrder$(() => [transport], subscriber, op);
 
     /**
-     * `eth_subscribe` on one transport, its requests on the subscriber's
-     * turns: the node acknowledging it, then each result; errors with its
-     * state (`ConnectionNotReadyError`) when it has nothing to send it through.
+     * `eth_subscribe` on one transport, through that transport's pool on the
+     * subscriber's behalf: whether it has a seat, the node accepting it each
+     * time it is made, then each result. It is asked of the pool of the URL
+     * (the websocket) or the wallet (the wallet) the transport serves now, and
+     * asked again of the next one when that changes. It errors with
+     * `ConnectionNotReadyError` when the transport is not configured.
      */
-    const ethSubscribe$ = <T>(
+    const seatedSubscription$ = <T>(
         transport: SubscriptionTransport,
         params: unknown[],
-        subscriber: RunningMachine
-    ): Observable<SubscriptionEvent<T>> =>
-        defer(() => {
-            const socket = subscriptionSockets[transport](subscriber);
-            if (socket !== undefined) return socket.ethSubscribeEvents<T>(params);
-            const machine: MachineStates | undefined = transports[transport]?.connection;
-            return (machine?.state$ ?? of({ node: 'notConfigured', data: {} })).pipe(
-                take(1),
-                switchMap((state) =>
-                    throwError(() => new ConnectionNotReadyError([{ transport: transportName(transport), state }]))
+        subscriber: RunningMachine,
+        support: ApiMethodTransportSupport
+    ): Observable<SeatedSubscriptionEvent<T>> => {
+        const askedAgainOnRelease = catchError((error: unknown) => (releasedAsTheChannelMovedOn(error) ? EMPTY : throwError(() => error)));
+        if (transport === 'websocket' && websocket !== undefined)
+            return websocket.socket.url$.pipe(
+                switchMap((url) =>
+                    websocket
+                        .clientOf(url, subscriber)
+                        .subscription$<T>(
+                            { subscribeMethod: 'eth_subscribe', params, unsubscribeMethod: 'eth_unsubscribe' },
+                            seatPriorityOf(support, 'websocket')
+                        )
+                        .pipe(askedAgainOnRelease)
                 )
             );
-        });
+        if (transport === 'wallet' && wallet !== undefined)
+            return wallet.uuid$.pipe(
+                switchMap((uuid) =>
+                    wallet.subscriptionsOf(uuid, subscriber).subscription$<T>(params, seatPriorityOf(support, 'wallet')).pipe(askedAgainOnRelease)
+                )
+            );
+        return throwError(
+            () => new ConnectionNotReadyError([{ transport: transportName(transport), state: { node: 'notConfigured', data: {} } }])
+        );
+    };
 
     const chain = {
         http: {
             connection: http?.connection,
+            /** http's checks, each one shown as it happens. */
+            connectionProbe: http?.connectionProbe,
             /** Each second's count of the requests through http's grants, and the rate after it. */
             load$: http?.load$ ?? NEVER,
             close: () => http?.close(),
@@ -376,16 +403,22 @@ export function ethereumChain(
             /** The websocket's checks, each one shown as it happens. */
             connectionProbe: websocket?.connectionProbe,
             socket: websocket?.socket,
-            /** Each second's count of the requests through the websocket's grants, and the rate after it. */
-            load$: websocket?.load$ ?? NEVER,
-            /** Each second's measurements of the JSON-RPC subscriptions on the websocket and their pushes. */
-            subscriptionMetrics$: websocket?.subscriptionMetrics$ ?? NEVER,
-            close: () => websocket?.close(),
+            /** Each second's measurements of the seat pool of the URL the websocket connects to. */
+            metrics$: websocket?.metrics$ ?? NEVER,
+            /** The `only` subscriptions that endpoint will not carry, as they change. */
+            warnings$: websocket?.warnings$ ?? NEVER,
+            close: () => websocket?.socket.complete(),
         },
         wallet: {
             connection: wallet?.connection,
+            /** The wallet's checks, each one shown as it happens. */
+            connectionProbe: wallet?.connectionProbe,
             /** Each second's count of the requests through the wallet's grants, and the rate after it. */
             load$: wallet?.load$ ?? NEVER,
+            /** Each second's measurements of the chosen wallet's seat pool. */
+            metrics$: wallet?.metrics$ ?? NEVER,
+            /** The `only` subscriptions the chosen wallet will not carry, as they change. */
+            warnings$: wallet?.warnings$ ?? NEVER,
             ready$: readyOf<BrowserProvider>(
                 transportName('wallet'),
                 wallet,
@@ -397,12 +430,13 @@ export function ethereumChain(
             close: () => wallet?.close(),
         },
     };
-    const callsUsable$ = (whileConnecting: boolean) =>
-        (callsOrder.length === 0
-            ? of([false])
-            : combineLatest(callsOrder.map((transport) => transportUsable$(transport, whileConnecting)))
-        ).pipe(
-            map((usable) => usable.some(Boolean)),
+
+    /** Whether any transport a read of one kind goes through for the support is usable, as it changes. */
+    const callsUsable$ = (whileConnecting: boolean, support: ApiMethodTransportSupport = 'any', kind: 'calls' | 'logs' = 'calls') =>
+        defer(() => usableInOrder$(transportsFor(kind, support), whileConnecting)).pipe(
+            map((usable) => usable.length > 0),
+            // A support the configuration cannot serve was refused when its API method was constructed.
+            catchError(() => of(false)),
             distinctUntilChanged()
         );
     const walletProvider$ = (subscriber: RunningMachine): Observable<Eip1193EventProvider> =>
@@ -412,8 +446,10 @@ export function ethereumChain(
         forCalls$,
         forLogs$,
         forTransport$,
-        subscribable$,
-        ethSubscribe$,
+        transportsFor,
+        subscriptionTransportsFor,
+        usableInOrder$,
+        seatedSubscription$,
         pollIntervalMs,
         callsUsable$,
         transportUsable$,
@@ -428,21 +464,32 @@ export type Ethereum = ReturnType<typeof ethereumChain>;
 
 /** What the sdk's own functions reach an Ethereum chain object through; not on the object. */
 interface EthereumInternals {
-    forCalls$<T>(subscriber: RunningMachine, op: (provider: EthereumProvider) => Observable<T>): Observable<T>;
-    forLogs$<T>(subscriber: RunningMachine, op: (provider: EthereumProvider) => Observable<T>): Observable<T>;
+    forCalls$<T>(
+        subscriber: RunningMachine,
+        op: (provider: EthereumProvider) => Observable<T>,
+        support?: ApiMethodTransportSupport
+    ): Observable<T>;
+    forLogs$<T>(
+        subscriber: RunningMachine,
+        op: (provider: EthereumProvider) => Observable<T>,
+        support?: ApiMethodTransportSupport
+    ): Observable<T>;
     forTransport$<T>(
         transport: RequestTransport,
         subscriber: RunningMachine,
         op: (provider: EthereumProvider) => Observable<T>
     ): Observable<T>;
-    subscribable$: Observable<SubscriptionTransport[]>;
-    ethSubscribe$<T>(
+    transportsFor(kind: 'calls' | 'logs', support: ApiMethodTransportSupport): RequestTransport[];
+    subscriptionTransportsFor(support: ApiMethodTransportSupport): SubscriptionTransport[];
+    usableInOrder$<TTransport extends RequestTransport>(inOrder: TTransport[], whileConnecting?: boolean): Observable<TTransport[]>;
+    seatedSubscription$<T>(
         transport: SubscriptionTransport,
         params: unknown[],
-        subscriber: RunningMachine
-    ): Observable<SubscriptionEvent<T>>;
+        subscriber: RunningMachine,
+        support: ApiMethodTransportSupport
+    ): Observable<SeatedSubscriptionEvent<T>>;
     pollIntervalMs: number;
-    callsUsable$(whileConnecting: boolean): Observable<boolean>;
+    callsUsable$(whileConnecting: boolean, support?: ApiMethodTransportSupport, kind?: 'calls' | 'logs'): Observable<boolean>;
     transportUsable$(transport: RequestTransport, whileConnecting?: boolean): Observable<boolean>;
     walletProvider$(subscriber: RunningMachine): Observable<Eip1193EventProvider>;
     walletEvents$: Observable<Eip1193Events>;
@@ -464,23 +511,26 @@ function internalsOf(ethereum: Ethereum): EthereumInternals {
 }
 
 /**
- * Runs `op` on the first usable transport in the chain's calls order, its
- * requests on the subscriber's turns; a request in it that never reached
- * the node tells that transport and runs `op` on the next. With none left
- * it errors with every transport's state (`ConnectionNotReadyError`).
- * Unsubscribing cancels it.
+ * Runs `op` on the first usable transport of the chain's calls order with
+ * an API method's transport support applied, its requests on the
+ * subscriber's turns; a request in it that never reached the node tells
+ * that transport and runs `op` on the next. With none left it errors with
+ * every transport's state (`ConnectionNotReadyError`). Unsubscribing
+ * cancels it.
  *
  * @param ethereum The chain.
  * @param subscriber The machine the requests are for.
  * @param op The read, given the provider.
+ * @param support The API method's transport support (default: any transport in the configurer's order).
  * @returns What `op` emits.
  */
 export function forCalls$<T>(
     ethereum: Ethereum,
     subscriber: RunningMachine,
-    op: (provider: EthereumProvider) => Observable<T>
+    op: (provider: EthereumProvider) => Observable<T>,
+    support: ApiMethodTransportSupport = 'any'
 ): Observable<T> {
-    return internalsOf(ethereum).forCalls$(subscriber, op);
+    return internalsOf(ethereum).forCalls$(subscriber, op, support);
 }
 
 /**
@@ -489,48 +539,84 @@ export function forCalls$<T>(
  * @param ethereum The chain.
  * @param subscriber The machine the requests are for.
  * @param op The read, given the provider.
+ * @param support The API method's transport support (default: any transport in the configurer's order).
  * @returns What `op` emits.
  */
 export function forLogs$<T>(
     ethereum: Ethereum,
     subscriber: RunningMachine,
-    op: (provider: EthereumProvider) => Observable<T>
+    op: (provider: EthereumProvider) => Observable<T>,
+    support: ApiMethodTransportSupport = 'any'
 ): Observable<T> {
-    return internalsOf(ethereum).forLogs$(subscriber, op);
+    return internalsOf(ethereum).forLogs$(subscriber, op, support);
 }
 
 /**
- * What Ethereum's subscriptions go through: the chain changes machine's
- * transports.
+ * On construction of an API method that reads Ethereum: the transports its
+ * reads of one kind go through, the configurer's order with its transport
+ * support applied, kept to those provided.
+ *
+ * @param ethereum The chain.
+ * @param kind Whether Ethereum's calls or logs order applies.
+ * @param support The API method's transport support.
+ * @returns The transports, in order.
+ * @throws As `providedSupportedTransportsInConfigurersOrder`, when the configuration cannot serve the support.
+ */
+export function ethereumTransportsFor(
+    ethereum: Ethereum,
+    kind: 'calls' | 'logs',
+    support: ApiMethodTransportSupport
+): RequestTransport[] {
+    return internalsOf(ethereum).transportsFor(kind, support);
+}
+
+/**
+ * What one API method's Ethereum trigger subscribes through: the chain
+ * changes machine's transports. Called on construction of the API method,
+ * so a support the configuration cannot serve is refused there.
  *
  * @param ethereum The Ethereum chain.
+ * @param support The API method's transport support.
  * @returns
- *   - `subscribable$`: the transports in the chain's subscriptions order whose machine is usable, in that order, as it changes.
- *   - `ethSubscribe$(transport, params)`: `eth_subscribe` on one of them: its acknowledgement, then each result.
+ *   - `transports`: the transports the trigger subscribes through, in order.
+ *   - `subscribable$`: those whose machine is usable, in order, as it changes.
+ *   - `seatedSubscription$(transport, params, subscriber)`: `eth_subscribe` on one of them through its pool: whether
+ *     it has a seat, the node accepting it, then each result.
  *   - `pollIntervalMs`: how often to poll while none can subscribe.
+ * @throws As `providedSubscriptionTransports`, when the configuration cannot serve the support.
  */
-export function subscriptionsOf(
-    ethereum: Ethereum
-): Pick<EthereumInternals, 'subscribable$' | 'ethSubscribe$' | 'pollIntervalMs'> {
-    const { subscribable$, ethSubscribe$, pollIntervalMs } = internalsOf(ethereum);
-    return { subscribable$, ethSubscribe$, pollIntervalMs };
+export function subscriptionsOf(ethereum: Ethereum, support: ApiMethodTransportSupport = 'any') {
+    const { subscriptionTransportsFor, usableInOrder$, seatedSubscription$, pollIntervalMs } = internalsOf(ethereum);
+    const inOrder = subscriptionTransportsFor(support);
+    return {
+        /** The transports the trigger subscribes through, in order; it asks no other transport's pool for a seat. */
+        transports: inOrder,
+        subscribable$: usableInOrder$(inOrder),
+        seatedSubscription$: <T>(transport: SubscriptionTransport, params: unknown[], subscriber: RunningMachine) =>
+            seatedSubscription$<T>(transport, params, subscriber, support),
+        pollIntervalMs,
+    };
 }
 
 /**
- * Whether any transport in an Ethereum chain's calls order is usable, as it
- * changes; the reading machines gate on it.
+ * Whether any transport an Ethereum read goes through for an API method is
+ * usable, as it changes; the reading machines gate on it.
  *
  * @param ethereum An Ethereum chain object.
  * @param whileConnecting Count a transport re-checking itself as usable: a
  *   failed request sends it there, and what that failure was is decided
  *   once the check settles.
+ * @param support The API method's transport support (default: any transport in the configurer's order).
+ * @param kind Whether Ethereum's calls or logs order applies (default: calls).
  * @returns `true` while a call could be made.
  */
 export function ethereumCallsUsable$(
     ethereum: Ethereum,
-    whileConnecting = false
+    whileConnecting = false,
+    support: ApiMethodTransportSupport = 'any',
+    kind: 'calls' | 'logs' = 'calls'
 ): Observable<boolean> {
-    return internals.get(ethereum)?.callsUsable$(whileConnecting) ?? of(false);
+    return internals.get(ethereum)?.callsUsable$(whileConnecting, support, kind) ?? of(false);
 }
 
 /**
@@ -594,6 +680,20 @@ export function walletEventsOf$(ethereum: Ethereum): Observable<Eip1193Events> {
 }
 
 /**
+ * Solana's configurer's order, which is fixed: Solana reads go over its
+ * http, and its subscriptions over its websocket. An API method's transport
+ * support is applied to it as to Ethereum's.
+ */
+const SOLANA_ORDER: Record<RequestKind, RequestTransport[]> = {
+    calls: ['http'],
+    logs: ['http'],
+    subscriptions: ['websocket'],
+};
+
+/** Solana's http and websocket are always there; its wallet only signs and sends, so it is no request transport. */
+const SOLANA_PROVIDED: ProvidedTransports = { http: true, websocket: true };
+
+/**
  * The Solana chain object: its RPC endpoints (`http`), which serve every
  * read, and its websocket, which serves its subscriptions, and the user's
  * wallet, which signs; each with its machine and `close()`.
@@ -606,8 +706,8 @@ export function solanaChain({ http, websocket, wallet }: SolanaTransports, pollI
     /**
      * Runs `op` on the RPC of the endpoint whose check passed while http
      * serves requests (`ready`, `overwhelmed`), its requests on the
-     * subscriber's turns; a request that failed to reach a healthy node tells
-     * http. Otherwise it errors with http's state (`ConnectionNotReadyError`).
+     * subscriber's turns; a request that failed to reach the node errors with
+     * `noResponse`. Otherwise it errors with http's state (`ConnectionNotReadyError`).
      * Unsubscribing cancels it.
      */
     const forSolana$ = <T>(subscriber: RunningMachine, op: (rpc: SolanaRpc) => Observable<T>): Observable<T> =>
@@ -624,8 +724,6 @@ export function solanaChain({ http, websocket, wallet }: SolanaTransports, pollI
                     catchError((error: unknown) => {
                         if (!(error instanceof SolanaRpcTransportError) && !(error instanceof RequestNotSentError))
                             return throwError(() => error);
-                        // A request never sent (its connection moved on) says nothing of the endpoint.
-                        if (error instanceof SolanaRpcTransportError) http.reportReadFailed();
                         return throwError(
                             () =>
                                 new ConnectionNotReadyError([
@@ -646,22 +744,36 @@ export function solanaChain({ http, websocket, wallet }: SolanaTransports, pollI
             distinctUntilChanged()
         );
 
-    const subscribable$: Observable<boolean> = websocket.connection.state$.pipe(
+    const websocketServes$: Observable<boolean> = websocket.connection.state$.pipe(
         map(({ node }) => SERVING_NODES.includes(node)),
         distinctUntilChanged()
     );
 
-    const subscribe$ = <T>(
-        subscribeMethod: string,
-        params: unknown[],
-        unsubscribeMethod: string,
-        subscriber: RunningMachine
-    ): Observable<SubscriptionEvent<T>> =>
-        websocket.clientOf(subscriber).subscription$<T>(subscribeMethod, params, unsubscribeMethod);
+    /**
+     * One subscription on the websocket, through the pool of the URL it
+     * connects to on the subscriber's behalf: whether it has a seat, the node
+     * accepting it each time it is made, then each notification. It is asked
+     * again of the next URL's pool when the websocket moves on.
+     */
+    const seatedSubscription$ = <T>(
+        subscription: JsonRpcSubscription,
+        subscriber: RunningMachine,
+        support: ApiMethodTransportSupport
+    ): Observable<SeatedSubscriptionEvent<T>> =>
+        websocket.socket.url$.pipe(
+            switchMap((url) =>
+                websocket
+                    .clientOf(url, subscriber)
+                    .subscription$<T>(subscription, seatPriorityOf(support, 'websocket'))
+                    .pipe(catchError((error: unknown) => (releasedAsTheChannelMovedOn(error) ? EMPTY : throwError(() => error))))
+            )
+        );
 
     const chain = {
         http: {
             connection: http.connection,
+            /** http's checks, each one shown as it happens. */
+            connectionProbe: http.connectionProbe,
             /** Each second's count of the requests through http's grants, and the rate after it. */
             load$: http.load$,
             close: () => http.close(),
@@ -671,11 +783,11 @@ export function solanaChain({ http, websocket, wallet }: SolanaTransports, pollI
             /** The websocket's checks, each one shown as it happens. */
             connectionProbe: websocket.connectionProbe,
             socket: websocket.socket,
-            /** Each second's count of the requests through the websocket's grants, and the rate after it. */
-            load$: websocket.load$,
-            /** Each second's measurements of the JSON-RPC subscriptions on the websocket and their pushes. */
-            subscriptionMetrics$: websocket.subscriptionMetrics$,
-            close: () => websocket.close(),
+            /** Each second's measurements of the seat pool of the URL the websocket connects to. */
+            metrics$: websocket.metrics$,
+            /** The `only` subscriptions that endpoint will not carry, as they change. */
+            warnings$: websocket.warnings$,
+            close: () => websocket.socket.complete(),
         },
         wallet: {
             connection: wallet?.connection,
@@ -698,7 +810,7 @@ export function solanaChain({ http, websocket, wallet }: SolanaTransports, pollI
                   map(({ node }) => node === 'ready'),
                   distinctUntilChanged()
               );
-    solanaInternals.set(chain, { forSolana$, callsUsable$, walletUsable$, subscribable$, subscribe$, pollIntervalMs });
+    solanaInternals.set(chain, { forSolana$, callsUsable$, walletUsable$, websocketServes$, seatedSubscription$, pollIntervalMs });
     return chain;
 }
 
@@ -710,13 +822,12 @@ interface SolanaInternals {
     forSolana$<T>(subscriber: RunningMachine, op: (rpc: SolanaRpc) => Observable<T>): Observable<T>;
     callsUsable$(whileConnecting: boolean): Observable<boolean>;
     walletUsable$: Observable<boolean>;
-    subscribable$: Observable<boolean>;
-    subscribe$<T>(
-        subscribeMethod: string,
-        params: unknown[],
-        unsubscribeMethod: string,
-        subscriber: RunningMachine
-    ): Observable<SubscriptionEvent<T>>;
+    websocketServes$: Observable<boolean>;
+    seatedSubscription$<T>(
+        subscription: JsonRpcSubscription,
+        subscriber: RunningMachine,
+        support: ApiMethodTransportSupport
+    ): Observable<SeatedSubscriptionEvent<T>>;
     pollIntervalMs: number;
 }
 
@@ -756,6 +867,19 @@ export function forSolana$<T>(
 }
 
 /**
+ * On construction of an API method that reads Solana: checks that its
+ * transport support lets its reads go over Solana's http, the only
+ * transport Solana reads go through.
+ *
+ * @param support The API method's transport support.
+ * @returns The transports, in order: Solana's http.
+ * @throws As `providedSupportedTransportsInConfigurersOrder`, when the support rules out Solana's http.
+ */
+export function solanaTransportsFor(support: ApiMethodTransportSupport): RequestTransport[] {
+    return providedSupportedTransportsInConfigurersOrder(support, SOLANA_ORDER.calls, SOLANA_PROVIDED);
+}
+
+/**
  * Whether Solana's http can serve a read, as it changes; the reading
  * machines gate on it.
  *
@@ -779,21 +903,33 @@ export function solanaWalletUsable$(solana: Solana): Observable<boolean> {
 }
 
 /**
- * What Solana's subscriptions go through: the Solana changes machine's
- * websocket.
+ * What one API method's Solana trigger subscribes through: the Solana
+ * changes machine's websocket, when its transport support lets it take
+ * pushes there. Called on construction of the API method, so a support the
+ * configuration cannot serve is refused there.
  *
  * @param solana The Solana chain.
+ * @param support The API method's transport support.
  * @returns
- *   - `subscribable$`: whether the websocket serves, as it changes.
- *   - `subscribe$(subscribeMethod, params, unsubscribeMethod, subscriber)`: one subscription on it, on the subscriber's
- *     turns: its acknowledgement, then each notification.
+ *   - `subscribable$`: whether the websocket serves the trigger, as it changes; never when the support rules it out.
+ *   - `seatedSubscription$(subscription, subscriber)`: one subscription on it through its pool: whether it has a
+ *     seat, the node accepting it, then each notification.
  *   - `pollIntervalMs`: how often to poll while it does not serve.
+ * @throws As `providedSubscriptionTransports`, when the configuration cannot serve the support.
  */
-export function solanaSubscriptionsOf(
-    solana: Solana
-): Pick<SolanaInternals, 'subscribable$' | 'subscribe$' | 'pollIntervalMs'> {
-    const { subscribable$, subscribe$, pollIntervalMs } = solanaInternalsOf(solana);
-    return { subscribable$, subscribe$, pollIntervalMs };
+export function solanaSubscriptionsOf(solana: Solana, support: ApiMethodTransportSupport = 'any') {
+    const { websocketServes$, seatedSubscription$, pollIntervalMs } = solanaInternalsOf(solana);
+    const subscribes = providedSubscriptionTransports(support, SOLANA_ORDER.subscriptions, SOLANA_PROVIDED, ['websocket']).includes(
+        'websocket'
+    );
+    return {
+        /** Whether the trigger subscribes on the websocket at all; when not, it asks the websocket's pool for no seat. */
+        subscribes,
+        subscribable$: subscribes ? websocketServes$ : NEVER.pipe(startWith(false)),
+        seatedSubscription$: <T>(subscription: JsonRpcSubscription, subscriber: RunningMachine) =>
+            seatedSubscription$<T>(subscription, subscriber, support),
+        pollIntervalMs,
+    };
 }
 
 /** Options for `createConnections`: which transports the app has, and settings for all of them. */
@@ -836,6 +972,13 @@ export interface ConnectionsOptions {
  * checks and retries are set once for all of them. `createConnections`
  * opens one of these per set of options and shares it.
  *
+ * The network machine is driven by the network's probe
+ * (`network.connectionProbe`): the union of the fallback loop's probe (the
+ * test endpoints) and every connection's probe, filled in once the
+ * transports exist. Every websocket and the wallet take the network's probe,
+ * which their pools wait on to tell an endpoint cutting a session from the
+ * internet going down.
+ *
  * @param options The transports and their settings.
  * @returns `network`, `ethereum`, `solana`, `nori`, and `close()` for everything.
  */
@@ -843,7 +986,7 @@ function openConnections(options: ConnectionsOptions) {
     // The network's probe is the union of the fallback loop's probe and every connection's. Its members are passed in
     // once the transports exist, and the network machine is driven by it.
     const testEndpointsProbe = createTestEndpointsConnectionProbeMachine(options.network);
-    const probeMembers$ = new ReplaySubject<readonly Pick<ConnectionProbeMachine, 'event$'>[]>(1);
+    const probeMembers$ = new ReplaySubject<readonly Pick<ConnectionProbeMachine, 'state$' | 'checkNow'>[]>(1);
     const networkConnectionProbe = createNetworkConnectionProbeMachine(probeMembers$, options.network?.probeIntervalMs ?? 15_000);
     const network = createNetworkMachine(networkConnectionProbe);
     const timings: HealthCheckTimings = {
@@ -864,25 +1007,20 @@ function openConnections(options: ConnectionsOptions) {
     const { expectedChainId } = options.ethereum;
     const { healthCheckIntervalMs } = resolveHealthCheckTimings(timings);
 
+    const ethereumHttpTransport =
+        options.ethereum.http && ethereumHttp({ expectedChainId, rpcUrl: options.ethereum.http.rpcUrl, ...timings }, network);
+    const ethereumWs =
+        options.ethereum.websocket &&
+        ethereumWebsocket({ url: options.ethereum.websocket.url, ...websocketSettings }, network, networkConnectionProbe, expectedChainId);
+    const ethereumWalletTransport =
+        options.ethereum.wallet &&
+        ethereumWallet(
+            { expectedChainId, ...timings, ...(options.walletEvents && { walletEvents: options.walletEvents }) },
+            network,
+            networkConnectionProbe
+        );
     const ethereum = ethereumChain(
-        {
-            http:
-                options.ethereum.http &&
-                ethereumHttp({ expectedChainId, rpcUrl: options.ethereum.http.rpcUrl, ...timings }, network),
-            websocket:
-                options.ethereum.websocket &&
-                ethereumWebsocket(
-                    { url: options.ethereum.websocket.url, ...websocketSettings },
-                    network,
-                    expectedChainId
-                ),
-            wallet:
-                options.ethereum.wallet &&
-                ethereumWallet(
-                    { expectedChainId, ...timings, ...(options.walletEvents && { walletEvents: options.walletEvents }) },
-                    network
-                ),
-        },
+        { http: ethereumHttpTransport, websocket: ethereumWs, wallet: ethereumWalletTransport },
         options.ethereum.order,
         healthCheckIntervalMs
     );
@@ -914,7 +1052,8 @@ function openConnections(options: ConnectionsOptions) {
             }),
             ...websocketSettings,
         },
-        network
+        network,
+        networkConnectionProbe
     );
     // The wallet sends on the cluster's Wallet Standard chain; a cluster by genesis hash is the public one it matches, else local.
     const walletCluster =
@@ -932,7 +1071,7 @@ function openConnections(options: ConnectionsOptions) {
     const solana = solanaChain(
         {
             http: solanaHttpTransport,
-            websocket: { ...solanaWs, close: () => solanaWs.socket.complete() },
+            websocket: solanaWs,
             wallet: solanaWalletTransport,
         },
         healthCheckIntervalMs
@@ -940,25 +1079,37 @@ function openConnections(options: ConnectionsOptions) {
     // The account the Ethereum wallet shares, kept on the wallet.
     const ethereumAccount = options.ethereum.wallet ? createWalletAccountMachine({ ethereum, solana }) : undefined;
 
-    const noriWs = noriWebsocket(
-        { ...websocketSettings, url: options.nori?.websocket?.url },
-        network
-    );
+    const noriWs = noriWebsocket({ ...websocketSettings, url: options.nori?.websocket?.url }, network, networkConnectionProbe);
     // Everything read from Nori's websocket is started once here and shared:
     // one socket, so one server's view, for the whole app.
     const nori = {
-        websocket: { ...noriWs, close: () => noriWs.socket.complete() },
+        websocket: Object.assign(noriWs, { close: () => noriWs.socket.complete() }),
         /** The pipeline's transitions and the stage it is at, kept following until `close()`. */
         transitions: startNoriBridgeInfraTransitions(noriWs),
         /** The bridge's state (`state.bridge`), stamped as it arrives. */
-        bridgeState$: arrived(bridgeStateTopic$(noriWs.socket)),
+        bridgeState$: arrived(bridgeStateTopic$(noriWs)),
         /** Ethereum's finalized block and slot (`state.eth`), stamped as they arrive. */
-        finality$: arrived(ethStateTopic$(noriWs.socket)),
+        finality$: arrived(ethStateTopic$(noriWs)),
     };
+
+    // Every connection's probe joins the network's, with the fallback loop's.
+    probeMembers$.next(
+        [
+            testEndpointsProbe,
+            ethereumHttpTransport?.connectionProbe,
+            ethereumWs?.connectionProbe,
+            ethereumWalletTransport?.connectionProbe,
+            solanaHttpTransport.connectionProbe,
+            solanaWs.connectionProbe,
+            noriWs.connectionProbe,
+        ].filter((probe): probe is NonNullable<typeof probe> => probe !== undefined)
+    );
 
     return {
         network: {
             connection: network,
+            /** The network's checks, each one shown as it happens: the union of every connection's probe and the fallback loop's. */
+            connectionProbe: networkConnectionProbe,
         },
         ethereum: Object.assign(ethereum, { wallet: Object.assign(ethereum.wallet, { account: ethereumAccount }) }),
         solana,
@@ -974,6 +1125,8 @@ function openConnections(options: ConnectionsOptions) {
             nori.transitions.close();
             nori.websocket.close();
             network.close();
+            networkConnectionProbe.stop();
+            testEndpointsProbe.stop();
         },
     };
 }

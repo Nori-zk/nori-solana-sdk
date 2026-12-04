@@ -1,5 +1,6 @@
 import { map, NEVER } from 'rxjs';
 import { type ProofRequestConnections } from '../proofRequest/connectedRead.js';
+import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
 import {
     type ReadRetryBackoff,
     startReadThroughConnectionsMachine,
@@ -29,16 +30,21 @@ export interface ProofQueueBatchRequestsQuery {
  * @param batch The batch.
  * @param query The submitting address and the lowest block.
  * @param backoff How long a failed read waits before reading again.
+ * @param transportSupport Which transports its log reads may go through, and which first (default: any transport
+ *   in the configurer's logs order). A log scan over many block ranges is heavy for whichever transport carries it,
+ *   so an app reading through a user's wallet may keep it off the wallet with `{ only: ['http', 'websocket'] }`.
  * @returns The running machine; `current` carries the requests. Its controls:
  *   - `retry()`: reads again now, without waiting, while failed.
  *   - `close()`: moves the machine to `closed`.
+ * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
 export const createProofQueueBatchRequestsMachine = (
     connections: ProofRequestConnections,
     proofQueueAddress: string,
     batch: ProofQueueBatchSummary,
     query: ProofQueueBatchRequestsQuery,
-    backoff: ReadRetryBackoff = {}
+    backoff: ReadRetryBackoff = {},
+    transportSupport: ApiMethodTransportSupport = 'any'
 ) =>
     startReadThroughConnectionsMachine(ProofQueueBatchRequestsGraph, {
         connections,
@@ -61,6 +67,7 @@ export const createProofQueueBatchRequestsMachine = (
         refreshOn: () => dueOn(NEVER),
         kind: 'logs',
         needs: ['ethereum'],
+        transportSupport,
         backoff,
         // The batch it is made for, and the submitting address, are its starting data.
         start: { node: 'loading', data: { batch, target: query.target, requests: [], failedReads: 0 } },

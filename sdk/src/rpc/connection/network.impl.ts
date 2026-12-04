@@ -1,8 +1,8 @@
 import { filter, map, merge, Subject, switchMap, take } from 'rxjs';
 import { atNode } from '../../utils/machines.js';
 import { NetworkGraph } from './network.js';
-import { type NetworkConnectionProbeMachine } from './networkConnectionProbe.impl.js';
-import { browserEvent$ } from './testEndpointsConnectionProbe.impl.js';
+import { type NetworkConnectionProbeMachine } from './probe/probes/network/networkProbe.impl.js';
+import { browserEvent$ } from './probe/probes/network/testEndpointsProbe.impl.js';
 
 /**
  * Starts the network machine (`NetworkGraph`), driven by the network's

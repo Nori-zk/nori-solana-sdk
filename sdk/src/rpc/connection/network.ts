@@ -3,18 +3,18 @@ import { define, type StateUnion } from '@yaw-rx/ystate';
 /**
  * Whether the device can reach the internet, in a browser or in Node.
  *
- * It probes for itself: a request to a few well-known endpoints, where any
- * one answering counts as online. Browser events only make it probe sooner
- * (`online`) or go offline at once (`offline`); they are not trusted alone,
- * because a browser reports being online on a network with no internet.
+ * It tests nothing itself: the network's probe (`network.connectionProbe`)
+ * does, the union of every configured connection's probe and the fallback
+ * loop's (the test endpoints). If any connection is up, we are up. The
+ * browser's `offline` event takes it offline at once.
  *
- * - `checking` probes once on start.
- * - `online` probes in the background every interval. A passing probe is
- *   the `stillOnline` self-loop, carrying when it was checked. A failing one,
- *   or the browser's `offline` event, is `wentOffline`.
+ * - `checking` waits for the probe's first check: passed, `online`; failed,
+ *   `offline`.
+ * - `online`: each check the probe passes is the `stillOnline` self-loop,
+ *   carrying when it was checked. A check it fails, or the browser's
+ *   `offline` event, is `wentOffline`.
  * - `offline` carries when it began, for the app's "you're offline"
- *   message, and probes every interval, and at once on the browser's
- *   `online` event, until a probe passes.
+ *   message, until a check the probe passes.
  * - `closed` ends the machine from any node and completes its streams.
  *
  * Both endpoint connectivity machines follow it: going `offline` pauses their

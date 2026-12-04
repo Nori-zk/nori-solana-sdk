@@ -1,5 +1,5 @@
 import { define, type StateUnion } from '@yaw-rx/ystate';
-import { type SubscriptionTransport } from './connections.js';
+import { type SubscriptionTransport } from './apiMethodTransportSupport.js';
 
 /** What every live node carries: the changes counted so far, and the transports that refused to subscribe. */
 const counted = { changes: 0, unsupported: [] as SubscriptionTransport[] };
@@ -10,19 +10,27 @@ const counted = { changes: 0, unsupported: [] as SubscriptionTransport[] };
  * or a finalized transaction mentioning an address. Each change counts one
  * in `changes`; nothing else of a block, log or transaction is kept.
  *
- * - `subscribed`: subscribed on `transport`, the first transport in the
- *   chain's subscriptions order that is usable and not in `unsupported`
- *   (Solana's only one is its websocket). The node's first push
- *   acknowledges the subscription (`acknowledged`); each push after it is
- *   a change. Another transport becoming the first moves it there
+ * - `subscribed`: subscribed on `transport`, the first transport its API
+ *   method's subscriptions go through (the chain's subscriptions order with
+ *   the method's transport support applied; Solana's only one is its
+ *   websocket) that is usable, has a seat for the subscription in its pool,
+ *   and is not in `unsupported`. The node accepting the subscription sets
+ *   `acknowledged`; each push after it is a change, and so is the node
+ *   accepting it again on a new session, as a change may have fallen between
+ *   the two. Another transport becoming the first moves it there
  *   (`transportChanged`), and counts a change.
+ * - The machine asks every transport's pool for a seat for its whole life.
+ *   A transport whose pool gives the seat to another subscription is no
+ *   longer one it can subscribe on (`transportLost`, to `polling`), and one
+ *   whose pool gives it a seat is one again (`transportReady`).
  * - A transport that refuses the subscription (a wallet without
  *   `eth_subscribe`, a node refusing the filter) joins `unsupported`
- *   (`subscriptionRefused`). A subscription that ends any other way (the
- *   socket closed, nothing to send it through) is lost
+ *   (`subscriptionRefused`). A subscription that ends any other way is lost
  *   (`subscriptionLost`): it polls, holding the transport in `lostOn`, and
  *   subscribes on it again only once it has been unusable and is usable
- *   again; another usable transport is subscribed on at once.
+ *   again; another usable transport is subscribed on at once. The pools
+ *   make a subscription again on each new session, so a session ending is
+ *   not a loss.
  * - `polling`: no transport can subscribe; it polls through the chain's
  *   reads every interval, and waits in `polling` while the chain cannot
  *   serve a read. `lastPolled` is the last block (on Solana, the last

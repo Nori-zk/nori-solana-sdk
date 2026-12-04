@@ -1,5 +1,6 @@
 import { map, NEVER } from 'rxjs';
 import { type ProofRequestConnections } from './connectedRead.js';
+import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
 import { type ProofAvailableProofRequestSnapshot, proofRequestWitnessesOf } from './getProofRequestStateSnapshot.js';
 import {
     type ReadRetryBackoff,
@@ -20,15 +21,19 @@ import { ProofRequestWitnessGraph } from './proofRequestWitness.js';
  * @param proofQueueAddress The `NoriProofRequestQueue` address.
  * @param proofAvailable The request's proof available snapshot.
  * @param backoff How long a failed read waits before reading again.
+ * @param transportSupport Which transports its log read may go through, and which first (default: any transport in
+ *   the configurer's logs order).
  * @returns The running machine; `current` carries `witness`. Its controls:
  *   - `retry()`: reads again now, without waiting, while failed.
  *   - `close()`: moves the machine to `closed`.
+ * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
 export const createProofRequestWitnessMachine = (
     connections: ProofRequestConnections,
     proofQueueAddress: string,
     proofAvailable: ProofAvailableProofRequestSnapshot,
-    backoff: ReadRetryBackoff = {}
+    backoff: ReadRetryBackoff = {},
+    transportSupport: ApiMethodTransportSupport = 'any'
 ) =>
     startReadThroughConnectionsMachine(ProofRequestWitnessGraph, {
         connections,
@@ -49,6 +54,7 @@ export const createProofRequestWitnessMachine = (
         refreshOn: () => dueOn(NEVER),
         kind: 'logs',
         needs: ['ethereum'],
+        transportSupport,
         backoff,
         // The proven request it is made for is its starting data.
         start: { node: 'loading', data: { proofAvailable, witness: undefined, verifiedWitness: undefined, failedReads: 0 } },

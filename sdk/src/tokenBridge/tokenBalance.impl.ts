@@ -1,6 +1,7 @@
 import { type Address } from '@solana/kit';
 import { map, of, shareReplay, switchMap } from 'rxjs';
 import { type ProofRequestConnections } from '../proofRequest/connectedRead.js';
+import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
 import { changesOf$ } from '../rpc/connection/chainChanges.impl.js';
 import { type ReadRetryBackoff, startReadThroughConnectionsMachine } from '../rpc/connection/readThroughConnections.impl.js';
 import { createSolanaChangesMachine } from '../rpc/solana/solanaChanges.impl.js';
@@ -17,21 +18,25 @@ import { TokenBalanceGraph } from './tokenBalance.js';
  * @param owner The owner.
  * @param mint The token's mint (default: the bridged token).
  * @param backoff How long a failed read waits before reading again.
+ * @param transportSupport Which transports its reads and its account trigger may go through, and which first
+ *   (default: any transport).
  * @returns The running machine; `current` carries `balance`. Its controls:
  *   - `retry()`: reads again now, without waiting, while failed.
  *   - `close()`: moves the machine to `closed`.
+ * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
 export const createTokenBalanceMachine = (
     connections: ProofRequestConnections,
     owner: Address,
     mint?: Address,
-    backoff: ReadRetryBackoff = {}
+    backoff: ReadRetryBackoff = {},
+    transportSupport: ApiMethodTransportSupport = 'any'
 ) => {
     const tokenAccount$ = (mint === undefined ? bridgedTokenAddress$() : of(mint)).pipe(
         switchMap((token) => associatedTokenAddress$(owner, token)),
         shareReplay(1)
     );
-    const tokenAccountChanged = createSolanaChangesMachine(connections.solana, { account: tokenAccount$ });
+    const tokenAccountChanged = createSolanaChangesMachine(connections.solana, { account: tokenAccount$ }, transportSupport);
     return startReadThroughConnectionsMachine(TokenBalanceGraph, {
         connections,
         read: (clients, held) =>
@@ -40,6 +45,7 @@ export const createTokenBalanceMachine = (
                 .pipe(map((balance) => ({ owner: held.owner, balance }))),
         refreshOn: () => changesOf$(tokenAccountChanged),
         needs: ['solana'],
+        transportSupport,
         backoff,
         owns: [tokenAccountChanged],
         // The owner it is made for is its starting data.

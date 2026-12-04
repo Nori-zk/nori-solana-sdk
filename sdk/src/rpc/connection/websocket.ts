@@ -39,7 +39,7 @@ import {
 import { type GraphState } from '../../utils/machines.js';
 import { type ChannelClose, type ConnectionChannel, type ReceivedMessage, type SentMessage } from './channel.js';
 import { SERVING_NODES } from './connection.js';
-import { type TransportFailure, transportFailureOfClose } from './connectionCheck.js';
+import { type TransportFailure, transportFailureOfClose } from './probe/check.js';
 import { type HealthCheckTimings } from './healthCheckTimings.js';
 
 /**
@@ -208,8 +208,6 @@ const channelCloseOf = (event: CloseEvent): ChannelClose =>
 export class ReconnectingWebSocketSubject<T> extends Subject<T> {
     /** The owner asks to connect again after giving up. */
     readonly retry$ = new Subject<void>();
-    /** A request over the socket got no answer. */
-    readonly readFailed$ = new Subject<void>();
     /** The owner is closing the connection. */
     readonly close$ = new Subject<void>();
     /** The URL the socket connects to, as it changes: the configured URL, then each new one from `url$`. */

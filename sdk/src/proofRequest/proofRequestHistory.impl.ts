@@ -1,6 +1,7 @@
 import { type ResolveNodeData } from '@yaw-rx/ystate';
 import { filter, map, Subject } from 'rxjs';
 import { type ProofRequestConnections } from './connectedRead.js';
+import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
 import { fetchProofRequestHistoryPage$, type ProofRequestHistoryAddresses } from './fetchProofRequestHistory.js';
 import { type ProofRequestsByTargetQuery } from '../rpc/eth/proofRequestsByTarget.js';
 import {
@@ -32,16 +33,21 @@ const lastPage = ({ cursor }: LoadedRequests) => cursor === undefined;
  * @param addresses The queue and program addresses.
  * @param query The submitting address, block range, order and page size.
  * @param backoff How long a failed read waits before reading again.
+ * @param transportSupport Which transports its reads may go through, and which first (default: any transport in
+ *   the configurer's order). Each page reads logs over many block ranges, heavy for whichever transport carries
+ *   them, so an app reading through a user's wallet may keep it off the wallet with `{ only: ['http', 'websocket'] }`.
  * @returns The running machine; its states carry every entry loaded so far. Its controls:
  *   - `loadMore()`: loads the next page, while holding the requests loaded so far.
  *   - `retry()`: reads the failed page again now, without waiting.
  *   - `close()`: moves the machine to `closed`.
+ * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
 export function createProofRequestHistoryMachine(
     connections: ProofRequestConnections,
     addresses: ProofRequestHistoryAddresses,
     query: ProofRequestHistoryQuery,
-    backoff: ReadRetryBackoff = {}
+    backoff: ReadRetryBackoff = {},
+    transportSupport: ApiMethodTransportSupport = 'any'
 ) {
     const loadMore$ = new Subject<void>();
 
@@ -59,6 +65,7 @@ export function createProofRequestHistoryMachine(
         refreshOn: () => dueOn(loadMore$),
         arrivedElsewhere: lastPage,
         kind: 'logs',
+        transportSupport,
         backoff,
         ownTransitions: (read$) => ({
             lastPageArrived: {

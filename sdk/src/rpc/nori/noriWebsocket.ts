@@ -1,14 +1,14 @@
 import { type WebSocketServiceTopicSubscriptionMessage } from '@nori-zk/pts-types';
-import { defer, filter, finalize, map, merge, type Observable, of } from 'rxjs';
-import { type ConnectionProbeMachine } from '../connection/connectionProbe.impl.js';
+import { defer, filter, finalize, map, merge, type Observable } from 'rxjs';
+import { type ConnectionProbeMachine } from '../connection/probe/ConnectionProbeGraph.impl.js';
 import { type NetworkMachine } from '../connection/network.impl.js';
-import { type ReconnectingWebSocketConfig } from '../connection/websocket.js';
+import { type ReconnectingWebSocketConfig, type ReconnectingWebSocketSubject } from '../connection/websocket.js';
 import { websocketConnection } from '../connection/websocketConnection.impl.js';
 import {
     type PooledTransport,
     type SeatedSubscriptionEvent,
+    type SeatPriority,
     type SubscriptionEvent,
-    type SubscriptionMode,
 } from '../connection/websocketSeatPool.js';
 
 /** Nori's websocket server. */
@@ -20,12 +20,12 @@ export type NoriTopic = WebSocketServiceTopicSubscriptionMessage['topic'];
 /** The topics of Nori's websocket, each through the seat pool. */
 export interface NoriTopics {
     /**
-     * One topic: `hasSeat` or `noSeat` as that changes, and while it has a seat, each message the server publishes
-     * on it. It carries on across sockets.
+     * One topic: `hasSeat` or `noSeat` as that changes, and while it has a seat, `acknowledged` each time it is
+     * subscribed on a socket and each message the server publishes on it. It carries on across sockets.
      */
     topic$<TMessage extends WebSocketServiceTopicSubscriptionMessage>(
         topic: NoriTopic,
-        mode: SubscriptionMode
+        priority: SeatPriority
     ): Observable<SeatedSubscriptionEvent<TMessage>>;
 }
 
@@ -46,12 +46,12 @@ const isMessageFor = (topic: NoriTopic, message: unknown): message is WebSocketS
  * subscribe is sent. No message of its server is known to say there are too
  * many subscriptions or pushes.
  */
-const noriWebsocketTransport: PooledTransport<unknown, NoriTopics, NoriTopic> = {
+const noriWebsocketTransport: PooledTransport<ReconnectingWebSocketSubject<unknown>, unknown, NoriTopics, NoriTopic> = {
     clientOn: (_socket, _url, subscribe$) => ({
-        topic$: <TMessage extends WebSocketServiceTopicSubscriptionMessage>(topic: NoriTopic, mode: SubscriptionMode) =>
-            subscribe$<TMessage>(topic, mode),
+        topic$: <TMessage extends WebSocketServiceTopicSubscriptionMessage>(topic: NoriTopic, priority: SeatPriority) =>
+            subscribe$<TMessage>(topic, priority),
     }),
-    subscriptionOnSocket$: (socket, socketNumber, topic): Observable<SubscriptionEvent<unknown>> =>
+    subscriptionOnSession$: (socket, socketNumber, topic): Observable<SubscriptionEvent<unknown>> =>
         merge(
             // Listened for first, then subscribed on this socket.
             socket.pipe(
@@ -67,9 +67,11 @@ const noriWebsocketTransport: PooledTransport<unknown, NoriTopics, NoriTopic> = 
             finalize(() => socket.nextOn(socketNumber, { method: 'unsubscribe', topic }))
         ),
     closeIndicatesTooManySubscriptions: () => false,
-    replyIndicatesTooManySubscriptions: () => false,
+    refusalIndicatesTooManySubscriptions: () => false,
     closeIndicatesTooManyPushes: () => false,
     messageIndicatesTooManyPushes: () => false,
+    // A topic's message is about Nori's server, not about one slot or block of a chain.
+    positionOfPush: () => undefined,
 };
 
 /**
@@ -89,11 +91,11 @@ const noriWebsocketTransport: PooledTransport<unknown, NoriTopics, NoriTopic> = 
 export function noriWebsocket(
     config: Partial<ReconnectingWebSocketConfig<unknown>>,
     network: NetworkMachine,
-    networkConnectionProbe: Pick<ConnectionProbeMachine, 'event$'>,
+    networkConnectionProbe: Pick<ConnectionProbeMachine, 'checkNow'>,
     heartBeatInterval: number = 3000,
     pongTimeoutMultiplier: number = 2
 ) {
-    return websocketConnection<unknown, undefined, NoriTopics, NoriTopic>({
+    return websocketConnection<unknown, NoriTopics, NoriTopic>({
         heartbeat: {
             ping: { method: 'ping' },
             isPong: (message) => typeof message === 'object' && message !== null && 'data' in message && message.data === 'pong',
@@ -105,8 +107,6 @@ export function noriWebsocket(
         network,
         networkConnectionProbe,
         transport: noriWebsocketTransport,
-        checkHealth: (_socket, url) => of({ outcome: 'onExpectedNetwork' as const, url, health: undefined, checkedAt: Date.now() }),
-        canFindAnotherNetwork: false,
     });
 }
 

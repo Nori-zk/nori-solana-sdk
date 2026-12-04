@@ -1,5 +1,6 @@
 import { catchError, map, NEVER, of, throwError } from 'rxjs';
 import { type ProofRequestConnections } from './connectedRead.js';
+import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
 import { changesOf$, createChainChangesMachine } from '../rpc/connection/chainChanges.impl.js';
 import { type ReadRetryBackoff, startReadThroughConnectionsMachine, dueOn } from '../rpc/connection/readThroughConnections.impl.js';
 import { ProofRequestTransactionNotMinedError } from '../rpc/eth/errors.js';
@@ -15,17 +16,21 @@ import { ProofRequestOfTransactionGraph } from './proofRequestOfTransaction.js';
  * @param proofQueueAddress The `NoriProofRequestQueue` address.
  * @param transactionHash The transaction that enqueued the request.
  * @param backoff How long a failed read waits before reading again.
+ * @param transportSupport Which transports its reads and its new-block trigger may go through, and which first
+ *   (default: any transport in the configurer's order).
  * @returns The running machine; `current` carries `proofRequest` once mined. Its controls:
  *   - `retry()`: reads again now, without waiting, while failed.
  *   - `close()`: moves the machine to `closed`.
+ * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
 export const createProofRequestOfTransactionMachine = (
     connections: ProofRequestConnections,
     proofQueueAddress: string,
     transactionHash: string,
-    backoff: ReadRetryBackoff = {}
+    backoff: ReadRetryBackoff = {},
+    transportSupport: ApiMethodTransportSupport = 'any'
 ) => {
-    const newBlocks = createChainChangesMachine(connections.ethereum);
+    const newBlocks = createChainChangesMachine(connections.ethereum, undefined, transportSupport);
     return startReadThroughConnectionsMachine(ProofRequestOfTransactionGraph, {
         connections,
         read: (clients, held) =>
@@ -41,6 +46,7 @@ export const createProofRequestOfTransactionMachine = (
                 .pipe(map((proofRequest) => ({ transactionHash: held.transactionHash, proofRequest }))),
         refreshOn: ({ proofRequest }) => (proofRequest ? dueOn(NEVER) : changesOf$(newBlocks)),
         needs: ['ethereum'],
+        transportSupport,
         backoff,
         owns: [newBlocks],
         // The transaction it is made for is its starting data.

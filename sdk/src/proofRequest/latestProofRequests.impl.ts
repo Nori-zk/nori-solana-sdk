@@ -1,6 +1,7 @@
 import { type ResolveNodeData } from '@yaw-rx/ystate';
 import { EMPTY, filter, map, merge, type Observable, switchMap, timer } from 'rxjs';
 import { type ConnectedReadClients, type ProofRequestConnections } from './connectedRead.js';
+import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
 import { fetchProofRequestHistoryPage$, type ProofRequestHistoryAddresses } from './fetchProofRequestHistory.js';
 import { blockNumber$ } from '../rpc/eth/blockNumber.js';
 import { type ProofRequestsByTargetQuery } from '../rpc/eth/proofRequestsByTarget.js';
@@ -30,9 +31,13 @@ type NewestRequests = ResolveNodeData<typeof LatestProofRequestsGraph.nodes, 'cu
  * @param pollIntervalMs The delay between refreshes in ms (default: 15000).
  * @param recheckTrigger$ An extra refresh signal, e.g. bridge state changes from the websocket.
  * @param backoff How long a failed read waits before reading again.
+ * @param transportSupport Which transports its reads may go through, and which first (default: any transport in
+ *   the configurer's order). It reads logs over many block ranges, heavy for whichever transport carries them, so an
+ *   app reading through a user's wallet may keep it off the wallet with `{ only: ['http', 'websocket'] }`.
  * @returns The running machine; its states carry the view. Its controls:
  *   - `retry()`: reads again now, without waiting, while failed.
  *   - `close()`: moves the machine to `closed`.
+ * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
 export function createLatestProofRequestsMachine(
     connections: ProofRequestConnections,
@@ -40,7 +45,8 @@ export function createLatestProofRequestsMachine(
     query: LatestProofRequestsQuery,
     pollIntervalMs = 15_000,
     recheckTrigger$: Observable<unknown> = EMPTY,
-    backoff: ReadRetryBackoff = {}
+    backoff: ReadRetryBackoff = {},
+    transportSupport: ApiMethodTransportSupport = 'any'
 ) {
     /**
      * Reads the newest `count` requests from `fromBlock` up to the latest block.
@@ -95,6 +101,7 @@ export function createLatestProofRequestsMachine(
         refreshOn: () => dueOn(merge(timer(pollIntervalMs), recheckTrigger$)),
         arrivedElsewhere: requestsMissing,
         kind: 'logs',
+        transportSupport,
         backoff,
         ownTransitions: (read$) => ({
             // A request in the view has gone: load everything again from `fromBlock`, keeping the view on screen.

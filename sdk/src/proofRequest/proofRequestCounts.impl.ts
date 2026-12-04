@@ -1,6 +1,7 @@
 import { combineLatest, map } from 'rxjs';
 import { TOKEN_PROGRAM_ADDRESS } from '../program/programs/token.js';
 import { type ProofRequestConnections } from './connectedRead.js';
+import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
 import { fetchProofRequestCountsByTarget$, type ProofRequestHistoryAddresses } from './fetchProofRequestHistory.js';
 import { changesOf$, createChainChangesMachine } from '../rpc/connection/chainChanges.impl.js';
 import { type ReadRetryBackoff, startReadThroughConnectionsMachine } from '../rpc/connection/readThroughConnections.impl.js';
@@ -26,23 +27,40 @@ export type ProofRequestCountsQuery = Pick<
  * @param addresses The queue and program addresses.
  * @param query The submitting address and block range.
  * @param backoff How long a failed read waits before reading again.
+ * @param transportSupport Which transports its reads and both triggers may go through, and which first (default:
+ *   any transport in the configurer's order). It reads logs over many block ranges, heavy for whichever transport
+ *   carries them, so an app reading through a user's wallet may keep it off the wallet with
+ *   `{ only: ['http', 'websocket'] }`.
  * @returns The running machine; `current` carries `counts`. Its controls:
  *   - `retry()`: reads again now, without waiting, while failed.
  *   - `close()`: moves the machine to `closed`.
+ * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
 export const createProofRequestCountsMachine = (
     connections: ProofRequestConnections,
     addresses: ProofRequestHistoryAddresses,
     query: ProofRequestCountsQuery,
-    backoff: ReadRetryBackoff = {}
+    backoff: ReadRetryBackoff = {},
+    transportSupport: ApiMethodTransportSupport = 'any'
 ) => {
-    const proofRequested = createChainChangesMachine(connections.ethereum, {
-        address: addresses.proofQueueAddress,
-        topics: [PROOF_REQUESTED_TOPIC],
-    });
-    const stateChanged = createSolanaChangesMachine(connections.solana, {
-        account: stateAddress$(addresses.programAddress ?? TOKEN_PROGRAM_ADDRESS),
-    });
+    const proofRequested = createChainChangesMachine(
+        connections.ethereum,
+        { address: addresses.proofQueueAddress, topics: [PROOF_REQUESTED_TOPIC] },
+        transportSupport
+    );
+    // A support the configuration cannot serve on Solana is refused here; the Ethereum trigger made for it closes.
+    const stateChanged = (() => {
+        try {
+            return createSolanaChangesMachine(
+                connections.solana,
+                { account: stateAddress$(addresses.programAddress ?? TOKEN_PROGRAM_ADDRESS) },
+                transportSupport
+            );
+        } catch (refused) {
+            proofRequested.close();
+            throw refused;
+        }
+    })();
     return startReadThroughConnectionsMachine(ProofRequestCountsGraph, {
         connections,
         read: (clients, { target }) =>
@@ -52,6 +70,7 @@ export const createProofRequestCountsMachine = (
         // Following once both chains' changes are; a change on either makes a refresh due.
         refreshOn: () => combineLatest([changesOf$(proofRequested), changesOf$(stateChanged)]),
         kind: 'logs',
+        transportSupport,
         backoff,
         owns: [proofRequested, stateChanged],
         // The submitting address is its starting data.
