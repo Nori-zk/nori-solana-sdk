@@ -63,13 +63,13 @@ export function createProofRequestHistoryMachine(
                 }))
             ),
         refreshOn: () => dueOn(loadMore$),
-        arrivedElsewhere: lastPage,
+        outcomeOf: (loaded) => (lastPage(loaded) ? 'lastPageArrived' : 'succeeded'),
         kind: 'logs',
         transportSupport,
         backoff,
         ownTransitions: (read$) => ({
             lastPageArrived: {
-                $: () => withOutcome(read$, 'succeeded').pipe(filter(({ value }) => lastPage(value))),
+                $: () => withOutcome(read$, 'lastPageArrived'),
                 next: ({ value }: { value: LoadedRequests }) => ({ target: value.target, loaded: value.loaded }),
             },
         }),

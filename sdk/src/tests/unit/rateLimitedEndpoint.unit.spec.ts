@@ -309,7 +309,7 @@ describe('Ethereum http (ethers) against an endpoint that rate-limits', () => {
      * (its own address) unless one is given.
      */
     const ethereumOver = () => {
-        const http = ethereumHttp({ rpcUrl: url, expectedChainId: EXPECTED_CHAIN_ID, ...TIMINGS }, online);
+        const http = ethereumHttp({ rpcUrls: [url], expectedChainId: EXPECTED_CHAIN_ID, ...TIMINGS }, online);
         const ethereum = ethereumChain({ http }, { calls: ['http'], logs: ['http'] }, 50);
         let reads = 0;
         const readBalance = (machine: RunningMachine, address = `0x${(++reads).toString(16).padStart(40, '0')}`) =>

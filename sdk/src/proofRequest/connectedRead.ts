@@ -24,19 +24,22 @@ import {
     type TransportName,
     type TransportState,
 } from '../rpc/connection/connectionNotReady.js';
-import { type ApiMethodTransportSupport, type RequestTransport } from '../rpc/connection/apiMethodTransportSupport.js';
-import { type ConnectionProbeMachine, foundDisconnected$ } from '../rpc/connection/probe/connectionProbe.impl.js';
+import {
+    type ApiMethodTransportSupport,
+    providedTransportsFor,
+    type RequestTransport,
+} from '../rpc/connection/apiMethodTransportSupport.js';
+import { type ConnectionProbeMachine } from '../rpc/connection/probe/connectionProbe.impl.js';
+import { foundDisconnected$ } from '../rpc/connection/probe/connectionProbeOutcomes.js';
 import {
     type Ethereum,
     ethereumCallsUsable$,
-    ethereumTransportsFor,
     forCalls$,
     forLogs$,
     forSolana$,
     forTransport$,
     type Solana,
     solanaCallsUsable$,
-    solanaTransportsFor,
     solanaWalletUsable$,
     transportUsable$,
 } from '../rpc/connection/connections.js';
@@ -134,8 +137,8 @@ export function checkTransportSupport(
     needs: RpcConnection[] = BOTH_CHAINS,
     support: ApiMethodTransportSupport = 'any'
 ): void {
-    if (needs.includes('ethereum')) ethereumTransportsFor(connections.ethereum, kind, support);
-    if (needs.includes('solana')) solanaTransportsFor(connections.solana, support);
+    for (const { configuredTransports } of [connections.ethereum, connections.solana])
+        if (needs.includes(configuredTransports.chain)) providedTransportsFor(support, configuredTransports, kind);
 }
 
 /**

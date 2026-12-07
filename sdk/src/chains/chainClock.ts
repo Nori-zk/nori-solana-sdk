@@ -3,40 +3,49 @@ import { readThroughConnectionsOf } from '../rpc/connection/operations/readThrou
 
 /**
  * One sample of a chain's position that the clock fits its estimate to: the
- * chain's slot or block, and the moment on our clock it was read at, midway
- * between the request going out and its answer coming back.
+ * chain's slot or block, and the moments on our clock the request went out
+ * and its answer came back. The chain's node held that position at some
+ * moment between the two.
  */
-export type ChainClockFittedSample = { position: number; at: number };
+export type ChainClockFittedSample = { position: number; sentAt: number; receivedAt: number };
 
 /**
  * The estimate every live node of the clock carries: a straight line through
- * the samples, fitted by least squares, that says which slot or block the
- * chain is at for any moment on our clock, and how far that may be off.
+ * the samples, fitted by weighted least squares, that says which slot or
+ * block the chain is at for any moment on our clock, and how far that may be
+ * off.
  *
- * The line is `meanPosition + positionsPerMs * (now - meanAt)`. How far it
- * may be off at `now`, in slots or blocks, is the line's own uncertainty
- * there, `residualSd * sqrt(1 / samples.length + (now - meanAt)^2 / spreadOfSampleTimes)`,
- * plus half the shortest round trip in slots or blocks, which bounds when
- * each sample was read. Every sample that agrees with the line adds to it,
- * so the uncertainty shrinks and the samples come further apart.
+ * Each sample counts by how exactly it says where the chain was: a whole
+ * position read off a continuous one, at a moment somewhere within its round
+ * trip, so a slow or queued answer counts for less. The line is
+ * `meanPosition + positionsPerMs * (now - meanAt)`. How far it may be off at
+ * `now`, in slots or blocks, is
+ * `sqrt(residualScale * (1 / totalWeight + (now - meanAt)^2 / spreadOfSampleTimes))`.
+ * Every sample that agrees with the line adds to it, so the uncertainty
+ * shrinks and the samples come further apart.
  */
 const estimate = {
-    /** The samples the line is fitted to, oldest first. */
+    /** The samples the line is fitted to, oldest first: every one since the line last restarted. */
     samples: [] as ChainClockFittedSample[],
-    /** The round trips of the latest samples, in ms, the ones set aside included. */
-    roundTripsMs: [] as number[],
     /** A sample the line could not explain, set aside; a second one in a row restarts the line from the two. */
     setAside: undefined as ChainClockFittedSample | undefined,
-    /** The mean of the samples' moments on our clock. */
+    /** The weighted mean of the samples' moments on our clock: each one midway through its round trip. */
     meanAt: undefined as number | undefined,
-    /** The mean of the samples' positions. */
+    /** The weighted mean of the samples' positions. */
     meanPosition: undefined as number | undefined,
     /** The chain's slots or blocks per ms of our clock: the line's slope. */
     positionsPerMs: undefined as number | undefined,
-    /** The spread of the samples' moments: the sum of their squared distances from `meanAt`, in ms². */
+    /** The weighted spread of the samples' moments: the weighted sum of their squared distances from `meanAt`. */
     spreadOfSampleTimes: undefined as number | undefined,
-    /** How far the samples fall from the line, as a standard deviation in slots or blocks. */
-    residualSd: undefined as number | undefined,
+    /** The sum of the samples' weights: one over the variance, in slots or blocks squared, of where each says the chain was. */
+    totalWeight: undefined as number | undefined,
+    /**
+     * How far the samples fall from the line against what their own round
+     * trips and whole-number readings explain: 1 when those explain it, more
+     * when the chain's node answers further off, such as finality moving on
+     * in lumps.
+     */
+    residualScale: undefined as number | undefined,
     /** Every sample that landed, set aside or not. */
     samplesTaken: 0,
     /** Samples that failed since the last one that landed; the sample retries by itself. */
@@ -50,25 +59,32 @@ const estimate = {
  * by sampling the chain rather than by being pushed every slot or block. It
  * synchronises the chain's time with ours, so a subscription's lag (the
  * chain's current slot or block past the one its newest push is about) can
- * be measured. The tick length (400 ms on Solana, 12 s on Ethereum) changes
- * only the numbers.
+ * be measured. It learns the chain's tick (400 ms on Solana, 12 s on
+ * Ethereum, whatever a local node is set to) from its own samples, so
+ * nothing about the chain's timing is configured.
  *
  * Each sample is a machine of its own (`ChainClockSampleGraph`), read
  * through the chain's connections. The time to the next sample is worked out
- * after each one: it grows while the samples agree with the line and
- * shrinks when one does not, between 500 ms and 60 s.
+ * after each one. Until the line says where the chain is within one slot or
+ * block, each wait is as long as the time since the first sample, so the
+ * waits double until the samples show the chain moving. After that, the next
+ * sample goes when the line's uncertainty would grow past one slot or block,
+ * less the newest sample's round trip, so it lands in time: the more samples
+ * agree with the line, the further apart they come.
  *
- * - `unsynced`: the chain's rate is not known yet: fewer than two samples,
- *   at least 2 s apart, agree on it.
- * - `tracking`: the line says where the chain is within 2 slots or blocks.
+ * - `unsynced`: the line does not yet say where the chain is within one slot
+ *   or block, or there is no line: the samples have not shown the chain
+ *   moving.
+ * - `tracking`: the line says where the chain is within one slot or block.
  *   Each sample that agrees with it adds to it (`sampledWhileTracking`). A
- *   sample it cannot explain is set aside; a second in a row restarts the
- *   line from the two, or from nothing when they are too close to give a
- *   rate (`estimateRestartedWhileTracking`).
- * - `stale`: the line is kept, but no sample confirmed it before it grew
- *   past 2 slots or blocks, or the connection was lost since. It still
- *   answers, and says how far off it may be; a sample brings it back
- *   (`recovered`).
+ *   sample it cannot explain (further from it than the furthest of its
+ *   samples, the line's own uncertainty and the sample's round trip allow)
+ *   is set aside; a second in a row restarts the line from the two
+ *   (`estimateRestartedWhileTracking`).
+ * - `stale`: the line is kept, but no sample confirmed it before its
+ *   uncertainty grew past one slot or block, or the connection was lost
+ *   since. It still answers, and says how far off it may be; a sample brings
+ *   it back (`recovered`).
  * - `waitingForConnection`: the sample waits for the chain's connection,
  *   named in `waitingOn`. The line is kept; once the connection is back the
  *   clock is `stale` until the sample lands, or `unsynced` when it had no

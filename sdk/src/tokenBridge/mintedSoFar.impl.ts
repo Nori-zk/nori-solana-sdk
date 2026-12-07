@@ -3,17 +3,20 @@ import { map, shareReplay, switchMap } from 'rxjs';
 import { TOKEN_PROGRAM_ADDRESS } from '../program/programs/token.js';
 import { type ProofRequestConnections } from '../proofRequest/connectedRead.js';
 import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
-import { changesOf$ } from '../rpc/connection/chain/chainChanges.impl.js';
+import { gapsOf$ } from '../rpc/connection/chain/chainChanges.impl.js';
 import { type ReadRetryBackoff, startReadThroughConnectionsMachine } from '../rpc/connection/operations/readThroughConnections.impl.js';
+import { pushedAccount } from '../rpc/solana/account.js';
 import { createSolanaChangesMachine } from '../rpc/solana/solanaChanges.impl.js';
-import { mintedSoFar$ } from '../rpc/solana/tokenBridgeAccounts.js';
+import { mintedSoFar$, mintedSoFarOf } from '../rpc/solana/tokenBridgeAccounts.js';
 import { tokenAccountStorageAddress$ } from '../rpc/solana/tokenBridgeInstructions.js';
 import { MintedSoFarGraph } from './mintedSoFar.js';
 
 /**
  * Starts reading how much a recipient has minted so far through the Solana
- * connection, and reading it again each time its `token_account_storage`
- * account changes.
+ * connection, and keeping it current: each push of its
+ * `token_account_storage` account's subscription is the amount, and it is
+ * read again after a gap (a new session, a move to polling and back) and on
+ * each change found while polling.
  *
  * @param connections The Ethereum and Solana chains, with their running connectivity machines.
  * @param recipient The recipient.
@@ -41,7 +44,13 @@ export const createMintedSoFarMachine = (
             clients
                 .solana((rpc) => storage$.pipe(switchMap((storage) => mintedSoFar$(rpc, storage, programAddress))))
                 .pipe(map((minted) => ({ recipient: held.recipient, minted }))),
-        refreshOn: () => changesOf$(storageChanged),
+        // The storage account trigger's pushes carry the storage account, and so the amount minted so far: each one
+        // is its value, and only the gaps between them are read.
+        pushedBy: {
+            pushes: () => storageChanged.pushes$,
+            value: (push, held) => ({ recipient: held.recipient, minted: mintedSoFarOf(pushedAccount(push), programAddress) }),
+        },
+        refreshOn: () => gapsOf$(storageChanged),
         needs: ['solana'],
         transportSupport,
         backoff,

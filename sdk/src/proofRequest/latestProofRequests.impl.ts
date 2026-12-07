@@ -99,17 +99,14 @@ export function createLatestProofRequestsMachine(
         read: (clients, previous, node) =>
             readNewest$(clients, previous.target, node === 'loading' ? query.fromBlock : previous.oldestBlock),
         refreshOn: () => dueOn(merge(timer(pollIntervalMs), recheckTrigger$)),
-        arrivedElsewhere: requestsMissing,
+        outcomeOf: (value, previous, node) => (requestsMissing(value, previous, node) ? 'requestsMissing' : 'succeeded'),
         kind: 'logs',
         transportSupport,
         backoff,
         ownTransitions: (read$) => ({
             // A request in the view has gone: load everything again from `fromBlock`, keeping the view on screen.
             requestsMissing: {
-                $: () =>
-                    withOutcome(read$, 'succeeded').pipe(
-                        filter(({ value, previous, node }) => requestsMissing(value, previous, node))
-                    ),
+                $: () => withOutcome(read$, 'requestsMissing'),
                 next: (
                     _missing: unknown,
                     _dest: unknown,

@@ -18,6 +18,9 @@ import {
     take,
     throwError,
 } from 'rxjs';
+import { type ChainClock, chainPositionEstimateOf$ } from '../../chains/chainClock.impl.js';
+import { createEthereumClockMachine } from '../../chains/ethereumClock.impl.js';
+import { createSolanaClockMachine } from '../../chains/solanaClock.impl.js';
 import { type GraphState, type StartedMachine } from '../../utils/machines.js';
 import { messageOf } from '../../utils/messageOf.js';
 import { type Eip1193EventProvider, type Eip1193Events, requestErrorCode } from '../eth/eip1193.js';
@@ -43,10 +46,11 @@ import {
 import { PUBLIC_SOLANA_WEBSOCKETS, solanaWebsocket, type SolanaWebsocket } from '../solana/transport/websocket.js';
 import {
     type ApiMethodTransportSupport,
+    type ConfiguredTransports,
     type EthereumOrder,
     type ProvidedTransports,
     providedSubscriptionTransports,
-    providedSupportedTransportsInConfigurersOrder,
+    providedTransportsFor,
     type RequestKind,
     type RequestTransport,
     seatPriorityOf,
@@ -72,8 +76,11 @@ const ETHEREUM_SUBSCRIPTION_TRANSPORTS: readonly RequestTransport[] = ['websocke
 
 /** What makes up the Ethereum chain object: the transports the app configured. */
 export interface EthereumTransports {
-    http?: Pick<EthereumHttp, 'connection' | 'connectionProbe' | 'current' | 'load$' | 'close'>;
-    websocket?: Pick<EthereumWebsocket, 'connection' | 'connectionProbe' | 'socket' | 'providerOf' | 'clientOf' | 'metrics$' | 'warnings$'>;
+    http?: Pick<EthereumHttp, 'connection' | 'connectionProbe' | 'providerOf' | 'load$' | 'close'>;
+    websocket?: Pick<
+        EthereumWebsocket,
+        'connection' | 'connectionProbe' | 'socket' | 'providerOf' | 'clientOf' | 'metrics$' | 'warnings$' | 'messagesPerSecond$'
+    >;
     wallet?: Pick<
         EthereumWallet,
         | 'connection'
@@ -96,7 +103,7 @@ export interface EthereumTransports {
 /** What makes up the Solana chain object: the RPC endpoints and the websocket, each when the app configured it. */
 export interface SolanaTransports {
     http?: Pick<SolanaHttp, 'connection' | 'connectionProbe' | 'rpcOf' | 'load$' | 'close'>;
-    websocket?: Pick<SolanaWebsocket, 'connection' | 'connectionProbe' | 'socket' | 'clientOf' | 'metrics$' | 'warnings$'>;
+    websocket?: Pick<SolanaWebsocket, 'connection' | 'connectionProbe' | 'socket' | 'clientOf' | 'metrics$' | 'warnings$' | 'messagesPerSecond$'>;
     /** The user's Solana wallet, which signs and sends the app's Solana transactions. */
     wallet?: SolanaWallet;
 }
@@ -228,6 +235,7 @@ export function ethereumChain(
         logs: orderFor('logs', order.logs, ['http', 'websocket', 'wallet'], configured),
         subscriptions: orderFor('subscriptions', order.subscriptions, ['websocket', 'wallet'], configured),
     };
+    const configuredTransports: ConfiguredTransports = { chain: 'ethereum', order: configurersOrder, provided };
 
     /**
      * The transports a read of one kind goes through for an API method:
@@ -237,7 +245,7 @@ export function ethereumChain(
      * @throws As `providedSupportedTransportsInConfigurersOrder`.
      */
     const transportsFor = (kind: 'calls' | 'logs', support: ApiMethodTransportSupport): RequestTransport[] =>
-        providedSupportedTransportsInConfigurersOrder(support, configurersOrder[kind], provided);
+        providedTransportsFor(support, configuredTransports, kind);
 
     /**
      * The transports an API method's trigger subscribes through: the
@@ -247,19 +255,19 @@ export function ethereumChain(
      * @throws As `providedSubscriptionTransports`.
      */
     const subscriptionTransportsFor = (support: ApiMethodTransportSupport): SubscriptionTransport[] =>
-        providedSubscriptionTransports(support, configurersOrder.subscriptions, provided, ETHEREUM_SUBSCRIPTION_TRANSPORTS).filter(
+        providedSubscriptionTransports(support, configurersOrder.subscriptions, provided, ETHEREUM_SUBSCRIPTION_TRANSPORTS, 'ethereum').filter(
             (transport): transport is SubscriptionTransport => transport !== 'http'
         );
 
     /**
      * The provider of a transport for a subscriber, while its machine is in
-     * `state`: the websocket's for the URL it serves over.
+     * `state`: http's and the websocket's for the URL it serves over.
      */
     const providerIn = (transport: RequestTransport, state: GraphState, subscriber: RunningMachine): EthereumProvider | undefined => {
-        if (transport === 'http') return http?.current(subscriber);
         if (transport === 'wallet') return wallet?.current(subscriber);
         const url = (state.data as { url?: unknown }).url;
-        return websocket !== undefined && typeof url === 'string' ? websocket.providerOf(url, subscriber) : undefined;
+        if (typeof url !== 'string') return undefined;
+        return transport === 'http' ? http?.providerOf(url, subscriber) : websocket?.providerOf(url, subscriber);
     };
 
     /**
@@ -391,6 +399,8 @@ export function ethereumChain(
     };
 
     const chain = {
+        /** Its transports as the app configured them: the configurer's order per kind of request, and which it provided. */
+        configuredTransports,
         http: {
             connection: http?.connection,
             /** http's checks, each one shown as it happens. */
@@ -447,7 +457,6 @@ export function ethereumChain(
         forCalls$,
         forLogs$,
         forTransport$,
-        transportsFor,
         subscriptionTransportsFor,
         usableInOrder$,
         seatedSubscription$,
@@ -480,7 +489,6 @@ interface EthereumInternals {
         subscriber: RunningMachine,
         op: (provider: EthereumProvider) => Observable<T>
     ): Observable<T>;
-    transportsFor(kind: 'calls' | 'logs', support: ApiMethodTransportSupport): RequestTransport[];
     subscriptionTransportsFor(support: ApiMethodTransportSupport): SubscriptionTransport[];
     usableInOrder$<TTransport extends RequestTransport>(inOrder: TTransport[], whileConnecting?: boolean): Observable<TTransport[]>;
     seatedSubscription$<T>(
@@ -550,25 +558,6 @@ export function forLogs$<T>(
     support: ApiMethodTransportSupport = 'any'
 ): Observable<T> {
     return internalsOf(ethereum).forLogs$(subscriber, op, support);
-}
-
-/**
- * On construction of an API method that reads Ethereum: the transports its
- * reads of one kind go through, the configurer's order with its transport
- * support applied, kept to those provided.
- *
- * @param ethereum The chain.
- * @param kind Whether Ethereum's calls or logs order applies.
- * @param support The API method's transport support.
- * @returns The transports, in order.
- * @throws As `providedSupportedTransportsInConfigurersOrder`, when the configuration cannot serve the support.
- */
-export function ethereumTransportsFor(
-    ethereum: Ethereum,
-    kind: 'calls' | 'logs',
-    support: ApiMethodTransportSupport
-): RequestTransport[] {
-    return internalsOf(ethereum).transportsFor(kind, support);
 }
 
 /**
@@ -703,6 +692,7 @@ const SOLANA_ORDER: Record<RequestKind, RequestTransport[]> = {
 export function solanaChain({ http, websocket, wallet }: SolanaTransports, pollIntervalMs = 5_000) {
     // Solana's wallet only signs and sends, so it is no request transport.
     const provided: ProvidedTransports = { http: http !== undefined, websocket: websocket !== undefined };
+    const configuredTransports: ConfiguredTransports = { chain: 'solana', order: SOLANA_ORDER, provided };
 
     /**
      * Runs `op` on the RPC of the endpoint whose check passed while http
@@ -781,6 +771,8 @@ export function solanaChain({ http, websocket, wallet }: SolanaTransports, pollI
               );
 
     const chain = {
+        /** Its transports as the app configured them: Solana's fixed order per kind of request, and which it provided. */
+        configuredTransports,
         http: {
             connection: http?.connection,
             /** http's checks, each one shown as it happens. */
@@ -821,7 +813,7 @@ export function solanaChain({ http, websocket, wallet }: SolanaTransports, pollI
                   map(({ node }) => node === 'ready'),
                   distinctUntilChanged()
               );
-    solanaInternals.set(chain, { provided, forSolana$, callsUsable$, walletUsable$, websocketServes$, seatedSubscription$, pollIntervalMs });
+    solanaInternals.set(chain, { forSolana$, callsUsable$, walletUsable$, websocketServes$, seatedSubscription$, pollIntervalMs });
     return chain;
 }
 
@@ -830,8 +822,6 @@ export type Solana = ReturnType<typeof solanaChain>;
 
 /** What the sdk's own functions reach a Solana chain object through; not on the object. */
 interface SolanaInternals {
-    /** The transports the app configured, which an API method's transport support is checked against. */
-    provided: ProvidedTransports;
     forSolana$<T>(subscriber: RunningMachine, op: (rpc: SolanaRpc) => Observable<T>): Observable<T>;
     callsUsable$(whileConnecting: boolean): Observable<boolean>;
     walletUsable$: Observable<boolean>;
@@ -880,21 +870,6 @@ export function forSolana$<T>(
 }
 
 /**
- * On construction of an API method that reads Solana: checks that its
- * transport support lets its reads go over Solana's http, the only
- * transport Solana reads go through, and that the app configured it.
- *
- * @param solana The Solana chain.
- * @param support The API method's transport support.
- * @returns The transports, in order: Solana's http.
- * @throws As `providedSupportedTransportsInConfigurersOrder`, when the support rules out Solana's http or the app did
- *   not configure it.
- */
-export function solanaTransportsFor(solana: Solana, support: ApiMethodTransportSupport): RequestTransport[] {
-    return providedSupportedTransportsInConfigurersOrder(support, SOLANA_ORDER.calls, solanaInternalsOf(solana).provided);
-}
-
-/**
  * Whether Solana's http can serve a read, as it changes; the reading
  * machines gate on it.
  *
@@ -933,10 +908,9 @@ export function solanaWalletUsable$(solana: Solana): Observable<boolean> {
  * @throws As `providedSubscriptionTransports`, when the configuration cannot serve the support.
  */
 export function solanaSubscriptionsOf(solana: Solana, support: ApiMethodTransportSupport = 'any') {
-    const { provided, websocketServes$, seatedSubscription$, pollIntervalMs } = solanaInternalsOf(solana);
-    const subscribes = providedSubscriptionTransports(support, SOLANA_ORDER.subscriptions, provided, ['websocket']).includes(
-        'websocket'
-    );
+    const { websocketServes$, seatedSubscription$, pollIntervalMs } = solanaInternalsOf(solana);
+    const { order, provided } = solana.configuredTransports;
+    const subscribes = providedSubscriptionTransports(support, order.subscriptions, provided, ['websocket'], 'solana').includes('websocket');
     return {
         /** Whether the trigger subscribes on the websocket at all; when not, it asks the websocket's pool for no seat. */
         subscribes,
@@ -953,23 +927,32 @@ export interface SolanaWebsocketOptions {
     genesisHash: string;
 }
 
-/** Options for `createConnections`: which transports the app has, and settings for all of them. */
+/** An Ethereum websocket: its URL. */
+export interface EthereumWebsocketOptions {
+    url: string;
+}
+
+/**
+ * Options for `createConnections`: which transports the app has, and settings for all of them. An http or websocket
+ * transport takes a list of providers: each attempt to connect goes to the next one after a failed attempt, the list
+ * wrapping round.
+ */
 export interface ConnectionsOptions {
     ethereum: { expectedChainId: bigint; order?: EthereumOrder } & (
-        | { http: { rpcUrl: string }; websocket?: { url: string }; wallet?: true }
-        | { http?: { rpcUrl: string }; websocket: { url: string }; wallet?: true }
-        | { http?: { rpcUrl: string }; websocket?: { url: string }; wallet: true }
+        | { http: { rpcUrls: string[] }; websocket?: EthereumWebsocketOptions[]; wallet?: true }
+        | { http?: { rpcUrls: string[] }; websocket: EthereumWebsocketOptions[]; wallet?: true }
+        | { http?: { rpcUrls: string[] }; websocket?: EthereumWebsocketOptions[]; wallet: true }
     );
     solana:
         | {
               cluster: SolanaCluster;
               http?: { rpcUrls: string[] };
-              websocket?: SolanaWebsocketOptions;
+              websocket?: SolanaWebsocketOptions[];
               wallet?: true;
           }
         | ({ expectedGenesisHash: string; wallet?: true } & (
-              | { http: { rpcUrls: string[] }; websocket?: SolanaWebsocketOptions }
-              | { http?: { rpcUrls: string[] }; websocket: SolanaWebsocketOptions }
+              | { http: { rpcUrls: string[] }; websocket?: SolanaWebsocketOptions[] }
+              | { http?: { rpcUrls: string[] }; websocket: SolanaWebsocketOptions[] }
           ));
     nori?: { websocket?: { url: string } };
     healthChecks?: { intervalMs?: number; timeoutMs?: number };
@@ -1024,17 +1007,40 @@ function openConnections(options: ConnectionsOptions) {
     const { expectedChainId } = options.ethereum;
     const { healthCheckIntervalMs } = resolveHealthCheckTimings(timings);
 
+    // Each chain's clock reads through the chains, so it is started once they exist, and passed in then, as the
+    // network probe's members are. Each chain's websocket and wallet pools measure their subscriptions' lag against
+    // the slot or block the chain's clock places it at, while the clock is `tracking`.
+    const ethereumClock$ = new ReplaySubject<ChainClock>(1);
+    const solanaClock$ = new ReplaySubject<ChainClock>(1);
+    const trackedPositionOf$ = (clock$: Observable<ChainClock>): Observable<bigint> =>
+        clock$.pipe(
+            switchMap((clock) => chainPositionEstimateOf$(clock)),
+            filter(({ trusted }) => trusted),
+            map(({ position }) => BigInt(position))
+        );
+
     const ethereumHttpTransport =
-        options.ethereum.http && ethereumHttp({ expectedChainId, rpcUrl: options.ethereum.http.rpcUrl, ...timings }, network);
+        options.ethereum.http && ethereumHttp({ expectedChainId, rpcUrls: options.ethereum.http.rpcUrls, ...timings }, network);
     const ethereumWs =
         options.ethereum.websocket &&
-        ethereumWebsocket({ url: options.ethereum.websocket.url, ...websocketSettings }, network, networkConnectionProbe, expectedChainId);
+        ethereumWebsocket(
+            {
+                url: options.ethereum.websocket[0].url,
+                urls: options.ethereum.websocket.map(({ url }) => url),
+                ...websocketSettings,
+            },
+            network,
+            networkConnectionProbe,
+            expectedChainId,
+            trackedPositionOf$(ethereumClock$)
+        );
     const ethereumWalletTransport =
         options.ethereum.wallet &&
         ethereumWallet(
             { expectedChainId, ...timings, ...(options.walletEvents && { walletEvents: options.walletEvents }) },
             network,
-            networkConnectionProbe
+            networkConnectionProbe,
+            trackedPositionOf$(ethereumClock$)
         );
     const ethereum = ethereumChain(
         { http: ethereumHttpTransport, websocket: ethereumWs, wallet: ethereumWalletTransport },
@@ -1050,15 +1056,17 @@ function openConnections(options: ConnectionsOptions) {
             ? solanaHttp({ cluster: solanaOptions.cluster, rpcUrls: solanaOptions.http?.rpcUrls, ...timings }, network)
             : solanaOptions.http &&
               solanaHttp({ expectedGenesisHash: solanaOptions.expectedGenesisHash, rpcUrls: solanaOptions.http.rpcUrls, ...timings }, network);
+    // Every websocket given is on the Solana chain (`checkConnectionsOptions`), so the first one's genesis hash is all of theirs.
     const solanaWebsocketOptions =
-        'cluster' in solanaOptions ? (solanaOptions.websocket ?? PUBLIC_SOLANA_WEBSOCKETS[solanaOptions.cluster]) : solanaOptions.websocket;
+        'cluster' in solanaOptions ? (solanaOptions.websocket ?? [PUBLIC_SOLANA_WEBSOCKETS[solanaOptions.cluster]]) : solanaOptions.websocket;
     const solanaWs =
         solanaWebsocketOptions &&
         solanaWebsocket(
-            { url: solanaWebsocketOptions.url, ...websocketSettings },
+            { url: solanaWebsocketOptions[0].url, urls: solanaWebsocketOptions.map(({ url }) => url), ...websocketSettings },
             network,
             networkConnectionProbe,
-            solanaWebsocketOptions.genesisHash
+            solanaWebsocketOptions[0].genesisHash,
+            trackedPositionOf$(solanaClock$)
         );
     // The wallet sends on the cluster's Wallet Standard chain; a cluster by genesis hash is the public one it matches, else local.
     const walletCluster =
@@ -1083,6 +1091,18 @@ function openConnections(options: ConnectionsOptions) {
     );
     // The account the Ethereum wallet shares, kept on the wallet.
     const ethereumAccount = options.ethereum.wallet ? createWalletAccountMachine({ ethereum, solana }) : undefined;
+
+    // A clock for each chain with a websocket: its subscriptions are the ones whose lag the clock measures (spec 9.6).
+    // Each clock reads its tip independent of the websocket it measures: Solana's over http alone, so it needs http
+    // too; Ethereum's over http or the wallet, so it needs one of them, and with a wallet it also measures the wallet's
+    // subscriptions.
+    const ethereumClock =
+        (ethereumWs || ethereumWalletTransport) && (ethereumHttpTransport || ethereumWalletTransport)
+            ? createEthereumClockMachine({ ethereum, solana })
+            : undefined;
+    const solanaClock = solanaWs && solanaHttpTransport ? createSolanaClockMachine({ ethereum, solana }) : undefined;
+    if (ethereumClock !== undefined) ethereumClock$.next(ethereumClock);
+    if (solanaClock !== undefined) solanaClock$.next(solanaClock);
 
     const noriWs = noriWebsocket({ ...websocketSettings, url: options.nori?.websocket?.url }, network, networkConnectionProbe);
     // Everything read from Nori's websocket is started once here and shared:
@@ -1116,10 +1136,22 @@ function openConnections(options: ConnectionsOptions) {
             /** The network's checks, each one shown as it happens: the union of every connection's probe and the fallback loop's. */
             connectionProbe: networkConnectionProbe,
         },
-        ethereum: Object.assign(ethereum, { wallet: Object.assign(ethereum.wallet, { account: ethereumAccount }) }),
-        solana,
+        ethereum: Object.assign(ethereum, {
+            wallet: Object.assign(ethereum.wallet, { account: ethereumAccount }),
+            /**
+             * Ethereum's clock, when Ethereum has a websocket or a wallet, and http or a wallet to read its tip
+             * through: which block its head is at on our clock.
+             */
+            clock: ethereumClock,
+        }),
+        solana: Object.assign(solana, {
+            /** Solana's clock, when Solana has a websocket and http: which finalized slot it is at on our clock. */
+            clock: solanaClock,
+        }),
         nori,
         close: () => {
+            ethereumClock?.close();
+            solanaClock?.close();
             ethereumAccount?.close();
             ethereum.http.close();
             ethereum.websocket.close();

@@ -56,6 +56,14 @@ const SEATING_ORDER: readonly SeatPriority[] = ['only', 'prefer', 'any'];
  */
 const QUIET_WINDOW_MS = 90_000;
 
+/**
+ * How far, in slots or blocks, a subscription's lag can move from the chain's
+ * clock alone: the clock places the chain within one slot or block while it
+ * tracks, so two of its readings can differ by two. A lag that grew by more
+ * grew because the subscription's pushes fell behind.
+ */
+const LAG_CHANGE_THE_CLOCK_EXPLAINS = 2n;
+
 /** What one subscription brings on one session: the endpoint accepting it there, then each push. */
 export type SubscriptionEvent<TPush> = { kind: 'acknowledged' } | { kind: 'notification'; result: TPush };
 
@@ -168,12 +176,18 @@ export interface SeatWarning {
     machines: readonly RunningMachine[];
 }
 
-/** One subscription asking for a seat: what to subscribe to, its priority, the machine that asked, and its pushes per second. */
+/**
+ * One subscription asking for a seat: what to subscribe to, its priority, the machine that asked, its pushes per
+ * second, and its lag: how many slots or blocks the chain's current one, from its clock, is past the one its newest
+ * push is about. The lag has no value until both are known, and none for a subscription whose pushes are about no
+ * slot or block.
+ */
 interface SeatRequest {
     subscription: unknown;
     priority: SeatPriority;
     machine: RunningMachine;
     pushesPerSecond$: Observable<number>;
+    lag$: Observable<bigint>;
 }
 
 /**
@@ -298,15 +312,23 @@ const sameList = <TMember>(a: readonly TMember[], b: readonly TMember[]): boolea
  *     session or by refusing a subscribe: the assumed max subscription
  *     count becomes how many were open on the session.
  *   - The session closes without a reason: if the network's next check
- *     passes, the internet was up and the endpoint cut us, so the assumed
- *     max subscription count becomes one fewer than were open on the
- *     session. If the check fails, the internet was down, and nothing
- *     changes.
+ *     passes, the internet was up and the endpoint cut us. If some
+ *     subscription's lag grew on the session by more than the chain's clock
+ *     alone explains, its pushes fell behind before the cut, so the endpoint
+ *     cut us for pushes, as when it tells us. Otherwise it cut us for the
+ *     count, and the assumed max subscription count becomes one fewer than
+ *     were open on the session. If the check fails, the internet was down,
+ *     and nothing changes.
  *   - The endpoint tells us the pushes are too much: the busiest `any`
  *     subscription, the one with the most pushes per second, is moved off
  *     the channel, or the busiest `prefer` when no `any` is on it.
  * - The channel is cut recently from each cut until the quiet window passes
  *   without another.
+ * - An overload can be transient, so each time the quiet window passes after
+ *   a cut, one seat a cut took comes back: the busiest subscription moved
+ *   off most recently, or else, while some subscription is waiting for a
+ *   seat, one more under the assumed max subscription count. If the
+ *   endpoint cuts us again, that cut takes it back off.
  * - `only` subscriptions are never cut. The endpoint will not carry them when
  *   the assumed max subscription count leaves them without a seat, when one
  *   is the busiest subscription on the channel at a pushes cut, or when a
@@ -422,6 +444,39 @@ export function seatPool<TSubscription>(
     // The subscription on the channel with the most pushes per second, at any priority.
     const busiestSubscription$ = pushRatesOfSubscriptionsWithASeat$.pipe(map((rates) => busiestOf(rates)));
 
+    // Whether the pushes on the session serving now fell behind the chain: some subscription with a seat has a lag
+    // more than the clock alone explains above the lowest it had on the session. False again on each session that
+    // comes to serve, and while the chain has no clock or no subscription's pushes are about a slot or block.
+    const lagGrewThisSession$: Connectable<boolean> = replayLatest(
+        servingThisUrl$.pipe(
+            switchMap(() =>
+                defer(() => subscriptionsWithASeat$).pipe(
+                    switchMap((withASeat) =>
+                        withASeat.size === 0
+                            ? of(false)
+                            : combineLatest(
+                                  [...withASeat].map((request) =>
+                                      request.lag$.pipe(
+                                          scan(
+                                              (seen: { lowest: bigint; lag: bigint } | undefined, lag) => ({
+                                                  lowest: seen === undefined || lag < seen.lowest ? lag : seen.lowest,
+                                                  lag,
+                                              }),
+                                              undefined
+                                          ),
+                                          map((seen) => seen !== undefined && seen.lag - seen.lowest > LAG_CHANGE_THE_CLOCK_EXPLAINS),
+                                          startWith(false)
+                                      )
+                                  )
+                              ).pipe(map((grew) => grew.some(Boolean)))
+                    )
+                )
+            ),
+            startWith(false),
+            distinctUntilChanged()
+        )
+    );
+
     const closedWithoutAReason$ = atThisUrl(channel.closes$.pipe(filter((close) => close.closed === 'lostWithoutCloseFrame')));
 
     // How many were open on the session when the endpoint told us there were too many, as a cut.
@@ -437,66 +492,124 @@ export function seatPool<TSubscription>(
             )
         );
 
+    /**
+     * A cut for pushes: the busiest `any` is cut, or the busiest `prefer` when no `any` is on the channel. `only` is
+     * never cut: the endpoint will not carry it when it is the busiest on the channel, or when no `any` or `prefer` was
+     * left to cut.
+     *
+     * @param busiest The subscription on the channel with the most pushes per second, at any priority.
+     * @param rates The subscriptions with a seat and their pushes per second at the cut.
+     * @returns The cut.
+     */
+    const pushesCut = (busiest: SeatRequest | undefined, rates: readonly PushRate[]): Cut => {
+        const busiestSubscriptionCut = busiestOf(rates, 'any') ?? busiestOf(rates, 'prefer');
+        const onlyOnTheChannel = rates.map(({ request }) => request).filter((request) => request.priority === 'only');
+        return {
+            pushRates: rates,
+            constraintExceeded: 'pushes',
+            busiestSubscriptionCut,
+            onlyNotCarried: busiest?.priority === 'only' ? [busiest] : busiestSubscriptionCut === undefined ? onlyOnTheChannel : [],
+        };
+    };
+
     const cuts$ = connectable(
         merge(
             // Told too many subscriptions, by a close or by refusing a subscribe: the assumed max subscription count is
             // how many were open on the session.
             tooManySubscriptionsCut(atThisUrl(evidenceOfTooManySubscriptions$)),
             tooManySubscriptionsCut(refusedForTooManySubscriptions),
-            // Closed without a reason: if the internet was up, one fewer than were open on the session. Whether it was up
-            // is the network's check forced after the close, which only an answer to a query sent after it passes. The
-            // push rates are the ones at the close.
+            // Closed without a reason, if the internet was up. Whether it was up is the network's check forced after the
+            // close, which only an answer to a query sent after it passes. When the session's pushes fell behind the
+            // chain before the close, the endpoint cut us for pushes; otherwise for the count, one fewer than were open
+            // on the session. The push rates and the lag are the ones at the close.
             closedWithoutAReason$.pipe(
-                withLatestFrom(sessionSubscriptions$, pushRatesOfSubscriptionsWithASeat$),
-                switchMap(([, open, pushRates]) =>
+                withLatestFrom(sessionSubscriptions$, pushRatesOfSubscriptionsWithASeat$, busiestSubscription$, lagGrewThisSession$),
+                switchMap(([, open, pushRates, busiest, lagGrew]) =>
                     networkConnectionProbe.checkNow().pipe(
                         filter(({ passed }) => passed),
                         map(
-                            (): Cut => ({
-                                constraintExceeded: 'subscriptionCount',
-                                assumedMaxSubscriptionCount: Math.max(0, open.size - 1),
-                                pushRates,
-                            })
+                            (): Cut =>
+                                lagGrew
+                                    ? pushesCut(busiest, pushRates)
+                                    : {
+                                          constraintExceeded: 'subscriptionCount',
+                                          assumedMaxSubscriptionCount: Math.max(0, open.size - 1),
+                                          pushRates,
+                                      }
                         )
                     )
                 )
             ),
-            // Told the pushes are too much: the busiest `any` is cut, or the busiest `prefer` when no `any` is on the
-            // channel. `only` is never cut: the endpoint will not carry it when it is the busiest on the channel, or
-            // when no `any` or `prefer` was left to cut.
+            // Told the pushes are too much.
             atThisUrl(evidenceOfTooManyPushes$).pipe(
                 withLatestFrom(busiestSubscription$, pushRatesOfSubscriptionsWithASeat$),
-                map(([, busiest, rates]): Cut => {
-                    const busiestSubscriptionCut = busiestOf(rates, 'any') ?? busiestOf(rates, 'prefer');
-                    const onlyOnTheChannel = rates.map(({ request }) => request).filter((request) => request.priority === 'only');
-                    return {
-                        pushRates: rates,
-                        constraintExceeded: 'pushes',
-                        busiestSubscriptionCut,
-                        onlyNotCarried:
-                            busiest?.priority === 'only' ? [busiest] : busiestSubscriptionCut === undefined ? onlyOnTheChannel : [],
-                    };
-                })
+                map(([, busiest, rates]) => pushesCut(busiest, rates))
             )
         ),
         { connector: () => new Subject<Cut>(), resetOnDisconnect: false }
     );
 
+    /** What the cuts have taken off the channel: the most subscriptions we put on it, and the busiest ones moved off. */
+    type Limits = { assumedMaxSubscriptionCount: number; busiestSubscriptionsMovedOff: readonly SeatRequest[] };
+    const UNLIMITED: Limits = { assumedMaxSubscriptionCount: Infinity, busiestSubscriptionsMovedOff: [] };
+
+    // Each time the quiet window passes after a cut, the endpoint has calmed down, as an overload can be transient, so
+    // one seat a cut took is tried again, with whether some subscription is waiting for a seat at that moment.
+    const quietAgain$: Observable<{ quietAgain: true; waiting: boolean }> = defer(() => cutRecently$).pipe(
+        pairwise(),
+        filter(([wasCutRecently, isCutRecently]) => wasCutRecently && !isCutRecently),
+        withLatestFrom(
+            defer(() => seatRequests$),
+            defer(() => subscriptionsWithASeat$)
+        ),
+        map(([, requests, withASeat]) => ({ quietAgain: true as const, waiting: requests.some((request) => !withASeat.has(request)) }))
+    );
+
+    // Each cut takes seats off the channel. Each time the quiet window passes after one, a seat comes back: the busiest
+    // subscription moved off most recently, or else, while some subscription is waiting for a seat, one more under the
+    // assumed max subscription count. If the endpoint cuts us again, that cut takes it back off. A subscription that
+    // gave up its seat request is no longer moved off.
+    const limits$: Connectable<Limits> = replayLatest(
+        merge(
+            cuts$.pipe(map((cut) => ({ cut }))),
+            quietAgain$,
+            requestChanges.pipe(filter((change): change is { left: SeatRequest } => 'left' in change))
+        ).pipe(
+            scan((limits: Limits, event): Limits => {
+                if ('left' in event)
+                    return {
+                        ...limits,
+                        busiestSubscriptionsMovedOff: limits.busiestSubscriptionsMovedOff.filter((request) => request !== event.left),
+                    };
+                if ('cut' in event) {
+                    const { cut } = event;
+                    if (cut.constraintExceeded === 'subscriptionCount')
+                        return { ...limits, assumedMaxSubscriptionCount: cut.assumedMaxSubscriptionCount };
+                    return cut.busiestSubscriptionCut === undefined
+                        ? limits
+                        : { ...limits, busiestSubscriptionsMovedOff: [...limits.busiestSubscriptionsMovedOff, cut.busiestSubscriptionCut] };
+                }
+                if (limits.busiestSubscriptionsMovedOff.length > 0)
+                    return { ...limits, busiestSubscriptionsMovedOff: limits.busiestSubscriptionsMovedOff.slice(0, -1) };
+                if (event.waiting && Number.isFinite(limits.assumedMaxSubscriptionCount))
+                    return { ...limits, assumedMaxSubscriptionCount: limits.assumedMaxSubscriptionCount + 1 };
+                return limits;
+            }, UNLIMITED),
+            startWith(UNLIMITED)
+        )
+    );
+
     const assumedMaxSubscriptionCount$ = replayLatest(
-        cuts$.pipe(
-            filter((cut) => cut.constraintExceeded === 'subscriptionCount'),
-            map((cut) => cut.assumedMaxSubscriptionCount),
-            startWith(Infinity)
+        limits$.pipe(
+            map((limits) => limits.assumedMaxSubscriptionCount),
+            distinctUntilChanged()
         )
     );
 
     const busiestSubscriptionsMovedOff$ = replayLatest(
-        cuts$.pipe(
-            filter((cut) => cut.constraintExceeded === 'pushes'),
-            map((cut) => cut.busiestSubscriptionCut),
-            filter((busiestSubscriptionCut): busiestSubscriptionCut is SeatRequest => busiestSubscriptionCut !== undefined),
-            scan((moved: readonly SeatRequest[], busiestSubscriptionCut) => [...moved, busiestSubscriptionCut], []),
-            startWith<readonly SeatRequest[]>([])
+        limits$.pipe(
+            map((limits) => limits.busiestSubscriptionsMovedOff),
+            distinctUntilChanged(sameList)
         )
     );
 
@@ -533,7 +646,7 @@ export function seatPool<TSubscription>(
         )
     );
 
-    const subscriptionsWithASeat$ = replayLatest(
+    const subscriptionsWithASeat$: Connectable<ReadonlySet<SeatRequest>> = replayLatest(
         combineLatest([seatRequests$, assumedMaxSubscriptionCount$, busiestSubscriptionsMovedOff$, pushesPerSecondAtCuts$]).pipe(
             scan(
                 (withASeat: ReadonlySet<SeatRequest>, [requests, count, moved, atCuts]) =>
@@ -629,6 +742,24 @@ export function seatPool<TSubscription>(
                         bufferTime(1000),
                         map((pushes) => pushes.length),
                         startWith(0),
+                        takeUntil(requestChanges.pipe(filter((change) => 'left' in change && change.left === request)))
+                    )
+                ).pipe(shareReplay({ bufferSize: 1, refCount: false })),
+                // The chain's current slot or block past the newest one its pushes are about, from when it asks until it
+                // gives up its seat request.
+                lag$: defer(() =>
+                    combineLatest([
+                        chainPosition$,
+                        allSubscriptionActivity$.pipe(
+                            filter((activity): activity is Extract<SubscriptionActivity, { received: unknown }> =>
+                                activity.request === request && 'received' in activity
+                            ),
+                            map(({ received }) => positionOfPush(received)),
+                            filter((position): position is bigint => position !== undefined),
+                            scan((newest: bigint, position) => (position > newest ? position : newest))
+                        ),
+                    ]).pipe(
+                        map(([current, newest]) => current - newest),
                         takeUntil(requestChanges.pipe(filter((change) => 'left' in change && change.left === request)))
                     )
                 ).pipe(shareReplay({ bufferSize: 1, refCount: false })),
@@ -757,6 +888,7 @@ export function seatPool<TSubscription>(
         sessionSubscriptions$.connect(),
         pushRatesOfSubscriptionsWithASeat$.connect(),
         cuts$.connect(),
+        limits$.connect(),
         assumedMaxSubscriptionCount$.connect(),
         busiestSubscriptionsMovedOff$.connect(),
         pushesPerSecondAtCuts$.connect(),
@@ -764,6 +896,7 @@ export function seatPool<TSubscription>(
         cutRecently$.connect(),
         subscriptionsWithASeat$.connect(),
         allSubscriptionActivity$.connect(),
+        lagGrewThisSession$.connect(),
         newestPositions$.connect(),
         warnings$.connect(),
     ];

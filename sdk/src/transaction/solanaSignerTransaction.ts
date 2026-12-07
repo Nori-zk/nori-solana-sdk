@@ -11,7 +11,7 @@ const { nodes, edges } = sentSolanaTransactionOf('sending');
  *
  * - `sending`: reads a recent blockhash, signs the transaction and sends it;
  *   one send per entry. Its outcomes: `sent` with the transaction's
- *   signature and `lastValidBlockHeight`, to `loading` (a send that got no
+ *   signature and `lastValidBlockHeight`, to `pending` (a send that got no
  *   answer too, as it may have landed); the program failed it in preflight,
  *   to `refused` with the program's error; any other failure, to
  *   `sendFailed` with the error.
@@ -23,10 +23,9 @@ export const SolanaSignerTransactionGraph = define({
     },
     edges: {
         ...edges,
-        sent: { from: 'sending', to: 'loading', on: 'sent.next' },
+        sent: { from: 'sending', to: 'pending', on: 'sent.next' },
         programRefused: { from: 'sending', to: 'refused', on: 'refused.next' },
         failedToSend: { from: 'sending', to: 'sendFailed', on: 'sendFailed.next' },
-        closedWhileSending: { from: 'sending', to: 'closed', on: 'close.next' },
     },
 });
 

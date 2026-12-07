@@ -1,7 +1,8 @@
 import { filter, map, type Observable, switchMap } from 'rxjs';
 import { type GraphState, requestOnEntry$ } from '../../utils/machines.js';
 import { chainChangesIn$, type ConnectionChain, onOtherChain } from './chain/chain.js';
-import { type ConnectionProbeMachine, nextCheckEnded$, type ProbeCheckEnded } from './probe/connectionProbe.impl.js';
+import { type ConnectionProbeMachine } from './probe/connectionProbe.impl.js';
+import { nextCheckEnded$, type ProbeCheckEnded } from './probe/connectionProbeOutcomes.js';
 
 /** What the transitions of a graph spreading `connectionReadyOutcomesEdges` react to. */
 export interface ConnectionReadyOutcomesTransitionsOptions<TCarried extends object, TWrongNetwork extends object = object> {

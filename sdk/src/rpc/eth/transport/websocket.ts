@@ -1,6 +1,6 @@
 import { type RunningMachine } from '@yaw-rx/ystate';
 import { BrowserProvider, Network } from 'ethers';
-import { firstValueFrom, map } from 'rxjs';
+import { firstValueFrom, map, type Observable } from 'rxjs';
 import { type EthereumProvider } from '@nori-zk/ethereum-solana-bridge/iso-provider';
 import { type TransportFailure } from '../../connection/probe/check.js';
 import { type ConnectionProbeMachine } from '../../connection/probe/connectionProbe.impl.js';
@@ -8,6 +8,7 @@ import { resolveHealthCheckTimings } from '../../connection/healthCheckTimings.j
 import {
     jsonRpcErrorOf,
     jsonRpcHeartbeat,
+    jsonRpcMessageKinds,
     jsonRpcRequest$,
     type JsonRpcSubscription,
     jsonRpcSubscriptionOnSocket$,
@@ -69,6 +70,7 @@ const ethereumWebsocketTransport = (
  * @param network The running network machine the connection follows.
  * @param networkConnectionProbe The network's connection probe: whether the internet is up.
  * @param expectedChainId The chain the proof request queue lives on.
+ * @param chainPosition$ Ethereum's current block, from its clock, which each subscription's lag is measured against.
  * @returns The running connection machine, with its socket, its probe, `clientOf(url, machine)`, and:
  *   - `providerOf(url, machine)`: an ethers provider over that client, on the expected chain (ethers never detects
  *     it). A request the socket cannot carry, or that gets no reply within the timeout, fails as disconnected.
@@ -77,7 +79,8 @@ export function ethereumWebsocket(
     config: ReconnectingWebSocketConfig<unknown>,
     network: NetworkMachine,
     networkConnectionProbe: Pick<ConnectionProbeMachine, 'checkNow'>,
-    expectedChainId: bigint
+    expectedChainId: bigint,
+    chainPosition$: Observable<bigint>
 ) {
     const { healthCheckIntervalMs, healthCheckTimeoutMs } = resolveHealthCheckTimings(config);
     const connection = websocketConnection<unknown, WebSocketRpc, JsonRpcSubscription>({
@@ -89,6 +92,8 @@ export function ethereumWebsocket(
         askChain: (socket) =>
             chainId$((method) => jsonRpcRequest$(socket, method, [], healthCheckTimeoutMs).pipe(map((result) => BigInt(result as string)))),
         expectedChain: expectedChainId.toString(),
+        chainPosition$,
+        messageKinds: jsonRpcMessageKinds,
     });
 
     // One ethers provider per URL and machine, over its client.

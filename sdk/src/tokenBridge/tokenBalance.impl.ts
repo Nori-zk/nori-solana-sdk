@@ -2,17 +2,20 @@ import { type Address } from '@solana/kit';
 import { map, of, shareReplay, switchMap } from 'rxjs';
 import { type ProofRequestConnections } from '../proofRequest/connectedRead.js';
 import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
-import { changesOf$ } from '../rpc/connection/chain/chainChanges.impl.js';
+import { gapsOf$ } from '../rpc/connection/chain/chainChanges.impl.js';
 import { type ReadRetryBackoff, startReadThroughConnectionsMachine } from '../rpc/connection/operations/readThroughConnections.impl.js';
+import { pushedAccount } from '../rpc/solana/account.js';
 import { createSolanaChangesMachine } from '../rpc/solana/solanaChanges.impl.js';
-import { tokenBalance$ } from '../rpc/solana/tokenBridgeAccounts.js';
+import { tokenBalance$, tokenBalanceOf } from '../rpc/solana/tokenBridgeAccounts.js';
 import { associatedTokenAddress$, bridgedTokenAddress$ } from '../rpc/solana/tokenBridgeInstructions.js';
 import { TokenBalanceGraph } from './tokenBalance.js';
 
 /**
  * Starts reading an owner's balance of an SPL token through the Solana
- * connection, from its associated token account, and reading it again each
- * time that account changes.
+ * connection, from its associated token account, and keeping it current:
+ * each push of the account's subscription is the balance, and it is read
+ * again after a gap (a new session, a move to polling and back) and on each
+ * change found while polling.
  *
  * @param connections The Ethereum and Solana chains, with their running connectivity machines.
  * @param owner The owner.
@@ -43,7 +46,13 @@ export const createTokenBalanceMachine = (
             clients
                 .solana((rpc) => tokenAccount$.pipe(switchMap((tokenAccount) => tokenBalance$(rpc, tokenAccount))))
                 .pipe(map((balance) => ({ owner: held.owner, balance }))),
-        refreshOn: () => changesOf$(tokenAccountChanged),
+        // The token account trigger's pushes carry the token account, and so the balance: each one is its value, and
+        // only the gaps between them are read.
+        pushedBy: {
+            pushes: () => tokenAccountChanged.pushes$,
+            value: (push, held) => ({ owner: held.owner, balance: tokenBalanceOf(pushedAccount(push)) }),
+        },
+        refreshOn: () => gapsOf$(tokenAccountChanged),
         needs: ['solana'],
         transportSupport,
         backoff,

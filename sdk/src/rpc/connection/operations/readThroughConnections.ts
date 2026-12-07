@@ -11,14 +11,16 @@ import { define, type StateUnion } from '@yaw-rx/ystate';
  *   empty before the first read, the last value when reading from scratch
  *   again. So do `waitingForConnectionWhileLoading` and
  *   `failedWhileLoading`.
- * - `current` holds the value until a refresh is due.
+ * - `current` holds the value until a refresh is due. A value its
+ *   subscription pushes replaces it there (`valuePushed`), for a reading
+ *   graph whose pushes carry its value.
  * - `refreshing` reads again while holding the value. So do
  *   `waitingForConnectionWhileRefreshing` and `failedWhileRefreshing`.
- * - A read that fails to reach a connection reports it to that connection,
- *   which re-checks itself, and the machine stays where it is until the
- *   check settles: a connection that turns out to be down is
- *   `connectionLost`; one that passes straight back to `ready` means the
- *   read itself failed: `readFailedOnHealthyConnection`.
+ * - A read that fails to reach a connection forces a check of that
+ *   connection's probe (`checkNow()`), and the machine stays where it is
+ *   until the check ends: a probe that finds the connection down is
+ *   `connectionLost`; one whose check passes means the read itself failed:
+ *   `readFailedOnHealthyConnection`.
  * - `waitingForConnectionWhile…` names the connections it waits on in
  *   `waitingOn`, updated as they change, and reads again once they are
  *   `ready`.
@@ -68,6 +70,7 @@ export const readThroughConnectionsOf = <TData extends object>(data: TData) => (
         retryWhileLoading: { from: 'failedWhileLoading', to: 'loading', on: 'retry.next' },
 
         refreshDue: { from: 'current', to: 'refreshing', on: 'refreshDue.next' },
+        valuePushed: { from: 'current', to: 'current', on: 'valuePushed.next' },
         valueRefreshed: { from: 'refreshing', to: 'current', on: 'valueArrived.next' },
         connectionLostWhileRefreshing: {
             from: 'refreshing',

@@ -1,6 +1,5 @@
-import { type ResolveNodeData } from '@yaw-rx/ystate';
 import { type Commitment, type Signature, signature as signatureOf } from '@solana/kit';
-import { filter, interval, map, merge, NEVER, type Observable, switchMap, take } from 'rxjs';
+import { interval, map, merge, NEVER, type Observable, switchMap, take } from 'rxjs';
 import { type ProofRequestConnections } from '../proofRequest/connectedRead.js';
 import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
 import { type ChainChanges, changesOf$ } from '../rpc/connection/chain/chainChanges.impl.js';
@@ -8,11 +7,7 @@ import { solanaSubscriptionsOf } from '../rpc/connection/connections.js';
 import { type ReadRetryBackoff, startReadThroughConnectionsMachine, dueOn } from '../rpc/connection/operations/readThroughConnections.impl.js';
 import { expired, reached, signatureFollow$ } from '../rpc/solana/signatureStatus.js';
 import { createSolanaChangesMachine } from '../rpc/solana/solanaChanges.impl.js';
-import { withOutcome } from '../utils/machines.js';
 import { SignatureStatusGraph } from './signatureStatus.js';
-
-/** The transaction as the last read found it: what `current` holds. */
-type FollowedSignature = ResolveNodeData<typeof SignatureStatusGraph.nodes, 'current'>;
 
 /**
  * When a transaction followed by its signature is due to be read again:
@@ -43,7 +38,7 @@ export const signatureDue$ = (
  * Starts reading a Solana transaction's status through the Solana
  * connection, and reading it again once it reaches `commitment`; with a
  * `lastValidBlockHeight`, also every poll interval until it lands or
- * expires.
+ * expires (`expired` of its data). It is not read again after either.
  *
  * @param connections The Ethereum and Solana chains, with their running connectivity machines.
  * @param signature The transaction's signature.
@@ -52,7 +47,7 @@ export const signatureDue$ = (
  * @param backoff How long a failed read waits before reading again.
  * @param transportSupport Which transports its reads and its signature trigger may go through, and which first
  *   (default: any transport).
- * @returns The running machine; `current` carries the status, and `expired` ends it. Its controls:
+ * @returns The running machine; `current` carries the status. Its controls:
  *   - `retry()`: reads again now, without waiting, while failed.
  *   - `close()`: moves the machine to `closed`.
  * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
@@ -76,30 +71,15 @@ export const createSignatureStatusMachine = (
                     map((follow) => ({ ...followed, ...follow }))
                 )
             ),
+        // A status that reached the commitment, or a transaction that expired, does not change again.
         refreshOn: (followed) =>
-            followed.status !== undefined && reached(followed.status, commitment)
+            (followed.status !== undefined && reached(followed.status, commitment)) || expired(followed)
                 ? dueOn(NEVER)
                 : signatureDue$(signatureReached, pollIntervalMs, followed.lastValidBlockHeight !== undefined),
-        // A read that finds the transaction expired moves there, not to `current`.
-        arrivedElsewhere: expired,
         needs: ['solana'],
         transportSupport,
         backoff,
         owns: [signatureReached],
-        ownTransitions: (read$) => ({
-            blockhashExpired: {
-                $: () =>
-                    withOutcome(read$, 'succeeded').pipe(
-                        map(({ value }) => value),
-                        filter(expired)
-                    ),
-                next: (value: FollowedSignature) => ({
-                    signature: value.signature,
-                    lastValidBlockHeight: value.lastValidBlockHeight ?? 0,
-                    blockHeight: value.blockHeight ?? 0,
-                }),
-            },
-        }),
         // The transaction it is made for, and when its blockhash stops landing, are its initial state.
         start: {
             node: 'loading',

@@ -2,15 +2,17 @@ import { address as addressOf, type Address } from '@solana/kit';
 import { map } from 'rxjs';
 import { type ProofRequestConnections } from '../proofRequest/connectedRead.js';
 import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
-import { changesOf$ } from '../rpc/connection/chain/chainChanges.impl.js';
+import { gapsOf$ } from '../rpc/connection/chain/chainChanges.impl.js';
 import { type ReadRetryBackoff, startReadThroughConnectionsMachine } from '../rpc/connection/operations/readThroughConnections.impl.js';
-import { account$ } from '../rpc/solana/account.js';
+import { account$, pushedAccount } from '../rpc/solana/account.js';
 import { createSolanaChangesMachine } from '../rpc/solana/solanaChanges.impl.js';
 import { SolanaAccountGraph } from './account.js';
 
 /**
- * Starts reading a Solana account through the Solana connection, and
- * reading it again each time it changes.
+ * Starts reading a Solana account through the Solana connection, and keeping
+ * it current: each push of its subscription is the account, and it is read
+ * again after a gap (a new session, a move to polling and back) and on each
+ * change found while polling.
  *
  * @param connections The Ethereum and Solana chains, with their running connectivity machines.
  * @param address The account.
@@ -35,7 +37,12 @@ export const createSolanaAccountMachine = (
             clients
                 .solana((rpc) => account$(rpc, addressOf(held.address)))
                 .pipe(map((account) => ({ address: held.address, account }))),
-        refreshOn: () => changesOf$(accountChanged),
+        // The account trigger's pushes carry the account: each one is its value, and only the gaps between them are read.
+        pushedBy: {
+            pushes: () => accountChanged.pushes$,
+            value: (push, held) => ({ address: held.address, account: pushedAccount(push) }),
+        },
+        refreshOn: () => gapsOf$(accountChanged),
         needs: ['solana'],
         transportSupport,
         backoff,

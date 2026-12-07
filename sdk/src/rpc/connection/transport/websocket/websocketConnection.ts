@@ -63,7 +63,8 @@ const overwhelmed = {
  *   goes to `waitingToRetry`.
  * - `overwhelmed`: over the endpoint's limit, an unstable state; it still serves.
  * - `gaveUp`: the attempts allowed ran out. It holds the last `error` and
- *   connects again on `retry`, or when the network comes back online.
+ *   connects again on `retry`. Going offline takes it to `offline`, which
+ *   connects again once the network comes back online.
  */
 export const WebSocketConnectionGraph = define({
     nodes: { ...nodes, ...overwhelmed.nodes, ...socketNodes },

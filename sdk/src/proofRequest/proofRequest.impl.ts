@@ -139,11 +139,6 @@ export function createProofRequestStateMachine(
                 )
             );
 
-    /** The enqueuing transaction never mined, and never will. */
-    const transactionEnded = ({ snapshot, transaction }: FollowedSnapshot) =>
-        snapshot.state === ProofRequestState.Undetermined &&
-        (replaced(transaction) || dropped(transaction, droppedAfterBlocks));
-
     // A read can arrive at `proofAvailable`, so it returns the wider followed snapshot, not `current`'s.
     return startReadThroughConnectionsMachine<
         (typeof ProofRequestStateGraph)['nodes'],
@@ -156,45 +151,34 @@ export function createProofRequestStateMachine(
                 ? readAgain$(clients, followed.snapshot).pipe(map((snapshot) => ({ ...followed, snapshot })))
                 : determine$(clients, followed),
         refreshOn: () => dueOn(merge(timer(pollIntervalMs), recheckTrigger$)),
-        // A read that finds the request proven, or its transaction ended, moves there, not to `current`.
-        arrivedElsewhere: (followed) => proven(followed) || transactionEnded(followed),
+        // A read that finds the request proven, or its transaction replaced or dropped, ends there, not in `current`.
+        outcomeOf: (followed) =>
+            proven(followed)
+                ? 'proven'
+                : followed.snapshot.state !== ProofRequestState.Undetermined
+                  ? 'succeeded'
+                  : replaced(followed.transaction)
+                    ? 'transactionReplaced'
+                    : dropped(followed.transaction, droppedAfterBlocks)
+                      ? 'transactionDropped'
+                      : 'succeeded',
         transportSupport,
         backoff,
         ownTransitions: (read$) => {
-            const read = withOutcome(read$, 'succeeded').pipe(map(({ value }) => value));
-            const ended = ({ proofRequestTxHash: txHash, transaction }: FollowedSnapshot) => ({
+            const ended = ({ value: { proofRequestTxHash: txHash, transaction } }: { value: FollowedSnapshot }) => ({
                 proofRequestTxHash: txHash,
                 transaction,
             });
             return {
                 proven: {
-                    $: () => read.pipe(filter(proven)),
-                    next: ({ proofRequestTxHash: txHash, snapshot }: FollowedSnapshot) => ({
+                    $: () => withOutcome(read$, 'proven'),
+                    next: ({ value: { proofRequestTxHash: txHash, snapshot } }: { value: FollowedSnapshot }) => ({
                         proofRequestTxHash: txHash,
                         snapshot,
                     }),
                 },
-                transactionReplaced: {
-                    $: () =>
-                        read.pipe(
-                            filter(
-                                ({ snapshot, transaction }) =>
-                                    snapshot.state === ProofRequestState.Undetermined && replaced(transaction)
-                            )
-                        ),
-                    next: ended,
-                },
-                transactionDropped: {
-                    $: () =>
-                        read.pipe(
-                            filter(
-                                ({ snapshot, transaction }) =>
-                                    snapshot.state === ProofRequestState.Undetermined &&
-                                    dropped(transaction, droppedAfterBlocks)
-                            )
-                        ),
-                    next: ended,
-                },
+                transactionReplaced: { $: () => withOutcome(read$, 'transactionReplaced'), next: ended },
+                transactionDropped: { $: () => withOutcome(read$, 'transactionDropped'), next: ended },
             };
         },
         // The transaction that enqueued the request is its starting data. A known

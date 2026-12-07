@@ -3,7 +3,7 @@ import { defer, filter, finalize, map, merge, type Observable } from 'rxjs';
 import { type ConnectionProbeMachine } from '../connection/probe/connectionProbe.impl.js';
 import { type NetworkMachine } from '../connection/network.impl.js';
 import { type ReconnectingWebSocketConfig, type ReconnectingWebSocketSubject } from '../connection/transport/websocket/websocket.js';
-import { websocketConnection } from '../connection/transport/websocket/websocketConnection.impl.js';
+import { websocketConnection, type WebSocketMessageKinds } from '../connection/transport/websocket/websocketConnection.impl.js';
 import {
     type PooledTransport,
     type SeatedSubscriptionEvent,
@@ -75,6 +75,22 @@ const noriWebsocketTransport: PooledTransport<ReconnectingWebSocketSubject<unkno
 };
 
 /**
+ * How Nori's websocket messages are told apart: a message received on a
+ * topic is a push, any other a reply; a message sent subscribing to or
+ * unsubscribing from a topic is a subscribe or an unsubscribe, any other a
+ * request.
+ */
+const noriMessageKinds: WebSocketMessageKinds<unknown> = {
+    received: (message) => (typeof message === 'object' && message !== null && 'topic' in message ? 'push' : 'reply'),
+    sent: (message) => {
+        const method = typeof message === 'object' && message !== null ? (message as { method?: unknown }).method : undefined;
+        if (method === 'subscribe') return 'subscribe';
+        if (method === 'unsubscribe') return 'unsubscribe';
+        return 'request';
+    },
+};
+
+/**
  * Opens Nori's reconnecting websocket, with the server's ping/pong
  * heartbeat: a ping once nothing has been received for a heartbeat, and
  * nothing received for `pongTimeoutMultiplier` heartbeats counts as a drop.
@@ -105,6 +121,7 @@ export function noriWebsocket(
         network,
         networkConnectionProbe,
         transport: noriWebsocketTransport,
+        messageKinds: noriMessageKinds,
     });
 }
 

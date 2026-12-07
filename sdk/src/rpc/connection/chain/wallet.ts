@@ -1,11 +1,13 @@
-import { catchError, distinctUntilChanged, map, merge, type Observable, of, shareReplay, switchMap } from 'rxjs';
-import { messageOf } from '../../../utils/messageOf.js';
-import { type ChainOn, type ConnectionChain } from './chain.js';
+import { distinctUntilChanged, map, merge, type Observable, share, switchMap, take, takeUntil } from 'rxjs';
+import { type ConnectionProbeMachine } from '../probe/connectionProbe.impl.js';
+import { type ChainOn, chainOfRpcUrl$, chainPerAttempt, type ConnectionChain } from './chain.js';
 
-/** What the chosen Ethereum wallet's chain is made from. */
+/** What the Ethereum wallet's chain is made from. */
 export interface WalletChainSources {
-    /** The chosen wallet, as it changes. */
-    chosen$: Observable<{ uuid: string; rdns: string }>;
+    /** The wallet of each attempt to connect, as each starts. */
+    attempt$: Observable<{ uuid: string; rdns: string }>;
+    /** The wallet connection's running probe, once it exists. */
+    probe$: Observable<Pick<ConnectionProbeMachine, 'state$'>>;
     /** A wallet's `eth_chainId`, once. */
     ask: (uuid: string) => Observable<string>;
     /** Each chain a wallet's `chainChanged` names, in decimal. */
@@ -14,34 +16,41 @@ export interface WalletChainSources {
     switched$: (uuid: string) => Observable<string>;
 }
 
-/**
- * The chain of one wallet: asked once, then each `chainChanged`, and each switch of ours that succeeds. Our switch
- * and the `chainChanged` a browser wallet sends for it are one change: the chain the wallet is already on is never
- * a change.
- *
- * @param sources What the chain is made from.
- * @param uuid The wallet.
- * @param rdns The wallet's reverse-DNS id, which the connection names it by.
- * @returns The wallet's chain, as it changes.
- */
-const chainOfWallet$ = (sources: WalletChainSources, uuid: string, rdns: string): Observable<ChainOn> =>
-    merge(sources.ask(uuid), sources.chainChanged$(uuid), sources.switched$(uuid)).pipe(
-        distinctUntilChanged(),
-        map((chain): ChainOn => ({ url: rdns, chain })),
-        catchError((error: unknown) => of<ChainOn>({ url: rdns, error: messageOf(error) }))
-    );
+/** Whether two values of a chain are the same chain; a failed ask is never the same as anything. */
+const sameChain = (last: ChainOn, next: ChainOn): boolean => 'chain' in last && 'chain' in next && last.chain === next.chain;
 
 /**
- * The chosen Ethereum wallet's chain, driven by the chosen wallet: each wallet's own chain, replayed once it has
- * one. On another wallet there is no chain until it answers.
+ * The chain of the wallet of one attempt to connect: asked each time the probe passes until it answers, as an RPC
+ * URL's is, and each `chainChanged` and each switch of ours that succeeds. Once the wallet's chain is heard from a
+ * `chainChanged` or a switch, the ask stops, so an answer sent before the change cannot follow it. Our switch and
+ * the `chainChanged` a browser wallet sends for it are one change: the chain the wallet is already on is never a
+ * change.
  *
  * @param sources What the chain is made from.
- * @returns The chosen wallet's chain.
+ * @param wallet The attempt's wallet and its reverse-DNS id, which the connection names it by.
+ * @returns The wallet's chain during the attempt, as it changes.
  */
-export const walletChain = (sources: WalletChainSources): ConnectionChain =>
-    sources.chosen$.pipe(
-        distinctUntilChanged((last, next) => last.uuid === next.uuid),
-        map(({ uuid, rdns }) => chainOfWallet$(sources, uuid, rdns).pipe(shareReplay({ bufferSize: 1, refCount: true }))),
-        shareReplay(1),
-        switchMap((chainOfWallet) => chainOfWallet)
+const chainOfWalletAttempt$ = (sources: WalletChainSources, { uuid, rdns }: { uuid: string; rdns: string }): Observable<ChainOn> => {
+    const heard$ = merge(sources.chainChanged$(uuid), sources.switched$(uuid)).pipe(
+        map((chain): ChainOn => ({ url: rdns, chain })),
+        share()
     );
+    const asked$ = sources.probe$.pipe(
+        take(1),
+        switchMap((probe) => chainOfRpcUrl$(rdns, probe, () => sources.ask(uuid))),
+        takeUntil(heard$)
+    );
+    return merge(asked$, heard$).pipe(distinctUntilChanged(sameChain));
+};
+
+/**
+ * The Ethereum wallet's chain, driven by each attempt to connect (`chainPerAttempt`), as an RPC URL's is: a new
+ * attempt has no chain until its wallet answers, so a failed ask is never replayed into the next attempt.
+ *
+ * @param sources What the chain is made from.
+ * @returns
+ *   - `chain$`: the chain of the current attempt.
+ *   - `changes$`: each change within one attempt; a new attempt's first answer is never a change.
+ */
+export const walletChain = (sources: WalletChainSources): { chain$: ConnectionChain; changes$: Observable<ChainOn> } =>
+    chainPerAttempt(sources.attempt$, (wallet) => chainOfWalletAttempt$(sources, wallet));

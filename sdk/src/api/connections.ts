@@ -13,10 +13,11 @@ export {
     type ApiMethodTransportSupport,
     type EthereumOrder,
     NoSupportedTransportInConfigurersOrderError,
-    PreferredTransportNotProvidedError,
     type RequestTransport,
     type SubscriptionTransport,
+    type TransportChoice,
     TransportsNotProvidedError,
+    type TransportsOf,
 } from '../rpc/connection/apiMethodTransportSupport.js';
 // The network's probe and each connection's: their checks, each one shown as it happens.
 export { ConnectionProbeGraph, type ConnectionProbeState } from '../rpc/connection/probe/connectionProbe.js';
@@ -64,9 +65,20 @@ export { withOutcome } from '../utils/machines.js';
 // an app's own machine to read again on: it starts and owns a chain changes
 // machine, and its `refreshOn` gates on `changesOf$` of it.
 export { ChainChangesGraph, type ChainChangesState } from '../rpc/connection/chain/chainChanges.js';
-export { changesOf$, createChainChangesMachine, type ChainChanges } from '../rpc/connection/chain/chainChanges.impl.js';
+export {
+    changesOf$,
+    createChainChangesMachine,
+    gapsOf$,
+    type ChainChanges,
+    type ChainPush,
+} from '../rpc/connection/chain/chainChanges.impl.js';
 export { createSolanaChangesMachine } from '../rpc/solana/solanaChanges.impl.js';
 
+// A chain's clock: which slot or block the chain is at on our clock, learned from samples of the chain, for the lag
+// of the subscriptions on it. Each chain's clock is started by its own `createSolanaClockMachine` or
+// `createEthereumClockMachine`; `chainPositionEstimateOf$` gives where the chain is at each slot or block.
+export { ChainClockGraph, type ChainClockState } from '../chains/chainClock.js';
+export { chainPositionEstimateOf$, type ChainClock, type ChainPositionEstimate } from '../chains/chainClock.impl.js';
 
 // The machines' graphs and states, for showing and gating on each transport.
 export { NetworkGraph, type NetworkState } from '../rpc/connection/network.js';
@@ -82,6 +94,8 @@ export {
 export { type ConnectionLoad } from '../rpc/connection/transport/http/grants.js';
 // Each second's measurements of a websocket's or a wallet's seat pool, and the `only` subscriptions its endpoint will not carry.
 export { type SeatPoolMetrics, type SeatPriority, type SeatWarning } from '../rpc/connection/transport/websocket/seatPool.js';
+// Each second's messages on a websocket, in and out, by kind (`messagesPerSecond$`).
+export { type WebSocketMessagesPerSecond } from '../rpc/connection/transport/websocket/websocketConnection.impl.js';
 export {
     EthereumWalletGraph,
     type EthereumWalletState,

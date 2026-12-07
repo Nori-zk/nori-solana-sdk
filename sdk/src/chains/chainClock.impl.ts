@@ -62,91 +62,102 @@ export type ChainClockSampleOutcome = {
     data: ChainClockEstimate;
 };
 
-/** The span the fitted samples must cover for the positions between them to give the chain's rate. */
-const MIN_RATE_SPAN_MS = 2_000;
-/** The shortest a sample may be put off, however uncertain the estimate is. */
-const MIN_SAMPLE_MS = 500;
-/** The longest a sample may be put off, however certain the estimate is. */
-const MAX_SAMPLE_MS = 60_000;
-/** How many samples the line is fitted to: the newest ones, so a slow change in the chain's rate is followed. */
-const MAX_FITTED_SAMPLES = 16;
-/** How many of the latest round trips the shortest one is taken from. */
-const RECENT_ROUND_TRIPS = 8;
-/** How far off, in slots or blocks, the estimate may be while the clock is `tracking`. */
-const TOLERANCE_POSITIONS = 2;
-/** How far off, in slots or blocks, the estimate may grow before the next sample goes: half the tolerance, so it lands in time. */
-const SAMPLE_AT_POSITIONS = 1;
-/** The smallest spread of the samples about the line, in slots or blocks: a whole position read off a continuous one. */
-const QUANTIZATION_SD = 1 / Math.sqrt(12);
-/** How many standard deviations from the line a sample may fall before the line cannot explain it. */
-const MISS_SDS = 4;
 /**
- * A sample whose round trip is longer than twice the recent shortest, plus
- * this, leaves too wide a window for when the chain was read: it is set
- * aside. A request that waited for its turn at the endpoint is one.
+ * How far off, in slots or blocks, the clock must say where the chain is
+ * while it is `tracking`: lag is counted in whole slots or blocks, so the
+ * clock must place the chain within one.
  */
-const ROUND_TRIP_SLACK_MS = 100;
+const ONE_POSITION = 1;
 
 /**
- * The shortest of the latest round trips, in ms.
- *
- * @param estimate The estimate.
- * @returns The shortest round trip, or `undefined` before any sample landed.
+ * The variance, in slots or blocks squared, of a whole position read off a
+ * continuous one: anywhere within one position, all equally likely.
  */
-const shortestRoundTripMs = (estimate: ChainClockEstimate): number | undefined =>
-    estimate.roundTripsMs.length === 0 ? undefined : Math.min(...estimate.roundTripsMs);
+const WHOLE_POSITION_VARIANCE = 1 / 12;
+
+/**
+ * How far a whole position read off a continuous one may fall from a line
+ * fitted through such readings, in slots or blocks: half a position.
+ */
+const HALF_POSITION = 1 / 2;
+
+/** The moment on our clock a sample is taken at: midway through its round trip. */
+const midpointOf = ({ sentAt, receivedAt }: ChainClockFittedSample): number => (sentAt + receivedAt) / 2;
 
 /** The estimate's line: the fields fitted to its samples. */
 type ChainClockLine = Pick<
     ChainClockEstimate,
-    'meanAt' | 'meanPosition' | 'positionsPerMs' | 'spreadOfSampleTimes' | 'residualSd'
+    'meanAt' | 'meanPosition' | 'positionsPerMs' | 'spreadOfSampleTimes' | 'totalWeight' | 'residualScale'
 >;
 
+/** No line: the samples have not shown the chain moving. */
+const NO_LINE: ChainClockLine = {
+    meanAt: undefined,
+    meanPosition: undefined,
+    positionsPerMs: undefined,
+    spreadOfSampleTimes: undefined,
+    totalWeight: undefined,
+    residualScale: undefined,
+};
+
 /**
- * The least-squares line through the samples: the chain's position against
- * our clock. There is none while the samples span less than 2 s, or say the
- * chain stood still or went back.
+ * The weighted least-squares line through the samples: the chain's
+ * position against our clock. Each sample weighs one over the variance of
+ * where it says the chain was: its whole-number reading, and the moment
+ * within its round trip, which at `positionsPerMs` is that many positions
+ * wide. Without a rate yet, each counts its reading alone. There is no line
+ * while the samples say the chain stood still or went back.
  *
  * @param samples The samples, oldest first.
- * @returns The line's fields of the estimate, `undefined` while there is no line.
+ * @param positionsPerMs The rate the samples' round trips are weighted at, if known.
+ * @returns The line's fields of the estimate, all `undefined` while there is no line.
  */
-function lineThrough(samples: ChainClockFittedSample[]): ChainClockLine {
-    const none: ChainClockLine = {
-        meanAt: undefined,
-        meanPosition: undefined,
-        positionsPerMs: undefined,
-        spreadOfSampleTimes: undefined,
-        residualSd: undefined,
-    };
-    const count = samples.length;
-    if (count < 2 || samples[count - 1].at - samples[0].at < MIN_RATE_SPAN_MS) return none;
-    const meanAt = samples.reduce((sum, { at }) => sum + at, 0) / count;
-    const meanPosition = samples.reduce((sum, { position }) => sum + position, 0) / count;
-    const spreadOfSampleTimes = samples.reduce((sum, { at }) => sum + (at - meanAt) ** 2, 0);
-    const covariance = samples.reduce((sum, { at, position }) => sum + (at - meanAt) * (position - meanPosition), 0);
-    const positionsPerMs = covariance / spreadOfSampleTimes;
-    if (!(positionsPerMs > 0)) return none;
-    const squaredResiduals = samples.reduce(
-        (sum, { at, position }) => sum + (position - (meanPosition + positionsPerMs * (at - meanAt))) ** 2,
+function weightedLineThrough(samples: ChainClockFittedSample[], positionsPerMs: number | undefined): ChainClockLine {
+    if (samples.length < 2) return NO_LINE;
+    const points = samples.map((sample) => {
+        const roundTripPositions = positionsPerMs === undefined ? 0 : positionsPerMs * (sample.receivedAt - sample.sentAt);
+        return {
+            at: midpointOf(sample),
+            position: sample.position,
+            weight: 1 / (WHOLE_POSITION_VARIANCE + roundTripPositions ** 2 / 12),
+        };
+    });
+    const totalWeight = points.reduce((sum, { weight }) => sum + weight, 0);
+    const meanAt = points.reduce((sum, { at, weight }) => sum + weight * at, 0) / totalWeight;
+    const meanPosition = points.reduce((sum, { position, weight }) => sum + weight * position, 0) / totalWeight;
+    const spreadOfSampleTimes = points.reduce((sum, { at, weight }) => sum + weight * (at - meanAt) ** 2, 0);
+    const covariance = points.reduce(
+        (sum, { at, position, weight }) => sum + weight * (at - meanAt) * (position - meanPosition),
         0
     );
-    // Two samples lie on their line exactly, which says nothing of how far the chain strays from it.
-    const residualSd = Math.max(count > 2 ? Math.sqrt(squaredResiduals / (count - 2)) : 0, QUANTIZATION_SD);
-    return { meanAt, meanPosition, positionsPerMs, spreadOfSampleTimes, residualSd };
+    const rate = covariance / spreadOfSampleTimes;
+    if (!(rate > 0)) return NO_LINE;
+    const weightedSquaredResiduals = points.reduce(
+        (sum, { at, position, weight }) => sum + weight * (position - (meanPosition + rate * (at - meanAt))) ** 2,
+        0
+    );
+    // Two samples lie on their line exactly, which says nothing of how far the chain's node strays from it.
+    const residualScale = samples.length > 2 ? Math.max(1, weightedSquaredResiduals / (samples.length - 2)) : 1;
+    return { meanAt, meanPosition, positionsPerMs: rate, spreadOfSampleTimes, totalWeight, residualScale };
 }
 
 /**
- * The estimate with its samples replaced and its line fitted to them.
+ * The estimate with its samples replaced and its line fitted to them: once
+ * to find the rate, then again with each sample weighted by its round trip
+ * at that rate.
  *
  * @param estimate The estimate.
  * @param samples The samples to fit, oldest first.
  * @returns The estimate fitted to `samples`.
  */
-const fittedTo = (estimate: ChainClockEstimate, samples: ChainClockFittedSample[]): ChainClockEstimate => ({
-    ...estimate,
-    samples,
-    ...lineThrough(samples),
-});
+function fittedTo(estimate: ChainClockEstimate, samples: ChainClockFittedSample[]): ChainClockEstimate {
+    const first = weightedLineThrough(samples, undefined);
+    return {
+        ...estimate,
+        samples,
+        ...(first.positionsPerMs === undefined ? first : weightedLineThrough(samples, first.positionsPerMs)),
+    };
+}
 
 /**
  * The position the estimate says the chain is at, at `now`, as a real
@@ -154,7 +165,7 @@ const fittedTo = (estimate: ChainClockEstimate, samples: ChainClockFittedSample[
  *
  * @param estimate The estimate.
  * @param now The moment on our clock.
- * @returns The position, or `undefined` while the rate is not known.
+ * @returns The position, or `undefined` while there is no line.
  */
 export function positionAt(estimate: ChainClockEstimate, now: number): number | undefined {
     const { meanAt, meanPosition, positionsPerMs } = estimate;
@@ -165,24 +176,22 @@ export function positionAt(estimate: ChainClockEstimate, now: number): number | 
 /**
  * How far off, in slots or blocks, the estimate's position may be at `now`:
  * the line's uncertainty there, which grows with the distance from the
- * samples' mean moment, plus half the shortest round trip in slots or
- * blocks, which bounds when each sample was read.
+ * samples' weighted mean moment.
  *
  * @param estimate The estimate.
  * @param now The moment on our clock.
- * @returns The band, or `undefined` while the rate is not known.
+ * @returns The band, or `undefined` while there is no line.
  */
 export function bandAt(estimate: ChainClockEstimate, now: number): number | undefined {
-    const { meanAt, positionsPerMs, spreadOfSampleTimes, residualSd } = estimate;
+    const { meanAt, spreadOfSampleTimes, totalWeight, residualScale } = estimate;
     if (
         meanAt === undefined ||
-        positionsPerMs === undefined ||
         spreadOfSampleTimes === undefined ||
-        residualSd === undefined
+        totalWeight === undefined ||
+        residualScale === undefined
     )
         return undefined;
-    const ofLine = residualSd * Math.sqrt(1 / estimate.samples.length + (now - meanAt) ** 2 / spreadOfSampleTimes);
-    return ofLine + (positionsPerMs * (shortestRoundTripMs(estimate) ?? 0)) / 2;
+    return Math.sqrt(residualScale * (1 / totalWeight + (now - meanAt) ** 2 / spreadOfSampleTimes));
 }
 
 /**
@@ -191,108 +200,124 @@ export function bandAt(estimate: ChainClockEstimate, now: number): number | unde
  * @param estimate The estimate.
  * @param now The moment on our clock.
  * @param band The band, in slots or blocks.
- * @returns The ms left: 0 once it is there, `Infinity` while the rate is not known.
+ * @returns The ms left: 0 once it is there, `Infinity` while there is no line.
  */
 function msUntilBand(estimate: ChainClockEstimate, now: number, band: number): number {
-    const { meanAt, positionsPerMs, spreadOfSampleTimes, residualSd } = estimate;
+    const { meanAt, spreadOfSampleTimes, totalWeight, residualScale } = estimate;
     if (
         meanAt === undefined ||
-        positionsPerMs === undefined ||
         spreadOfSampleTimes === undefined ||
-        residualSd === undefined
+        totalWeight === undefined ||
+        residualScale === undefined
     )
         return Infinity;
-    // band = residualSd * sqrt(1/n + d^2 / spread) + sync, solved for d, the distance from the mean moment.
-    const sync = (positionsPerMs * (shortestRoundTripMs(estimate) ?? 0)) / 2;
-    const ratio = (band - sync) / residualSd;
-    const squared = ratio ** 2 - 1 / estimate.samples.length;
-    if (ratio <= 0 || squared <= 0) return 0;
-    return Math.max(0, meanAt + Math.sqrt(spreadOfSampleTimes * squared) - now);
+    // band^2 = residualScale * (1 / totalWeight + d^2 / spread), solved for d, the distance from the mean moment.
+    const squared = spreadOfSampleTimes * (band ** 2 / residualScale - 1 / totalWeight);
+    if (squared <= 0) return 0;
+    return Math.max(0, meanAt + Math.sqrt(squared) - now);
 }
 
 /**
- * How long from `now` until the estimate stops saying where the chain is
- * within tolerance: what takes `tracking` to `stale`.
+ * Whether the estimate says where the chain is within one slot or block at
+ * `now`: what `tracking` means.
  *
  * @param estimate The estimate.
  * @param now The moment on our clock.
- * @returns The ms left: 0 once past, `Infinity` while the rate is not known.
+ * @returns `true` within one position.
  */
-export const msUntilBandPastTolerance = (estimate: ChainClockEstimate, now: number): number =>
-    msUntilBand(estimate, now, TOLERANCE_POSITIONS);
+const withinOnePosition = (estimate: ChainClockEstimate, now: number): boolean =>
+    (bandAt(estimate, now) ?? Infinity) <= ONE_POSITION;
 
 /**
- * How long from `now` until the next sample is due. With no rate yet, the
- * next goes 2 s after the newest, so two give a rate; after a set-aside
- * sample, as soon as allowed, to settle whether the line still holds;
- * otherwise once the band reaches half the tolerance, which takes longer the
- * more samples agree with the line. Between 500 ms and 60 s, the first
- * sample at once.
+ * How long from `now` until the estimate stops saying where the chain is
+ * within one slot or block: what takes `tracking` to `stale`.
+ *
+ * @param estimate The estimate.
+ * @param now The moment on our clock.
+ * @returns The ms left: 0 once past, `Infinity` while there is no line.
+ */
+export const msUntilBandPastTolerance = (estimate: ChainClockEstimate, now: number): number =>
+    msUntilBand(estimate, now, ONE_POSITION);
+
+/**
+ * How long from `now` until the next sample is due, the first at once.
+ *
+ * - After a set-aside sample, at once, to settle whether the line still
+ *   holds.
+ * - Until the estimate says where the chain is within one slot or block,
+ *   as long as the time since the first sample, so the waits double until
+ *   the samples show the chain moving, whatever its tick.
+ * - After that, when the band would grow past one slot or block, less the
+ *   newest sample's round trip so the sample lands in time. That takes
+ *   longer the more samples agree with the line.
  *
  * @param estimate The estimate.
  * @param now The moment on our clock.
  * @returns The ms to wait.
  */
 export function msUntilNextSample(estimate: ChainClockEstimate, now: number): number {
-    if (estimate.positionsPerMs === undefined) {
-        const newest = estimate.setAside ?? estimate.samples.at(-1);
-        return newest === undefined ? 0 : Math.max(MIN_SAMPLE_MS, newest.at + MIN_RATE_SPAN_MS - now);
-    }
-    if (estimate.setAside !== undefined) return MIN_SAMPLE_MS;
-    return Math.min(Math.max(msUntilBand(estimate, now, SAMPLE_AT_POSITIONS), MIN_SAMPLE_MS), MAX_SAMPLE_MS);
+    if (estimate.setAside !== undefined) return 0;
+    const first = estimate.samples.at(0);
+    const newest = estimate.samples.at(-1);
+    if (first === undefined || newest === undefined) return 0;
+    if (!withinOnePosition(estimate, now)) return Math.max(0, now - midpointOf(first));
+    return Math.max(0, msUntilBand(estimate, now, ONE_POSITION) - (newest.receivedAt - newest.sentAt));
 }
 
 /**
- * The estimate a landed sample leaves, and the transition it takes.
+ * The estimate a landed sample leaves, and the transition it takes: the
+ * rate given (`sampleGaveRate`) once the estimate says where the chain is
+ * within one slot or block, not yet (`sampleLeftRateUnknown`) before then.
  *
- * - A round trip far longer than the recent shortest leaves too wide a
- *   window for when the chain was read: the sample is set aside, and only
- *   its round trip is kept.
- * - A sample the line cannot explain (further from it than 4 standard
- *   deviations, and than the tolerance) is set aside once. A second in a row
- *   means the chain or our clock really moved: the line restarts from the
- *   two.
+ * - While the estimate says where the chain is within one position, a
+ *   sample the line cannot explain is set aside once. It cannot be
+ *   explained when it is further from the line than the furthest of the
+ *   line's own samples (at least the half position a whole-number reading
+ *   may fall from it), plus the line's uncertainty there, plus half the
+ *   sample's round trip in positions. A second in a row means the chain or
+ *   our clock really moved: the line restarts from the two.
  * - Otherwise the sample is added and the line fitted again, so it grows
  *   more certain with every sample that agrees.
- * - With no rate yet, a sample behind the newest restarts from it: the
- *   chain never goes back, the node answering does.
+ * - Before then, a sample behind the newest restarts from it: the chain
+ *   never goes back, the node answering does.
  *
  * @param estimate The estimate it lands on.
  * @param sample The sample.
  * @returns The transition, and the estimate after it.
  */
 export function estimateAfterSample(estimate: ChainClockEstimate, sample: ChainClockSample): ChainClockSampleOutcome {
-    const roundTripMs = sample.receivedAt - sample.sentAt;
-    const roundTripsMs = [...estimate.roundTripsMs, roundTripMs].slice(-RECENT_ROUND_TRIPS);
     const taken: ChainClockEstimate = {
         ...estimate,
-        roundTripsMs,
         samplesTaken: estimate.samplesTaken + 1,
         failedSamples: 0,
         error: '',
     };
-    if (roundTripMs > 2 * Math.min(...roundTripsMs) + ROUND_TRIP_SLACK_MS) return { outcome: 'sampleSetAside', data: taken };
-
-    const point: ChainClockFittedSample = { position: sample.position, at: (sample.sentAt + sample.receivedAt) / 2 };
+    const fitted: ChainClockFittedSample = { position: sample.position, sentAt: sample.sentAt, receivedAt: sample.receivedAt };
     const outcomeOf = (data: ChainClockEstimate): ChainClockSampleOutcome => ({
-        outcome: data.positionsPerMs === undefined ? 'sampleLeftRateUnknown' : 'sampleGaveRate',
+        outcome: withinOnePosition(data, sample.receivedAt) ? 'sampleGaveRate' : 'sampleLeftRateUnknown',
         data,
     });
 
-    const predicted = positionAt(estimate, point.at);
-    const band = bandAt(estimate, point.at);
-    if (predicted !== undefined && band !== undefined && estimate.residualSd !== undefined) {
-        const allowed = Math.max(TOLERANCE_POSITIONS, MISS_SDS * Math.sqrt(estimate.residualSd ** 2 + band ** 2));
+    const at = midpointOf(fitted);
+    const predicted = positionAt(estimate, at);
+    const band = bandAt(estimate, at);
+    const { positionsPerMs } = estimate;
+    if (predicted !== undefined && band !== undefined && positionsPerMs !== undefined && band <= ONE_POSITION) {
+        const furthest = estimate.samples.reduce(
+            (most, line) => Math.max(most, Math.abs(line.position - (positionAt(estimate, midpointOf(line)) ?? line.position))),
+            HALF_POSITION
+        );
+        const allowed = furthest + band + (positionsPerMs * (sample.receivedAt - sample.sentAt)) / 2;
         if (Math.abs(sample.position - predicted) > allowed) {
-            if (estimate.setAside === undefined) return { outcome: 'sampleSetAside', data: { ...taken, setAside: point } };
-            return outcomeOf(fittedTo({ ...taken, setAside: undefined }, [estimate.setAside, point]));
+            if (estimate.setAside === undefined) return { outcome: 'sampleSetAside', data: { ...taken, setAside: fitted } };
+            return outcomeOf(fittedTo({ ...taken, setAside: undefined }, [estimate.setAside, fitted]));
         }
-        return outcomeOf(fittedTo({ ...taken, setAside: undefined }, [...estimate.samples, point].slice(-MAX_FITTED_SAMPLES)));
+        return outcomeOf(fittedTo({ ...taken, setAside: undefined }, [...estimate.samples, fitted]));
     }
 
     const newest = estimate.samples.at(-1);
-    const samples = newest !== undefined && point.position < newest.position ? [point] : [...estimate.samples, point];
-    return outcomeOf(fittedTo({ ...taken, setAside: undefined }, samples.slice(-MAX_FITTED_SAMPLES)));
+    const samples = newest !== undefined && fitted.position < newest.position ? [fitted] : [...estimate.samples, fitted];
+    return outcomeOf(fittedTo({ ...taken, setAside: undefined }, samples));
 }
 
 /** What the clock's sample is doing, as the clock's transitions take it. */

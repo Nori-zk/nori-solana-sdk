@@ -23,38 +23,24 @@ import {
     SOLANA_ERROR__JSON_RPC__SERVER_ERROR_SEND_TRANSACTION_PREFLIGHT_FAILURE,
     type TransactionSigner,
 } from '@solana/kit';
-import {
-    catchError,
-    defer,
-    distinctUntilChanged,
-    filter,
-    map,
-    type Observable,
-    of,
-    ReplaySubject,
-    switchMap,
-    throwError,
-    withLatestFrom,
-} from 'rxjs';
+import { catchError, defer, map, type Observable, of, switchMap, throwError } from 'rxjs';
 import { TOKEN_PROGRAM_ADDRESS } from '../program/programs/token.js';
 import * as tokenErrors from '../program/errors/token.js';
-import { type ConnectedReadClients, type ProofRequestConnections, type RpcConnection } from '../proofRequest/connectedRead.js';
+import { checkTransportSupport, type ProofRequestConnections } from '../proofRequest/connectedRead.js';
 import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
 import { ConnectionNotReadyError } from '../rpc/connection/connectionNotReady.js';
-import { forSolana$, type Solana, solanaSubscriptionsOf } from '../rpc/connection/connections.js';
-import { type ReadRetryBackoff, type ReadThroughConnectionsRead } from '../rpc/connection/operations/readThroughConnections.impl.js';
+import { forSolana$, type Solana } from '../rpc/connection/connections.js';
+import { type ReadRetryBackoff } from '../rpc/connection/operations/readThroughConnections.impl.js';
 import { requestErrorCode, USER_REJECTED_REQUEST } from '../rpc/eth/eip1193.js';
-import { expired, reached, signatureFollow$ } from '../rpc/solana/signatureStatus.js';
-import { createSolanaChangesMachine } from '../rpc/solana/solanaChanges.impl.js';
+import { expired, reached } from '../rpc/solana/signatureStatus.js';
 import { solanaRpcRead$ } from '../rpc/solana/solanaRpcRead.js';
 import { messageOf } from '../utils/messageOf.js';
-import { withOutcome } from '../utils/machines.js';
-import { NotReadyToSendError } from './sentTransaction.impl.js';
-import { signatureDue$ } from './signatureStatus.impl.js';
+import { type SignatureStatusState } from './signatureStatus.js';
+import { createSignatureStatusMachine } from './signatureStatus.impl.js';
 import { type InstructionToSend, type sentSolanaTransactionOf } from './solanaTransaction.js';
 
-/** A sent transaction as it is followed on the chain: what `current` holds. */
-export type SentSolanaTransaction = ResolveNodeData<ReturnType<typeof sentSolanaTransactionOf<'sending'>>['nodes'], 'current'>;
+/** A sent transaction while it is followed on the chain: what `pending` holds. */
+export type SentSolanaTransaction = ResolveNodeData<ReturnType<typeof sentSolanaTransactionOf<'sending'>>['nodes'], 'pending'>;
 
 /** A program's custom error names by error code, for each program by address. */
 export type ProgramErrorNames = Record<string, Record<number, string>>;
@@ -145,137 +131,56 @@ const refusalOf = (error: unknown, instructions: InstructionToSend[], errorNames
 };
 
 /**
- * How a Solana transaction machine follows its sent transaction: through
- * Solana's connection by its signature, read again once it reaches
- * `commitment` (`signatureSubscribe`) and every poll interval meanwhile,
- * until it lands or expires (`signatureFollow$`). The signature watched is
- * the one the machine enters `loading` with, so `startedAs` is given the
- * running machine once it is started.
+ * How a Solana transaction is followed once sent, for `startTransactionMachine`:
+ * by a signature status machine for its signature, at `commitment`, which
+ * ends it `confirmed` or `reverted` once its status reaches the commitment,
+ * or `expired` once it can no longer land.
  *
  * @param connections The Ethereum and Solana chains, with their running connectivity machines.
- * @param commitment The commitment it is followed to.
- * @param transportSupport Which transports the reads following it and their signature trigger may go through, and
- *   which first (default: any transport). The send itself goes through what sends it.
- * @returns The `read`, `refreshOn`, `arrivedElsewhere`, `needs`, `transportSupport` and `owns` of
- *   `startReadThroughConnectionsMachine`, and `startedAs`.
- * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
+ * @param options The error names, the commitment, the read backoff and the transport support.
+ * @returns `follow` and `endings` for `startTransactionMachine`.
+ * @throws When the configuration cannot serve the transport support (`apiMethodTransportSupport.ts`).
  */
-export const sentSolanaTransactionRead = (
-    connections: ProofRequestConnections,
-    commitment: Commitment,
-    transportSupport: ApiMethodTransportSupport = 'any'
-) => {
-    const started$ = new ReplaySubject<{ state$: Observable<{ node: string; data: unknown }> }>(1);
-    // The signature the machine sent last, as it enters `loading` with it.
-    const sentSignature$ = started$.pipe(
-        switchMap(({ state$ }) => state$),
-        filter(({ node }) => node === 'loading'),
-        map(({ data }) => (isRecord(data) && typeof data.signature === 'string' ? data.signature : '')),
-        filter((signature) => signature !== ''),
-        distinctUntilChanged(),
-        map(signatureOf)
-    );
-    const signatureReached = createSolanaChangesMachine(connections.solana, { signature: sentSignature$, commitment }, transportSupport);
-    const { pollIntervalMs } = solanaSubscriptionsOf(connections.solana, transportSupport);
-    return {
-        read: (clients: ConnectedReadClients, sent: SentSolanaTransaction) =>
-            clients
-                .solana((rpc) => signatureFollow$(rpc, signatureOf(sent.signature), sent))
-                .pipe(map((follow): SentSolanaTransaction => ({ ...sent, ...follow }))),
-        refreshOn: () => signatureDue$(signatureReached, pollIntervalMs, true),
-        // A transaction that landed or expired moves to the node it ended in, not `current`.
-        arrivedElsewhere: (sent: SentSolanaTransaction) =>
-            (sent.status !== undefined && reached(sent.status, commitment)) || expired(sent),
-        needs: ['solana' as const],
-        transportSupport,
-        owns: [signatureReached],
-        startedAs: (machine: { state$: Observable<{ node: string; data: unknown }> }) => started$.next(machine),
+export function solanaTransactionFollowing(connections: ProofRequestConnections, options: SolanaTransactionMachineOptions) {
+    const { errorNames = TOKEN_PROGRAM_ERROR_NAMES, commitment = 'finalized', backoff, transportSupport = 'any' } = options;
+    // Refused here, when the machine is made, if the configuration cannot serve the support.
+    checkTransportSupport(connections, 'calls', ['solana'], transportSupport);
+    /** The status the signature status machine holds, once it read one. */
+    const readOf = (state: SignatureStatusState) => (state.node === 'current' ? state.data : undefined);
+    /** The status once it reached the commitment. */
+    const landedOf = (state: SignatureStatusState) => {
+        const status = readOf(state)?.status;
+        return status !== undefined && reached(status, commitment) ? status : undefined;
     };
-};
-
-/** A landed transaction: one with its status. */
-type Landed = SentSolanaTransaction & { status: NonNullable<SentSolanaTransaction['status']> };
-
-/** What the transitions every Solana transaction machine shares react to. */
-export interface SentSolanaTransactionTransitionsOptions {
-    /** The shared read's outcomes, from `ownTransitions`. */
-    read$: Observable<ReadThroughConnectionsRead<SentSolanaTransaction>>;
-    /** The send requests from outside. */
-    send$: Observable<unknown>;
-    /** The requests to leave `notReadyToSend` without sending. */
-    dismiss$: Observable<unknown>;
-    /** Whether what sends the transaction (the wallet, or Solana's connection) is usable, as it changes. */
-    usable$: Observable<boolean>;
-    /** What a send request waits on while it is not usable. */
-    waitingOn: RpcConnection[];
-    /** The commitment it is followed to. */
-    commitment: Commitment;
-    /** The programs' custom error names. */
-    errorNames: ProgramErrorNames;
-}
-
-/**
- * The transitions every Solana transaction machine shares
- * (`sentSolanaTransactionOf`): the gated send request, leaving
- * `notReadyToSend`, and how the followed transaction ends. Spread into the
- * machine's own transitions.
- *
- * @param options The read's outcomes, the requests, the gate, the commitment and the error names.
- * @returns The transitions, by name.
- */
-export function sentSolanaTransactionTransitions(options: SentSolanaTransactionTransitionsOptions) {
-    const { read$, usable$, waitingOn, commitment, errorNames } = options;
-    const read = withOutcome(read$, 'succeeded').pipe(map(({ value }) => value));
-    const landed = (sent: SentSolanaTransaction): sent is Landed =>
-        sent.status !== undefined && reached(sent.status, commitment);
-    const keep = (_event: unknown, _dest: unknown, { instructions }: { instructions: InstructionToSend[] }) => ({
-        instructions,
-    });
     return {
-        // The gate: a request while what sends it is not usable errors into `notReadyToSend`.
-        send: {
-            $: () =>
-                options.send$.pipe(
-                    withLatestFrom(usable$),
-                    map(([, usable]) => {
-                        if (!usable) throw new NotReadyToSendError(waitingOn);
-                    })
-                ),
-            next: keep,
-            error: (_notReady: unknown, _dest: unknown, { instructions }: { instructions: InstructionToSend[] }) => ({
-                instructions,
-                waitingOn,
-            }),
-        },
-        readyToSend: { $: () => usable$.pipe(filter(Boolean)), next: keep },
-        dismiss: { $: () => options.dismiss$, next: keep },
-        transactionConfirmed: {
-            $: () => read.pipe(filter((sent): sent is Landed => landed(sent) && sent.status.err === null)),
-            next: ({ instructions, signature, status }: Landed) => ({ instructions, signature, status }),
-        },
-        transactionReverted: {
-            $: () => read.pipe(filter((sent): sent is Landed => landed(sent) && sent.status.err !== null)),
-            next: ({ instructions, signature, status }: Landed) => {
+        follow: ({ signature, lastValidBlockHeight }: SentSolanaTransaction) =>
+            createSignatureStatusMachine(connections, signatureOf(signature), commitment, lastValidBlockHeight, backoff, transportSupport),
+        endings: {
+            confirmed: (state: SignatureStatusState, { instructions, signature }: SentSolanaTransaction) => {
+                const status = landedOf(state);
+                return status !== undefined && status.err === null ? { instructions, signature, status } : undefined;
+            },
+            reverted: (state: SignatureStatusState, { instructions, signature }: SentSolanaTransaction) => {
+                const status = landedOf(state);
+                if (status === undefined || status.err === null) return undefined;
                 const { err } = status;
                 const error = typeof err === 'string' || isRecord(err) ? getSolanaErrorFromTransactionError(err) : err;
                 return { instructions, signature, status, errorName: refusalOf(error, instructions, errorNames).errorName };
             },
+            expired: (state: SignatureStatusState, { instructions, signature, lastValidBlockHeight }: SentSolanaTransaction) => {
+                const read = readOf(state);
+                return read !== undefined && expired(read)
+                    ? { instructions, signature, lastValidBlockHeight, blockHeight: read.blockHeight ?? 0 }
+                    : undefined;
+            },
         },
-        blockhashExpired: {
-            $: () => read.pipe(filter(expired)),
-            next: ({ instructions, signature, lastValidBlockHeight, blockHeight }: SentSolanaTransaction) => ({
-                instructions,
-                signature,
-                lastValidBlockHeight: lastValidBlockHeight ?? 0,
-                blockHeight: blockHeight ?? 0,
-            }),
-        },
+        errorNames,
     };
 }
 
-/** How one send ended: sent, with what `loading` follows; or why it was not. */
+/** How one send ended: sent, with what `pending` holds; or why it was not. */
 export type SolanaSendResult =
-    | { outcome: 'sent'; sent: SentSolanaTransaction & { failedReads: number } }
+    | { outcome: 'sent'; sent: SentSolanaTransaction }
     | { outcome: 'declined' }
     | ({ outcome: 'refused'; logs: string[] } & ProgramRefusal)
     | { outcome: 'failed'; error: string };
@@ -308,14 +213,7 @@ export function sendSolanaTransaction$(
         (lastValidBlockHeight: bigint) =>
         (signature: string): SolanaSendResult => ({
             outcome: 'sent',
-            sent: {
-                instructions,
-                signature,
-                lastValidBlockHeight: Number(lastValidBlockHeight),
-                status: undefined,
-                blockHeight: undefined,
-                failedReads: 0,
-            },
+            sent: { instructions, signature, lastValidBlockHeight: Number(lastValidBlockHeight) },
         });
     return forSolana$(solana, subscriber, (rpc) =>
         solanaRpcRead$(

@@ -11,13 +11,13 @@ import { createRandom } from '../testUtils.js';
 /** An estimate with no sample yet: the clock's `unsynced` defaults. */
 const UNSYNCED: ChainClockEstimate = {
     samples: [],
-    roundTripsMs: [],
     setAside: undefined,
     meanAt: undefined,
     meanPosition: undefined,
     positionsPerMs: undefined,
     spreadOfSampleTimes: undefined,
-    residualSd: undefined,
+    totalWeight: undefined,
+    residualScale: undefined,
     samplesTaken: 0,
     failedSamples: 0,
     error: '',
@@ -60,11 +60,10 @@ function sampled(positionOf: (at: number) => number, count: number, roundTripMs 
         gaps.push(gap);
         const sentAt = now + gap;
         const receivedAt = sentAt + roundTripMs;
-        const result = estimateAfterSample(estimate, {
-            position: positionOf(sentAt + roundTripMs / 2),
-            sentAt,
-            receivedAt,
-        });
+        const result = estimateAfterSample(
+            estimate,
+            { position: positionOf(sentAt + roundTripMs / 2), sentAt, receivedAt }
+        );
         estimate = result.data;
         outcomes.push(result.outcome);
         now = receivedAt;
@@ -75,11 +74,17 @@ function sampled(positionOf: (at: number) => number, count: number, roundTripMs 
 describe('the chain clock estimate', () => {
     test('the first sample leaves the rate unknown, and the next, 2 s later, gives it', () => {
         const positionOf = chain(400);
-        const first = estimateAfterSample(UNSYNCED, { position: positionOf(START), sentAt: START, receivedAt: START + 50 });
+        const first = estimateAfterSample(
+            UNSYNCED,
+            { position: positionOf(START), sentAt: START, receivedAt: START + 50 }
+        );
         expect(first.outcome).toBe('sampleLeftRateUnknown');
         expect(msUntilNextSample(first.data, START + 50)).toBeGreaterThanOrEqual(1_975);
         const at = START + 2_025;
-        const second = estimateAfterSample(first.data, { position: positionOf(at), sentAt: at - 25, receivedAt: at + 25 });
+        const second = estimateAfterSample(
+            first.data,
+            { position: positionOf(at), sentAt: at - 25, receivedAt: at + 25 }
+        );
         expect(second.outcome).toBe('sampleGaveRate');
         expect(second.data.positionsPerMs).toBeCloseTo(1 / 400, 3);
     });
@@ -117,26 +122,26 @@ describe('the chain clock estimate', () => {
 
     test('the band reaches the tolerance only after the next sample is due', () => {
         const { estimate, now } = sampled(chain(400), 10);
-        expect(msUntilBandPastTolerance(estimate, now)).toBeGreaterThan(msUntilNextSample(estimate, now));
+        expect(msUntilBandPastTolerance(estimate, now)).toBeGreaterThan(
+            msUntilNextSample(estimate, now)
+        );
     });
 
     test('one sample the line cannot explain is set aside, and the line keeps going', () => {
         const { estimate, now } = sampled(chain(400), 12);
         const at = now + 1_000;
-        const stray = estimateAfterSample(estimate, {
-            position: Math.floor(positionAt(estimate, at) ?? 0) - 50,
-            sentAt: at - 25,
-            receivedAt: at + 25,
-        });
+        const stray = estimateAfterSample(
+            estimate,
+            { position: Math.floor(positionAt(estimate, at) ?? 0) - 50, sentAt: at - 25, receivedAt: at + 25 }
+        );
         expect(stray.outcome).toBe('sampleSetAside');
         expect(stray.data.samples).toEqual(estimate.samples);
         expect(msUntilNextSample(stray.data, at + 25)).toBe(500);
         const next = at + 525;
-        const agreeing = estimateAfterSample(stray.data, {
-            position: chain(400)(next),
-            sentAt: next - 25,
-            receivedAt: next + 25,
-        });
+        const agreeing = estimateAfterSample(
+            stray.data,
+            { position: chain(400)(next), sentAt: next - 25, receivedAt: next + 25 }
+        );
         expect(agreeing.outcome).toBe('sampleGaveRate');
         expect(agreeing.data.setAside).toBeUndefined();
         expect(agreeing.data.samples).toHaveLength(Math.min(estimate.samples.length + 1, 16));
@@ -147,14 +152,16 @@ describe('the chain clock estimate', () => {
         // Our clock jumped 10 minutes back: the chain is 1500 slots further on than the line says.
         const jumped = (at: number) => chain(400)(at) + 1_500;
         const first = now + 1_000;
-        const once = estimateAfterSample(estimate, { position: jumped(first), sentAt: first - 25, receivedAt: first + 25 });
+        const once = estimateAfterSample(
+            estimate,
+            { position: jumped(first), sentAt: first - 25, receivedAt: first + 25 }
+        );
         expect(once.outcome).toBe('sampleSetAside');
         const second = first + 2_500;
-        const twice = estimateAfterSample(once.data, {
-            position: jumped(second),
-            sentAt: second - 25,
-            receivedAt: second + 25,
-        });
+        const twice = estimateAfterSample(
+            once.data,
+            { position: jumped(second), sentAt: second - 25, receivedAt: second + 25 }
+        );
         expect(twice.outcome).toBe('sampleGaveRate');
         expect(twice.data.samples).toHaveLength(2);
         expect(Math.abs((positionAt(twice.data, second) ?? 0) - jumped(second))).toBeLessThanOrEqual(1);
@@ -163,15 +170,24 @@ describe('the chain clock estimate', () => {
     test('a sample whose round trip is far longer than the recent shortest is set aside', () => {
         const { estimate, now } = sampled(chain(400), 8);
         const at = now + 1_000;
-        const slow = estimateAfterSample(estimate, { position: chain(400)(at), sentAt: at - 2_000, receivedAt: at + 2_000 });
+        const slow = estimateAfterSample(
+            estimate,
+            { position: chain(400)(at), sentAt: at - 2_000, receivedAt: at + 2_000 }
+        );
         expect(slow.outcome).toBe('sampleSetAside');
         expect(slow.data.samples).toEqual(estimate.samples);
         expect(slow.data.roundTripsMs.at(-1)).toBe(4_000);
     });
 
     test('with no rate yet, a sample behind the newest restarts from it', () => {
-        const first = estimateAfterSample(UNSYNCED, { position: 1_000, sentAt: START, receivedAt: START + 50 });
-        const behind = estimateAfterSample(first.data, { position: 990, sentAt: START + 2_000, receivedAt: START + 2_050 });
+        const first = estimateAfterSample(
+            UNSYNCED,
+            { position: 1_000, sentAt: START, receivedAt: START + 50 }
+        );
+        const behind = estimateAfterSample(
+            first.data,
+            { position: 990, sentAt: START + 2_000, receivedAt: START + 2_050 }
+        );
         expect(behind.outcome).toBe('sampleLeftRateUnknown');
         expect(behind.data.samples).toEqual([{ position: 990, at: START + 2_025 }]);
     });

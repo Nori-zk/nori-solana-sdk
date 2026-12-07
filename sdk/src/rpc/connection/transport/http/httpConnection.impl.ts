@@ -23,7 +23,8 @@ import { dataOnEntry$, heldAcrossMoves, stateOf$, type StartedMachine } from '..
 import { type HealthCheckTimings, resolveHealthCheckTimings, retryDelayMs } from '../../healthCheckTimings.js';
 import { HttpConnectionGraph, type HttpConnectionState } from './httpConnection.js';
 import { createHttpConnectionProbeMachine, urlOf } from '../../probe/probes/transports/httpProbe.impl.js';
-import { type ConnectionProbeMachine, transportFailureCheckStarted$ } from '../../probe/connectionProbe.impl.js';
+import { type ConnectionProbeMachine } from '../../probe/connectionProbe.impl.js';
+import { transportFailureCheckStarted$ } from '../../probe/connectionProbeOutcomes.js';
 
 /** Everything outside the graph that an HTTP connection reacts to. */
 export interface HttpConnectionEnvironment<TClient> extends HealthCheckTimings {

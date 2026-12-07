@@ -1,4 +1,19 @@
-import { catchError, concatMap, filter, map, type Observable, of, skip, take, takeWhile } from 'rxjs';
+import {
+    catchError,
+    concatMap,
+    endWith,
+    filter,
+    map,
+    type Observable,
+    of,
+    share,
+    shareReplay,
+    skip,
+    switchMap,
+    take,
+    takeUntil,
+    takeWhile,
+} from 'rxjs';
 import { atNode, type GraphState, requestOnEntry$ } from '../../../utils/machines.js';
 import { messageOf } from '../../../utils/messageOf.js';
 import { type ConnectionProbeMachine } from '../probe/connectionProbe.impl.js';
@@ -79,12 +94,12 @@ const askedChain$ = (ask: (url: string) => Observable<string>, url: string): Obs
     );
 
 /**
- * The chain of an RPC URL (http, the Ethereum websocket), which does not change: asked each time the probe passes
- * there, until it answers.
+ * The chain an RPC URL (http, the Ethereum websocket) or a wallet answers when asked: asked each time the probe
+ * passes there, until it answers.
  *
- * @param url The RPC URL.
+ * @param url The RPC URL, or the wallet's name, which the connection names it by.
  * @param probe The connection's probe.
- * @param ask Asks the RPC URL for its chain.
+ * @param ask Asks the RPC URL or the wallet for its chain.
  * @returns Each answer until the first that tells the chain.
  */
 export const chainOfRpcUrl$ = (
@@ -97,6 +112,34 @@ export const chainOfRpcUrl$ = (
         concatMap(() => askedChain$(ask, url)),
         takeWhile((on) => 'error' in on, true)
     );
+
+/**
+ * A connection's chain driven by its attempts to connect: each attempt's own chain, replayed while the attempt lasts.
+ * An attempt's chain stays connected from its first subscriber until the next attempt starts or the attempts end, so
+ * the machine moving between nodes, which drops and makes every edge's subscription, neither restarts it nor loses
+ * what it heard. A new attempt has no chain until its own has a value.
+ *
+ * @param attempt$ Each attempt to connect, as it starts.
+ * @param chainOfAttempt The chain during one attempt.
+ * @returns
+ *   - `chain$`: the chain of the current attempt.
+ *   - `changes$`: each change within one attempt, after the value a subscriber joins it at; a new attempt's first
+ *     value is never a change.
+ */
+export const chainPerAttempt = <TAttempt>(
+    attempt$: Observable<TAttempt>,
+    chainOfAttempt: (attempt: TAttempt) => Observable<ChainOn>
+): { chain$: ConnectionChain; changes$: Observable<ChainOn> } => {
+    const attempts$ = attempt$.pipe(share());
+    const chainOfEachAttempt$ = attempts$.pipe(
+        map((attempt) => chainOfAttempt(attempt).pipe(takeUntil(attempts$.pipe(endWith(undefined))), shareReplay(1))),
+        shareReplay(1)
+    );
+    return {
+        chain$: chainOfEachAttempt$.pipe(switchMap((chainOfThisAttempt$) => chainOfThisAttempt$)),
+        changes$: chainOfEachAttempt$.pipe(switchMap((chainOfThisAttempt$) => chainOfThisAttempt$.pipe(skip(1)))),
+    };
+};
 
 /**
  * The chain check now: the chain of what the connection is on, once known, against the expected chain.

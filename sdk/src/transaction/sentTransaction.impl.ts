@@ -56,7 +56,7 @@ const followOf = (sent: SentTransaction): TransactionFollow => ({ ...sent, nonce
  * @param droppedAfterBlocks Blocks the node may not know it before it counts as dropped.
  * @param transportSupport Which transports the reads following it and their new-block trigger may go through, and
  *   which first (default: any transport in the configurer's order). The send itself goes through what sends it.
- * @returns The `read`, `refreshOn`, `arrivedElsewhere`, `needs`, `transportSupport` and `owns` of
+ * @returns The `read`, `refreshOn`, `outcomeOf`, `needs`, `transportSupport` and `owns` of
  *   `startReadThroughConnectionsMachine`.
  * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
@@ -80,20 +80,30 @@ export const sentTransactionRead = (
                 )
             ),
         refreshOn: () => changesOf$(newBlocks),
-        // A transaction that ended moves to the node it ended in, not `current`.
-        arrivedElsewhere: (sent: SentTransaction) =>
-            mined(sent) || replaced(followOf(sent)) || dropped(followOf(sent), droppedAfterBlocks),
+        // A transaction that ended ends the read in how it ended, not in `current`.
+        outcomeOf: (sent: SentTransaction): 'succeeded' | SentTransactionOutcome =>
+            mined(sent)
+                ? sent.receipt.status === 1
+                    ? 'transactionConfirmed'
+                    : 'transactionReverted'
+                : replaced(followOf(sent))
+                  ? 'transactionReplaced'
+                  : dropped(followOf(sent), droppedAfterBlocks)
+                    ? 'transactionDropped'
+                    : 'succeeded',
         needs: ['ethereum' as const],
         transportSupport,
         owns: [newBlocks],
-        droppedAfterBlocks,
     };
 };
+
+/** How a followed Ethereum transaction ended: each the shared transition of the same name. */
+export type SentTransactionOutcome = 'transactionConfirmed' | 'transactionReverted' | 'transactionReplaced' | 'transactionDropped';
 
 /** What the transitions every Ethereum transaction machine shares react to. */
 export interface SentTransactionTransitionsOptions {
     /** The shared read's outcomes, from `ownTransitions`. */
-    read$: Observable<ReadThroughConnectionsRead<SentTransaction>>;
+    read$: Observable<ReadThroughConnectionsRead<SentTransaction, SentTransaction, SentTransactionOutcome>>;
     /** The send requests from outside. */
     send$: Observable<unknown>;
     /** The requests to leave `notReadyToSend` without sending. */
@@ -102,8 +112,6 @@ export interface SentTransactionTransitionsOptions {
     usable$: Observable<boolean>;
     /** What a send request waits on while it is not usable. */
     waitingOn: RpcConnection[];
-    /** Blocks the node may not know a sent transaction before it counts as dropped. */
-    droppedAfterBlocks: number;
 }
 
 /**
@@ -116,13 +124,17 @@ export interface SentTransactionTransitionsOptions {
  * @returns The transitions, by name.
  */
 export function sentTransactionTransitions(options: SentTransactionTransitionsOptions) {
-    const { read$, usable$, waitingOn, droppedAfterBlocks } = options;
-    const read = withOutcome(read$, 'succeeded').pipe(map(({ value }) => value));
+    const { read$, usable$, waitingOn } = options;
     const keep = (_event: unknown, _dest: unknown, { transaction }: { transaction: TransactionToSend }) => ({
         transaction,
     });
-    const ended = ({ transaction, transactionHash, from }: SentTransaction) => ({ transaction, transactionHash, from });
-    const withReceipt = ({ transaction, transactionHash, from, receipt }: Mined) => ({
+    const ended = ({ value: { transaction, transactionHash, from } }: { value: SentTransaction }) => ({
+        transaction,
+        transactionHash,
+        from,
+    });
+    // Its outcome is `transactionConfirmed` or `transactionReverted` only once it is mined, with its receipt.
+    const withReceipt = ({ value: { transaction, transactionHash, from, receipt } }: { value: SentTransaction }) => ({
         transaction,
         transactionHash,
         from,
@@ -146,19 +158,10 @@ export function sentTransactionTransitions(options: SentTransactionTransitionsOp
         },
         readyToSend: { $: () => usable$.pipe(filter(Boolean)), next: keep },
         dismiss: { $: () => options.dismiss$, next: keep },
-        transactionConfirmed: {
-            $: () => read.pipe(filter((sent): sent is Mined => mined(sent) && sent.receipt.status === 1)),
-            next: withReceipt,
-        },
-        transactionReverted: {
-            $: () => read.pipe(filter((sent): sent is Mined => mined(sent) && sent.receipt.status !== 1)),
-            next: withReceipt,
-        },
-        transactionReplaced: { $: () => read.pipe(filter((sent) => replaced(followOf(sent)))), next: ended },
-        transactionDropped: {
-            $: () => read.pipe(filter((sent) => dropped(followOf(sent), droppedAfterBlocks))),
-            next: ended,
-        },
+        transactionConfirmed: { $: () => withOutcome(read$, 'transactionConfirmed'), next: withReceipt },
+        transactionReverted: { $: () => withOutcome(read$, 'transactionReverted'), next: withReceipt },
+        transactionReplaced: { $: () => withOutcome(read$, 'transactionReplaced'), next: ended },
+        transactionDropped: { $: () => withOutcome(read$, 'transactionDropped'), next: ended },
     };
 }
 

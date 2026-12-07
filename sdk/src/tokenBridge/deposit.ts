@@ -1,4 +1,6 @@
 import { define, type StateUnion } from '@yaw-rx/ystate';
+import { NEVER, type Observable } from 'rxjs';
+import { type RpcConnection } from '../proofRequest/connectedRead.js';
 
 /**
  * This graph says where one token deposit is, read from the chains alone,
@@ -20,7 +22,13 @@ import { define, type StateUnion } from '@yaw-rx/ystate';
 export const DepositGraph = define({
     nodes: {
         // The lock and the bridge's state have not been read yet, or an RPC dependency became unavailable.
-        undetermined: { lockTransactionHash: '', recipient: '' },
+        // unavailableRpcDependencies$ names the RPC dependencies whose probe has found them disconnected, as that changes;
+        // empty while it waits only for its reads.
+        undetermined: {
+            lockTransactionHash: '',
+            recipient: '',
+            unavailableRpcDependencies$: NEVER as Observable<RpcConnection[]>,
+        },
         // Ethereum has not finalized the lock's block yet.
         waitingForEthFinality: { requestId: 0n, requestBlockNumber: 0n },
         // The lock's block is finalized, and there are jobs ahead of the one that will hold the token deposit.

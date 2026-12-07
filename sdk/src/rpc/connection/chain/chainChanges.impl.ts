@@ -31,14 +31,15 @@ import { messageOf } from '../../../utils/messageOf.js';
 import { MAX_BLOCK_RANGE_PER_QUERY } from '../../eth/blockRanges.js';
 import { blockNumber$ } from '../../eth/blockNumber.js';
 import { ethRpcRead$ } from '../../eth/ethRpcRead.js';
+import { type EthereumLog, type EthereumNewHead, type EthereumPushOf } from '../../eth/pushes.js';
+import { type SolanaPush } from '../../solana/solanaChanges.impl.js';
 import { type EthereumLogsFilter } from '../../eth/topics.js';
-import { type ApiMethodTransportSupport, type SubscriptionTransport } from '../apiMethodTransportSupport.js';
+import { type ApiMethodTransportSupport, providedTransportsFor, type SubscriptionTransport } from '../apiMethodTransportSupport.js';
 import { ChainChangesGraph, type ChainChangesState } from './chainChanges.js';
 import { type SeatedSubscriptionEvent, type SubscriptionEvent, SubscriptionRefusedError } from '../transport/websocket/seatPool.js';
 import {
     type Ethereum,
     ethereumCallsUsable$,
-    ethereumTransportsFor,
     forCalls$,
     forLogs$,
     subscriptionsOf,
@@ -55,9 +56,10 @@ export type Poll = {
 
 /**
  * How one chain's changes machine subscribes and polls: what is the chain's
- * own. `TTransport` is the transports it subscribes on.
+ * own. `TTransport` is the transports it subscribes on, and `TPush` what each
+ * push of its subscription carries.
  */
-export interface ChainChangesOptions<TTransport extends SubscriptionTransport> {
+export interface ChainChangesOptions<TTransport extends SubscriptionTransport, TPush> {
     /** The transports its API method's subscriptions go through that are usable, in that order, as it changes. */
     subscribable$: Observable<TTransport[]>;
     /**
@@ -66,7 +68,7 @@ export interface ChainChangesOptions<TTransport extends SubscriptionTransport> {
      * time it is made, then each push; given the running machine, once
      * started, on whose behalf it asks. A transport left out is never asked.
      */
-    seatedOn: (started$: Observable<RunningMachine>) => Partial<Record<TTransport, Observable<SeatedSubscriptionEvent<unknown>>>>;
+    seatedOn: (started$: Observable<RunningMachine>) => Partial<Record<TTransport, Observable<SeatedSubscriptionEvent<TPush>>>>;
     /**
      * One poll from `lastPolled`, its requests on the machine's turns: the
      * latest block or slot, and whether the chain changed since; `undefined`
@@ -90,8 +92,8 @@ export interface ChainChangesOptions<TTransport extends SubscriptionTransport> {
 const followed = (data: FollowingState['data']): boolean =>
     'acknowledged' in data ? data.acknowledged : data.lastPolled !== undefined;
 
-/** One transport's subscription for the machine, held for its whole life. */
-interface HeldSubscription {
+/** One transport's subscription for the machine, held for its whole life; `TPush` is what each push carries. */
+interface HeldSubscription<TPush> {
     /** Whether the transport's pool gives it a seat, as that changes; `false` for good once the node refused it. */
     hasSeat$: Observable<boolean>;
     /**
@@ -105,7 +107,7 @@ interface HeldSubscription {
      * to a subscriber when `replayAccepted`), then each time it accepts it
      * again on a new session and each push; errors when the node refuses it.
      */
-    events$: (replayAccepted: boolean) => Observable<SubscriptionEvent<unknown>>;
+    events$: (replayAccepted: boolean) => Observable<SubscriptionEvent<TPush>>;
 }
 
 /**
@@ -123,13 +125,13 @@ interface HeldSubscription {
  * @returns The running machine; `changes` counts the changes. Its control:
  *   - `close()`: moves the machine to `closed`.
  */
-export function startChainChangesMachine<TTransport extends SubscriptionTransport>({
+export function startChainChangesMachine<TTransport extends SubscriptionTransport, TPush>({
     subscribable$: usable$,
     seatedOn,
     poll$,
     callsUsable$,
     pollIntervalMs,
-}: ChainChangesOptions<TTransport>) {
+}: ChainChangesOptions<TTransport, TPush>) {
     const close$ = new Subject<void>();
     const started$ = new ReplaySubject<StartedMachine<ChainChangesState>>(1);
     const running$ = new ReplaySubject<RunningMachine>(1);
@@ -144,9 +146,9 @@ export function startChainChangesMachine<TTransport extends SubscriptionTranspor
      * @param transport The transport.
      * @returns Whether it has a seat, and its events.
      */
-    const held = (transport: TTransport): HeldSubscription => {
+    const held = (transport: TTransport): HeldSubscription<TPush> => {
         const asked = connectable((seated[transport] ?? EMPTY).pipe(takeUntil(close$)), {
-            connector: () => new Subject<SeatedSubscriptionEvent<unknown>>(),
+            connector: () => new Subject<SeatedSubscriptionEvent<TPush>>(),
             resetOnDisconnect: false,
         });
         const hasSeat$ = connectable(
@@ -187,11 +189,11 @@ export function startChainChangesMachine<TTransport extends SubscriptionTranspor
         holding.add(asked.connect());
         const pushes$ = asked.pipe(
             filter(
-                (event): event is Extract<SeatedSubscriptionEvent<unknown>, { kind: 'acknowledged' | 'received' }> =>
+                (event): event is Extract<SeatedSubscriptionEvent<TPush>, { kind: 'acknowledged' | 'received' }> =>
                     event.kind === 'acknowledged' || event.kind === 'received'
             ),
             map(
-                (event): SubscriptionEvent<unknown> =>
+                (event): SubscriptionEvent<TPush> =>
                     event.kind === 'acknowledged' ? { kind: 'acknowledged' } : { kind: 'notification', result: event.event }
             )
         );
@@ -205,7 +207,7 @@ export function startChainChangesMachine<TTransport extends SubscriptionTranspor
                             ? acceptedNow$.pipe(
                                   take(1),
                                   filter((accepted) => accepted),
-                                  map((): SubscriptionEvent<unknown> => ({ kind: 'acknowledged' }))
+                                  map((): SubscriptionEvent<TPush> => ({ kind: 'acknowledged' }))
                               )
                             : EMPTY,
                         pushes$
@@ -215,7 +217,7 @@ export function startChainChangesMachine<TTransport extends SubscriptionTranspor
     };
     const subscriptions = Object.fromEntries(transports.map((transport) => [transport, held(transport)])) as Record<
         TTransport,
-        HeldSubscription
+        HeldSubscription<TPush>
     >;
 
     // The transports it can subscribe on: usable, in order, with a seat in their pool, and the subscription accepted by
@@ -264,10 +266,12 @@ export function startChainChangesMachine<TTransport extends SubscriptionTranspor
         pushes: {
             $: () =>
                 dataOnEntry$(state$, 'subscribed').pipe(
-                    // A state's data holds the transport's name as a string: one `subscribable$` gave. The node having
-                    // accepted it before the machine subscribed is replayed, once.
-                    switchMap(({ transport, acknowledged }) =>
-                        subscriptions[transport as TTransport].events$(!acknowledged).pipe(
+                    // A state's data holds the transport's name as a string: one `subscribable$` gave.
+                    switchMap(({ transport }) =>
+                        subscriptions[transport as TTransport].events$(false).pipe(
+                            filter((event) => event.kind === 'notification'),
+                            // The count is the machine's; what a push carries is `pushes$`'s.
+                            map((): void => undefined),
                             // Only a refusal is an error; a subscription ending any other way is lost.
                             catchError((error: unknown) =>
                                 error instanceof SubscriptionRefusedError ? throwError(() => error) : EMPTY
@@ -275,11 +279,7 @@ export function startChainChangesMachine<TTransport extends SubscriptionTranspor
                         )
                     )
                 ),
-            // Accepted again on a new session, a change may have fallen between the two.
-            next: (push, _dest, source) =>
-                push.kind === 'acknowledged'
-                    ? { ...source, acknowledged: true, changes: source.changes + (source.acknowledged ? 1 : 0) }
-                    : { ...source, changes: source.changes + 1 },
+            next: (_push, _dest, source) => ({ ...source, changes: source.changes + 1 }),
             error: (_refused, _dest, source) => ({
                 changes: source.changes + 1,
                 unsupported: [...source.unsupported, source.transport],
@@ -291,6 +291,29 @@ export function startChainChangesMachine<TTransport extends SubscriptionTranspor
                 unsupported: source.unsupported,
                 lastPolled: undefined,
                 lostOn: source.transport,
+            }),
+        },
+        acceptances: {
+            $: () =>
+                dataOnEntry$(state$, 'subscribed').pipe(
+                    // The node having accepted it before the machine subscribed is replayed, once. Its refusal or its
+                    // loss is the pushes' to act on, so this stream never ends.
+                    switchMap(({ transport, acknowledged }) =>
+                        merge(
+                            subscriptions[transport as TTransport].events$(!acknowledged).pipe(
+                                filter((event) => event.kind === 'acknowledged'),
+                                map((): void => undefined),
+                                catchError(() => EMPTY)
+                            ),
+                            NEVER
+                        )
+                    )
+                ),
+            // Accepted again on a new session, a change may have fallen between the two sessions.
+            next: (_accepted, _dest, source) => ({
+                ...source,
+                acknowledged: true,
+                changes: source.changes + (source.acknowledged ? 1 : 0),
             }),
         },
         subscribable: {
@@ -387,7 +410,21 @@ export function startChainChangesMachine<TTransport extends SubscriptionTranspor
             .subscribe(() => close$.next())
     );
 
+    // Each push the machine counts (`pushed`), with what it carries: the notifications on the transport it is
+    // subscribed on, while it is.
+    const pushes$ = state$.pipe(
+        map((state) => (state.node === 'subscribed' ? (state.data.transport as TTransport) : undefined)),
+        distinctUntilChanged(),
+        switchMap((transport) =>
+            transport === undefined ? EMPTY : subscriptions[transport].events$(false).pipe(catchError(() => EMPTY))
+        ),
+        filter((event): event is Extract<SubscriptionEvent<TPush>, { kind: 'notification' }> => event.kind === 'notification'),
+        map(({ result }) => result)
+    );
+
     return Object.assign(running, {
+        /** Each push the machine counts as a change, with what it carries; for a reading machine's `pushedBy`. */
+        pushes$,
         close: () => {
             close$.next();
             holding.unsubscribe();
@@ -402,6 +439,9 @@ export function startChainChangesMachine<TTransport extends SubscriptionTranspor
  * usable and has a seat in its pool, else polling through the reads the
  * support allows.
  *
+ * Its pushes are what the subscription pushes: each new head
+ * (`EthereumNewHead`), or with a logs filter each log (`EthereumLog`).
+ *
  * @param chain The Ethereum chain.
  * @param logsFilter The logs that count as a change; every new block when omitted.
  * @param transportSupport The API method's transport support (default: any transport in the configurer's order).
@@ -410,15 +450,15 @@ export function startChainChangesMachine<TTransport extends SubscriptionTranspor
  * @throws As `providedSubscriptionTransports` and `providedSupportedTransportsInConfigurersOrder`, when the
  *   configuration cannot serve the support.
  */
-export function createChainChangesMachine(
+export function createChainChangesMachine<TFilter extends EthereumLogsFilter | undefined = undefined>(
     chain: Ethereum,
-    logsFilter?: EthereumLogsFilter,
+    logsFilter?: TFilter,
     transportSupport: ApiMethodTransportSupport = 'any'
-) {
+): ChainChanges<EthereumPushOf<TFilter>> {
     // Refused here, on construction, when the configuration cannot serve the support.
     const { transports, subscribable$, seatedSubscription$, pollIntervalMs } = subscriptionsOf(chain, transportSupport);
-    ethereumTransportsFor(chain, 'calls', transportSupport);
-    if (logsFilter !== undefined) ethereumTransportsFor(chain, 'logs', transportSupport);
+    providedTransportsFor(transportSupport, chain.configuredTransports, 'calls');
+    if (logsFilter !== undefined) providedTransportsFor(transportSupport, chain.configuredTransports, 'logs');
     const params = logsFilter === undefined ? ['newHeads'] : ['logs', logsFilter];
     /**
      * The subscription through one transport's pool, on the machine's behalf.
@@ -429,14 +469,14 @@ export function createChainChangesMachine(
     const seated = (started$: Observable<RunningMachine>, transport: SubscriptionTransport) =>
         started$.pipe(
             take(1),
-            switchMap((machine) => seatedSubscription$<unknown>(transport, params, machine))
+            switchMap((machine) => seatedSubscription$<EthereumPushOf<TFilter>>(transport, params, machine))
         );
     return startChainChangesMachine({
         subscribable$,
         // Only the transports its support lets it subscribe through are asked for a seat.
         seatedOn: (started$) =>
             Object.fromEntries(transports.map((transport) => [transport, seated(started$, transport)])) as Partial<
-                Record<SubscriptionTransport, Observable<SeatedSubscriptionEvent<unknown>>>
+                Record<SubscriptionTransport, Observable<SeatedSubscriptionEvent<EthereumPushOf<TFilter>>>>
             >,
         // A gap longer than one log query counts as one change.
         poll$: (lastBlock, machine) =>
@@ -463,8 +503,15 @@ export function createChainChangesMachine(
     });
 }
 
-/** A running chain changes machine, with `close()`: Ethereum's, or Solana's (`createSolanaChangesMachine`). */
-export type ChainChanges = ReturnType<typeof startChainChangesMachine>;
+/** What a chain changes machine's subscription pushes: Ethereum's new heads or logs, or what a Solana watch pushes. */
+export type ChainPush = EthereumNewHead | EthereumLog | SolanaPush;
+
+/**
+ * A running chain changes machine, with `close()`: Ethereum's, or Solana's
+ * (`createSolanaChangesMachine`). `TPush` is what each of its pushes carries;
+ * any of them by default.
+ */
+export type ChainChanges<TPush = ChainPush> = ReturnType<typeof startChainChangesMachine<SubscriptionTransport, TPush>>;
 
 /**
  * A running chain changes machine's changes, for a reading machine's
@@ -481,5 +528,38 @@ export const changesOf$ = (changes: ChainChanges): Observable<number> =>
         filter((state): state is FollowingState => state.node !== 'closed'),
         skipWhile(({ data }) => !followed(data)),
         map(({ data }) => data.changes),
+        distinctUntilChanged()
+    );
+
+/**
+ * A running chain changes machine's gaps, for the `refreshOn` of a reading
+ * machine whose value its pushes carry (`pushedBy`): its changes as
+ * `changesOf$` counts them, but for the pushes (`pushed`), which bring the
+ * value themselves. A gap is a change no push carried: the node accepting
+ * the subscription again on a new session, a move between subscribing and
+ * polling, or a poll that found one. ystate emits a transition's edge before
+ * the state it enters, so each push is counted before its change shows.
+ *
+ * @param changes The running chain changes machine.
+ * @returns The count of gaps: first where it follows from, then at each gap.
+ */
+export const gapsOf$ = (changes: ChainChanges): Observable<number> =>
+    merge(
+        changes.event$.pipe(
+            filter(({ edge }) => edge === 'pushed'),
+            map(() => 'pushed' as const)
+        ),
+        changes.state$
+    ).pipe(
+        scan(
+            ({ pushes, state }: { pushes: number; state?: ChainChangesState }, next: 'pushed' | ChainChangesState) =>
+                next === 'pushed' ? { pushes: pushes + 1, state } : { pushes, state: next },
+            { pushes: 0 }
+        ),
+        filter(
+            (counted): counted is { pushes: number; state: FollowingState } =>
+                counted.state !== undefined && counted.state.node !== 'closed' && followed(counted.state.data)
+        ),
+        map(({ pushes, state }) => state.data.changes - pushes),
         distinctUntilChanged()
     );

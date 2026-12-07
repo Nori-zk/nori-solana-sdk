@@ -15,9 +15,10 @@ const counted = { changes: 0, unsupported: [] as SubscriptionTransport[] };
  *   the method's transport support applied; Solana's only one is its
  *   websocket) that is usable, has a seat for the subscription in its pool,
  *   and is not in `unsupported`. The node accepting the subscription sets
- *   `acknowledged`; each push after it is a change, and so is the node
- *   accepting it again on a new session, as a change may have fallen between
- *   the two. Another transport becoming the first moves it there
+ *   `acknowledged` (`accepted`). Each push after it is a change (`pushed`),
+ *   which the push carries; so is the node accepting it again on a new
+ *   session (`accepted`), as a change may have fallen between the two
+ *   sessions. Another transport becoming the first moves it there
  *   (`transportChanged`), and counts a change.
  * - The machine asks every transport's pool for a seat for its whole life.
  *   A transport whose pool gives the seat to another subscription is no
@@ -66,6 +67,7 @@ export const ChainChangesGraph = define({
     },
     edges: {
         pushed: { from: 'subscribed', to: 'subscribed', on: 'pushes.next' },
+        accepted: { from: 'subscribed', to: 'subscribed', on: 'acceptances.next' },
         subscriptionRefused: { from: 'subscribed', to: 'polling', on: 'pushes.error' },
         subscriptionLost: { from: 'subscribed', to: 'polling', on: 'pushes.complete' },
         transportChanged: { from: 'subscribed', to: 'subscribed', on: 'subscribable.next' },

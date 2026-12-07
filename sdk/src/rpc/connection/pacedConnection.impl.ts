@@ -1,7 +1,8 @@
 import { filter, type Observable, switchMap, take } from 'rxjs';
 import { dataOnEntry$, type GraphState, requestOnEntry$ } from '../../utils/machines.js';
 import { type ConnectionLoad, type GrantedClients } from './transport/http/grants.js';
-import { type ConnectionProbeMachine, nextCheckEnded$ } from './probe/connectionProbe.impl.js';
+import { type ConnectionProbeMachine } from './probe/connectionProbe.impl.js';
+import { nextCheckEnded$ } from './probe/connectionProbeOutcomes.js';
 
 /**
  * The probe failing its next check after each entry into `overwhelmed`: the endpoint stopped answering while the

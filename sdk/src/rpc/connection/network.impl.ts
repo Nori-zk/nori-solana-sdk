@@ -1,6 +1,7 @@
-import { filter, map, merge, Subject, switchMap, take } from 'rxjs';
+import { filter, map, merge, Subject } from 'rxjs';
 import { atNode } from '../../utils/machines.js';
 import { NetworkGraph } from './network.js';
+import { checkEndedIn$, firstCheckEnded$ } from './probe/connectionProbeOutcomes.js';
 import { type NetworkConnectionProbeMachine } from './probe/probes/network/networkProbe.impl.js';
 import { browserEvent$ } from './probe/probes/network/testEndpointsProbe.impl.js';
 
@@ -24,49 +25,30 @@ import { browserEvent$ } from './probe/probes/network/testEndpointsProbe.impl.js
  */
 export function createNetworkMachine(networkConnectionProbe: Pick<NetworkConnectionProbeMachine, 'event$' | 'state$'>) {
     const close$ = new Subject<void>();
-    const { event$, state$ } = networkConnectionProbe;
-
-    // The probe's first check, whichever way it ended, read from its state, so one that ended before counts.
-    const firstCheck$ = state$.pipe(
-        filter((state) => state.node === 'connected' || state.node === 'disconnected'),
-        take(1)
-    );
-
-    /**
-     * Each check the probe ends in `node`, from now on, with what it carries.
-     *
-     * @param node `connected` or `disconnected`.
-     * @returns The probe's state as each such check ends.
-     */
-    const checkEndedIn$ = <TNode extends 'connected' | 'disconnected'>(node: TNode) =>
-        event$.pipe(
-            filter(({ to }) => to === node),
-            switchMap(() => state$.pipe(filter(atNode(node)), take(1)))
-        );
 
     const machine = NetworkGraph.implement({
         probePassed: {
-            $: () => firstCheck$.pipe(filter(atNode('connected'))),
+            $: () => firstCheckEnded$(networkConnectionProbe).pipe(filter(atNode('connected'))),
             next: ({ data }) => ({ checkedAt: data.checkedAt }),
         },
         probeFailed: {
-            $: () => firstCheck$.pipe(filter(atNode('disconnected'))),
+            $: () => firstCheckEnded$(networkConnectionProbe).pipe(filter(atNode('disconnected'))),
             next: ({ data }) => ({ since: data.since }),
         },
         backgroundProbePassed: {
-            $: () => checkEndedIn$('connected'),
+            $: () => checkEndedIn$(networkConnectionProbe, 'connected'),
             next: ({ data }) => ({ checkedAt: data.checkedAt }),
         },
         connectivityLost: {
             $: () =>
                 merge(
-                    checkEndedIn$('disconnected').pipe(map(({ data }) => data.since)),
+                    checkEndedIn$(networkConnectionProbe, 'disconnected').pipe(map(({ data }) => data.since)),
                     browserEvent$('offline')
                 ),
             next: (since: number) => ({ since }),
         },
         connectivityRestored: {
-            $: () => checkEndedIn$('connected'),
+            $: () => checkEndedIn$(networkConnectionProbe, 'connected'),
             next: ({ data }) => ({ checkedAt: data.checkedAt }),
         },
         close: {

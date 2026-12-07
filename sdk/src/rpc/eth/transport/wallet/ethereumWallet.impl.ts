@@ -37,7 +37,7 @@ import {
     type HealthCheckTimings,
     resolveHealthCheckTimings,
 } from '../../../connection/healthCheckTimings.js';
-import { chainChanges$, onOtherChain } from '../../../connection/chain/chain.js';
+import { onOtherChain } from '../../../connection/chain/chain.js';
 import { walletChain } from '../../../connection/chain/wallet.js';
 import { connectionReadyOutcomesTransitions } from '../../../connection/connectionReadyOutcomes.impl.js';
 import { connectingChecks, connectionTransitions, wrongNetworkTransitions } from '../../../connection/connection.impl.js';
@@ -45,7 +45,8 @@ import { type ChannelClose } from '../../../connection/transport/websocket/chann
 import { type TransportFailure } from '../../../connection/probe/check.js';
 import { createEthereumWalletConnectionProbeMachine } from '../../../connection/probe/probes/transports/ethereumWalletProbe.impl.js';
 import { SERVING_NODES } from '../../../connection/connection.js';
-import { type ConnectionProbeMachine, transportFailureCheckStarted$ } from '../../../connection/probe/connectionProbe.impl.js';
+import { type ConnectionProbeMachine } from '../../../connection/probe/connectionProbe.impl.js';
+import { transportFailureCheckStarted$ } from '../../../connection/probe/connectionProbeOutcomes.js';
 import { type NetworkMachine } from '../../../connection/network.impl.js';
 import { pacedTransitions, probeFailedWhileOverwhelmed$ } from '../../../connection/pacedConnection.impl.js';
 import { pooledClients } from '../../../connection/transport/websocket/seatPool.js';
@@ -225,6 +226,7 @@ const walletAnswered = (result: RequestResult<unknown>): boolean => {
  * @param options The expected chain, how long to search for wallets, and timings.
  * @param network The running network machine the connection follows.
  * @param networkConnectionProbe The network's connection probe: whether the internet is up.
+ * @param chainPosition$ Ethereum's current block, from its clock, which each subscription's lag is measured against.
  * @returns
  *   - `connection`: the running wallet machine.
  *   - `connectionProbe`: its running probe (`createEthereumWalletConnectionProbeMachine`).
@@ -242,7 +244,8 @@ const walletAnswered = (result: RequestResult<unknown>): boolean => {
 export function ethereumWallet(
     options: EthereumWalletOptions,
     network: NetworkMachine,
-    networkConnectionProbe: Pick<ConnectionProbeMachine, 'checkNow'>
+    networkConnectionProbe: Pick<ConnectionProbeMachine, 'checkNow'>,
+    chainPosition$: Observable<bigint>
 ) {
     const {
         expectedChainId,
@@ -351,9 +354,14 @@ export function ethereumWallet(
         );
     // Each switch request of ours that succeeds: the wallet is on the chain it was asked to switch to.
     const switched$ = new Subject<{ uuid: string; chain: string }>();
-    // The chosen wallet's chain: asked once, then each `chainChanged`, and each switch of ours that succeeds.
-    const chain$ = walletChain({
-        chosen$: chosenUuid$.pipe(map((uuid) => ({ uuid, rdns: wallets.get(uuid)?.info.rdns ?? uuid }))),
+    // The wallet's chain, driven by each attempt to connect, each entry into `connecting`: asked until it answers, then
+    // each `chainChanged`, and each switch of ours that succeeds; with its changes within each attempt.
+    const { chain$, changes$: chainChangesWithinAttempt$ } = walletChain({
+        attempt$: state$.pipe(
+            filter(atNode('connecting')),
+            map(({ data }) => ({ uuid: data.wallet.uuid, rdns: data.wallet.rdns || data.wallet.uuid }))
+        ),
+        probe$: connectionProbe$,
         ask: (uuid) => askChain(uuid, timings.healthCheckTimeoutMs),
         chainChanged$: (uuid) => {
             const provider = wallets.get(uuid)?.provider;
@@ -474,7 +482,7 @@ export function ethereumWallet(
         // instead.
         walletChangedChain: {
             $: () =>
-                chainChanges$(chain$).pipe(
+                chainChangesWithinAttempt$.pipe(
                     withLatestFrom(state$),
                     filter(([on, state]) => !(state.node === 'ready' && onOtherChain(on, expectedChain))),
                     map(([on]) => on)
@@ -575,7 +583,8 @@ export function ethereumWallet(
             received$: EMPTY,
         },
         walletSubscriptionTransport,
-        networkConnectionProbe
+        networkConnectionProbe,
+        chainPosition$
     );
     // The pool of a wallet that is no longer the chosen one is released.
     subscriptions.add(

@@ -2,13 +2,23 @@ export { type NoriSolTokenBridge as SolanaBridgeState } from '../program/account
 export type { SolanaSignatureStatus } from '../rpc/solana/signatureStatus.js';
 export type { SolanaAccount } from '../rpc/solana/account.js';
 export type { SolanaTransactionLogs } from '../rpc/solana/transactionLogs.js';
-export type { SolanaWatch } from '../rpc/solana/solanaChanges.impl.js';
+export type {
+    SolanaAccountPush,
+    SolanaLogsPush,
+    SolanaPush,
+    SolanaSignaturePush,
+    SolanaSlotPush,
+    SolanaWatch,
+} from '../rpc/solana/solanaChanges.impl.js';
 
 // Any account, and the logs of the transactions mentioning an address, each read through the Solana connection and kept current.
 export { SolanaAccountGraph, type SolanaAccountState } from '../solana/account.js';
 export { createSolanaAccountMachine } from '../solana/account.impl.js';
 export { TransactionLogsGraph, type TransactionLogsState } from '../solana/transactionLogs.js';
 export { createTransactionLogsMachine } from '../solana/transactionLogs.impl.js';
+
+// Solana's clock: which finalized slot Solana is at on our clock (`ChainClockGraph`).
+export { createSolanaClockMachine } from '../chains/solanaClock.impl.js';
 
 // The bridge's state and a transaction's status, each read through the Solana connection and kept current.
 export { BridgeStateGraph, type BridgeStateState } from '../proofQueue/bridgeState.js';

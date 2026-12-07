@@ -1,21 +1,23 @@
 import { type Address } from '@solana/kit';
-import { map } from 'rxjs';
+import { map, shareReplay, withLatestFrom } from 'rxjs';
 import { TOKEN_PROGRAM_ADDRESS } from '../program/programs/token.js';
 import { type ProofRequestConnections } from '../proofRequest/connectedRead.js';
 import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
-import { changesOf$ } from '../rpc/connection/chain/chainChanges.impl.js';
+import { gapsOf$ } from '../rpc/connection/chain/chainChanges.impl.js';
 import {
     type ReadRetryBackoff,
     startReadThroughConnectionsMachine,
 } from '../rpc/connection/operations/readThroughConnections.impl.js';
-import { bridgeState$ } from '../rpc/solana/bridgeState.js';
+import { bridgeState$, pushedBridgeState } from '../rpc/solana/bridgeState.js';
 import { stateAddress$ } from '../rpc/solana/programAddresses.js';
 import { createSolanaChangesMachine } from '../rpc/solana/solanaChanges.impl.js';
 import { BridgeStateGraph } from './bridgeState.js';
 
 /**
  * Starts reading the bridge program's state account through the Solana
- * connection, and reading it again each time the account changes.
+ * connection, and keeping it current: each push of its subscription is the
+ * bridge state, and it is read again after a gap (a new session, a move to
+ * polling and back) and on each change found while polling.
  *
  * @param connections The Ethereum and Solana chains, with their running connectivity machines.
  * @param programAddress The Nori Solana bridge program address.
@@ -33,12 +35,19 @@ export const createBridgeStateMachine = (
     backoff: ReadRetryBackoff = {},
     transportSupport: ApiMethodTransportSupport = 'any'
 ) => {
-    const stateChanged = createSolanaChangesMachine(connections.solana, { account: stateAddress$(programAddress) }, transportSupport);
+    const stateAddress = stateAddress$(programAddress).pipe(shareReplay(1));
+    const stateChanged = createSolanaChangesMachine(connections.solana, { account: stateAddress }, transportSupport);
     return startReadThroughConnectionsMachine(BridgeStateGraph, {
         connections,
         read: (clients) =>
             clients.solana((rpc) => bridgeState$(rpc, programAddress)).pipe(map((bridgeState) => ({ bridgeState }))),
-        refreshOn: () => changesOf$(stateChanged),
+        // The state account trigger's pushes carry the bridge state, each with the state account it was pushed for:
+        // each one is its value, and only the gaps between them are read.
+        pushedBy: {
+            pushes: () => stateChanged.pushes$.pipe(withLatestFrom(stateAddress)),
+            value: ([push, address]) => ({ bridgeState: pushedBridgeState(address, push, programAddress) }),
+        },
+        refreshOn: () => gapsOf$(stateChanged),
         needs: ['solana'],
         transportSupport,
         backoff,

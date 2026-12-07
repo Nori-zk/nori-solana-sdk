@@ -22,7 +22,6 @@ import {
     scan,
     share,
     shareReplay,
-    skip,
     startWith,
     Subject,
     Subscription,
@@ -72,11 +71,26 @@ export interface ReconnectingWebSocketConfig<T>
     /** How many attempts may fail in a row before giving up (default: no limit). */
     maxFailedAttempts?: number;
     /**
-     * The address to connect to, as it changes: each connection takes the
-     * latest, and a new one drops a held socket (default: `url`).
+     * The endpoint's addresses, in order: each attempt to connect goes to the
+     * one its failed attempts in a row pick, so a failed attempt moves on to
+     * the next and the list wraps round (default: `url` alone).
      */
-    url$?: Observable<string>;
+    urls?: readonly string[];
 }
+
+/**
+ * The address an attempt to connect goes to: the one a serving node is on,
+ * or the one the failed attempts in a row pick, in turn through the list.
+ *
+ * @param state A state of the connection machine.
+ * @param urls The endpoint's addresses.
+ * @returns The address.
+ */
+const urlOfAttempt = ({ data }: GraphState, urls: readonly string[]): string => {
+    const { url, failedChecks } = data as { url?: unknown; failedChecks?: unknown };
+    if (typeof url === 'string') return url;
+    return urls[(typeof failedChecks === 'number' ? failedChecks : 0) % urls.length];
+};
 
 /** The nodes the socket is held in: while it is checked, and while it serves. */
 const HOLDING_NODES: readonly string[] = ['connecting', ...SERVING_NODES];
@@ -210,7 +224,7 @@ export class ReconnectingWebSocketSubject<T> extends Subject<T> {
     readonly retry$ = new Subject<void>();
     /** The owner is closing the connection. */
     readonly close$ = new Subject<void>();
-    /** The URL the socket connects to, as it changes: the configured URL, then each new one from `url$`. */
+    /** The URL the socket connects to, as it changes: the first of the endpoint's addresses, then each attempt's. */
     readonly url$: Observable<string>;
     /** Each socket's number, each time the machine comes to serve over it: a new socket, or the same one after a recheck. */
     readonly serving$: Observable<number>;
@@ -218,7 +232,7 @@ export class ReconnectingWebSocketSubject<T> extends Subject<T> {
     readonly channel: ConnectionChannel<T, T>;
     /** Each socket the endpoint closed or that was lost. */
     readonly transportFailures$: Observable<TransportFailure>;
-    /** A reconnect asked for: a new URL, or `forceReconnect()`. */
+    /** A reconnect asked for with `forceReconnect()`. */
     readonly reconnectRequested$: Observable<{ error: string; url: string }>;
     /** The held socket ending, for a connection that follows its socket alone: a transport failure, or a reconnect asked for. */
     readonly dropped$: Observable<{ error: string; url: string }>;
@@ -235,20 +249,16 @@ export class ReconnectingWebSocketSubject<T> extends Subject<T> {
      */
     constructor(config: ReconnectingWebSocketConfig<T>, connection$: Observable<GraphState>) {
         super();
-        this.url$ = merge(of(config.url), config.url$ ?? EMPTY).pipe(
-            distinctUntilChanged(),
-            shareReplay({ bufferSize: 1, refCount: false })
-        );
+        const urls = config.urls ?? [config.url];
 
-        // A socket per stretch of nodes that hold one, at the URL of the moment, numbered in turn.
+        // A socket per stretch of nodes that hold one, at the URL of the attempt that starts it, numbered in turn.
         const held = connectable(
             connection$.pipe(
-                map((state) => HOLDING_NODES.includes(state.node)),
-                distinctUntilChanged(),
-                withLatestFrom(this.url$),
-                scan<[boolean, string], { holds: boolean; url: string; number: number }>(
-                    (last, [holds, url]) => ({ holds, url, number: holds ? last.number + 1 : last.number }),
-                    { holds: false, url: config.url, number: 0 }
+                map((state) => ({ holds: HOLDING_NODES.includes(state.node), url: urlOfAttempt(state, urls) })),
+                distinctUntilChanged((previous, next) => previous.holds === next.holds),
+                scan<{ holds: boolean; url: string }, { holds: boolean; url: string; number: number }>(
+                    (last, { holds, url }) => ({ holds, url, number: holds ? last.number + 1 : last.number }),
+                    { holds: false, url: urls[0], number: 0 }
                 ),
                 switchMap(
                     ({ holds, url, number }): Observable<HeldSocket<T> | undefined> =>
@@ -258,6 +268,13 @@ export class ReconnectingWebSocketSubject<T> extends Subject<T> {
             { connector: () => new ReplaySubject<HeldSocket<T> | undefined>(1), resetOnDisconnect: false }
         );
         this.held$ = held;
+        this.url$ = held.pipe(
+            filter((socket): socket is HeldSocket<T> => socket !== undefined),
+            map((socket) => socket.url),
+            startWith(urls[0]),
+            distinctUntilChanged(),
+            shareReplay({ bufferSize: 1, refCount: false })
+        );
 
         const sent$: Observable<SentMessage<T>> = this.held$.pipe(
             switchMap((socket) => socket?.sent$ ?? EMPTY),
@@ -288,15 +305,9 @@ export class ReconnectingWebSocketSubject<T> extends Subject<T> {
             map(transportFailureOfClose),
             filter((failure): failure is TransportFailure => failure !== undefined)
         );
-        this.reconnectRequested$ = merge(
-            this.url$.pipe(
-                skip(1),
-                map((url) => ({ error: `The address of the websocket changed to ${url}.`, url }))
-            ),
-            this.reconnect.pipe(
-                withLatestFrom(this.url$),
-                map(([, url]) => ({ error: `Reconnect requested for ${url}.`, url }))
-            )
+        this.reconnectRequested$ = this.reconnect.pipe(
+            withLatestFrom(this.url$),
+            map(([, url]) => ({ error: `Reconnect requested for ${url}.`, url }))
         );
         this.dropped$ = merge(
             this.transportFailures$.pipe(

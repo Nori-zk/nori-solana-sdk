@@ -1,11 +1,12 @@
 import { parseJsonWithBigInts } from '@solana/rpc-spec-types';
-import { of } from 'rxjs';
+import { type Observable, of } from 'rxjs';
 import { SOLANA_NETWORKS, type SolanaNetwork } from '../../../chains/solana.const.js';
 import { type TransportFailure } from '../../connection/probe/check.js';
 import { type ConnectionProbeMachine } from '../../connection/probe/connectionProbe.impl.js';
 import { resolveHealthCheckTimings } from '../../connection/healthCheckTimings.js';
 import {
     jsonRpcHeartbeat,
+    jsonRpcMessageKinds,
     type JsonRpcSubscription,
     jsonRpcSubscriptionOnSocket$,
     webSocketRpc,
@@ -101,13 +102,15 @@ const slotOfPush = (push: unknown): bigint | undefined => {
  * @param network The running network machine the connection follows.
  * @param networkConnectionProbe The network's connection probe: whether the internet is up.
  * @param genesisHash The genesis hash the configuration gives the websocket: its chain, which it cannot be asked.
+ * @param chainPosition$ Solana's current finalized slot, from its clock, which each subscription's lag is measured against.
  * @returns The running connection machine, with its socket, its probe and `clientOf(url, machine)`.
  */
 export function solanaWebsocket(
     config: ReconnectingWebSocketConfig<unknown>,
     network: NetworkMachine,
     networkConnectionProbe: Pick<ConnectionProbeMachine, 'checkNow'>,
-    genesisHash: string
+    genesisHash: string,
+    chainPosition$: Observable<bigint>
 ) {
     const { healthCheckIntervalMs, healthCheckTimeoutMs } = resolveHealthCheckTimings(config);
     return websocketConnection<unknown, WebSocketRpc, JsonRpcSubscription>({
@@ -119,6 +122,8 @@ export function solanaWebsocket(
         transport: solanaWebsocketTransport(healthCheckTimeoutMs),
         askChain: () => of(genesisHash),
         expectedChain: genesisHash,
+        chainPosition$,
+        messageKinds: jsonRpcMessageKinds,
     });
 }
 

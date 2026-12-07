@@ -13,7 +13,7 @@ const { nodes, edges } = sentSolanaTransactionOf('askingToSign');
  * - `askingToSign`: reads a recent blockhash, and the wallet shows the
  *   transaction, signs it and sends it; one request per entry. Its
  *   outcomes: `sent` with the transaction's signature and
- *   `lastValidBlockHeight`, to `loading`; the user said no, to `declined`;
+ *   `lastValidBlockHeight`, to `pending`; the user said no, to `declined`;
  *   the program failed it in preflight, to `refused` with the program's
  *   error; the wallet failing for any other reason, or dropping while
  *   asking, to `sendFailed` with the error.
@@ -27,15 +27,13 @@ export const SolanaWalletTransactionGraph = define({
     },
     edges: {
         ...edges,
-        sent: { from: 'askingToSign', to: 'loading', on: 'sent.next' },
+        sent: { from: 'askingToSign', to: 'pending', on: 'sent.next' },
         userDeclined: { from: 'askingToSign', to: 'declined', on: 'declined.next' },
         programRefused: { from: 'askingToSign', to: 'refused', on: 'refused.next' },
         walletRefused: { from: 'askingToSign', to: 'sendFailed', on: 'sendFailed.next' },
         walletLostWhileAsking: { from: 'askingToSign', to: 'sendFailed', on: 'walletLost.next' },
         sendAgainAfterDecline: { from: 'declined', to: 'askingToSign', on: 'send.next' },
         notReadyAfterDecline: { from: 'declined', to: 'notReadyToSend', on: 'send.error' },
-        closedWhileAskingToSign: { from: 'askingToSign', to: 'closed', on: 'close.next' },
-        closedAfterDecline: { from: 'declined', to: 'closed', on: 'close.next' },
     },
 });
 

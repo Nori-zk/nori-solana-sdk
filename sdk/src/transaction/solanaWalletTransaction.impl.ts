@@ -1,20 +1,14 @@
 import { type ResolveNodeData } from '@yaw-rx/ystate';
 import { type Instruction } from '@solana/kit';
-import { catchError, filter, map, type Observable, of, Subject, switchMap, take } from 'rxjs';
+import { catchError, filter, map, type Observable, of, switchMap, take } from 'rxjs';
 import { type ProofRequestConnections } from '../proofRequest/connectedRead.js';
 import { solanaWalletUsable$ } from '../rpc/connection/connections.js';
-import { startReadThroughConnectionsMachine } from '../rpc/connection/operations/readThroughConnections.impl.js';
 import { messageOf } from '../utils/messageOf.js';
 import { type RequestOutcome, requestOutcomes } from '../utils/machines.js';
 import { instructionsToSendOf, type InstructionToSend } from './solanaTransaction.js';
-import {
-    sendSolanaTransaction$,
-    sentSolanaTransactionRead,
-    sentSolanaTransactionTransitions,
-    type SolanaTransactionMachineOptions,
-    TOKEN_PROGRAM_ERROR_NAMES,
-} from './solanaTransaction.impl.js';
+import { sendSolanaTransaction$, solanaTransactionFollowing, type SolanaTransactionMachineOptions } from './solanaTransaction.impl.js';
 import { SolanaWalletTransactionGraph } from './solanaWalletTransaction.js';
+import { startTransactionMachine } from './transaction.impl.js';
 
 /** How one request to the wallet ended: the edge out of `askingToSign` it takes, with that node's data. */
 type SendOutcome = RequestOutcome<
@@ -25,36 +19,33 @@ type SendOutcome = RequestOutcome<
 /**
  * Starts a Solana transaction made for `instructions`, signed, fee-paid and
  * sent by the user's Solana wallet on each send request, then followed until
- * it ends. It starts `ready`; a send request while the wallet is not ready
- * moves to `notReadyToSend`.
+ * it ends (`startTransactionMachine`). It starts `ready`; a send request
+ * while the wallet is not ready moves to `notReadyToSend`.
  *
  * @param connections The Ethereum and Solana chains, with their running connectivity machines.
  * @param instructions The instructions, e.g. from `mintCall$`; the wallet's account signs every account at its address.
- * @param options The programs' error names, the commitment and the read backoff.
- * @returns The running machine. Its controls:
+ * @param options The programs' error names, the commitment, the read backoff and the transport support.
+ * @returns The running machine. Its controls and members:
  *   - `send()`: asks the wallet to send it, from `ready`, `declined`, `refused`, `sendFailed` or `expired`.
  *   - `dismiss()`: leaves `notReadyToSend` for `ready` without sending.
- *   - `retry()`: reads it again now, without waiting, while failed.
- *   - `close()`: moves the machine to `closed`.
+ *   - `following$`: the signature status machine following it while it is `pending`.
+ *   - `close()`: stops the machine.
+ * @throws When the configuration cannot serve the transport support (`apiMethodTransportSupport.ts`).
  */
 export function createSolanaWalletTransactionMachine(
     connections: ProofRequestConnections,
     instructions: readonly Instruction[],
     options: SolanaTransactionMachineOptions = {}
 ) {
-    const { errorNames = TOKEN_PROGRAM_ERROR_NAMES, commitment = 'finalized' } = options;
-    const send$ = new Subject<void>();
-    const dismiss$ = new Subject<void>();
+    const { follow, endings, errorNames } = solanaTransactionFollowing(connections, options);
     const walletUsable$ = solanaWalletUsable$(connections.solana);
-    const { startedAs, ...following } = sentSolanaTransactionRead(connections, commitment, options.transportSupport ?? 'any');
-
-    const machine = startReadThroughConnectionsMachine(SolanaWalletTransactionGraph, {
-        connections,
-        ...following,
-        backoff: options.backoff,
-        // The instructions it is made for are its initial state.
-        start: { node: 'ready', data: { instructions: instructionsToSendOf(instructions) } },
-        ownTransitions: (read$, state$, started$) => {
+    return startTransactionMachine(SolanaWalletTransactionGraph, {
+        ready: { instructions: instructionsToSendOf(instructions) },
+        usable$: walletUsable$,
+        waitingOn: ['solana.wallet'],
+        follow,
+        endings,
+        ownTransitions: (state$, started$) => {
             // One request to the wallet per entry into `askingToSign`, on this machine's turns.
             const taking = requestOutcomes(
                 state$,
@@ -87,15 +78,6 @@ export function createSolanaWalletTransactionMachine(
             );
             const enter = <TData>(data: TData) => data;
             return {
-                ...sentSolanaTransactionTransitions({
-                    read$,
-                    send$,
-                    dismiss$,
-                    usable$: walletUsable$,
-                    waitingOn: ['solana.wallet'],
-                    commitment,
-                    errorNames,
-                }),
                 sent: { $: () => taking('sent'), next: enter },
                 declined: { $: () => taking('declined'), next: enter },
                 refused: { $: () => taking('refused'), next: enter },
@@ -110,7 +92,4 @@ export function createSolanaWalletTransactionMachine(
             };
         },
     });
-    startedAs(machine);
-
-    return Object.assign(machine, { send: () => send$.next(), dismiss: () => dismiss$.next() });
 }

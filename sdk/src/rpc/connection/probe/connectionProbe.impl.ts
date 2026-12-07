@@ -4,7 +4,6 @@ import {
     concatMap,
     defaultIfEmpty,
     defer,
-    distinctUntilChanged,
     EMPTY,
     filter,
     finalize,
@@ -15,8 +14,6 @@ import {
     of,
     ReplaySubject,
     scan,
-    skip,
-    skipWhile,
     startWith,
     Subject,
     switchMap,
@@ -217,79 +214,3 @@ export function createConnectionProbeMachine<TAnswer>(sources: ConnectionCheckSo
 
 /** A running probe, with `checkNow()`: a connection's, the test endpoints', or the network's union of them. */
 export type ConnectionProbeMachine = ReturnType<typeof startProbeMachine>;
-
-/** The state a probe's check ends in: `connected` or `disconnected`. */
-export type ProbeCheckEnded = Extract<ConnectionProbeState, { node: 'connected' | 'disconnected' }>;
-
-/**
- * A probe's next check to start from now, as it ends. A check already
- * running is not it.
- *
- * @param probe The running probe.
- * @returns The state the check ends in, once.
- */
-export const nextCheckEnded$ = (probe: Pick<ConnectionProbeMachine, 'state$'>): Observable<ProbeCheckEnded> =>
-    probe.state$.pipe(
-        // The state the probe is in now, replayed as it is subscribed; then until its next check starts.
-        skip(1),
-        skipWhile((state) => state.node !== 'checking'),
-        filter((state): state is ProbeCheckEnded => state.node === 'connected' || state.node === 'disconnected'),
-        take(1)
-    );
-
-/**
- * Whether a probe's next check to start from now passed. A probe that stops
- * before it ends one counts as failed.
- *
- * @param probe The running probe.
- * @returns Whether the check passed, once.
- */
-export const nextCheckPassed$ = (probe: Pick<ConnectionProbeMachine, 'state$'>): Observable<boolean> =>
-    nextCheckEnded$(probe).pipe(
-        map(({ node }) => node === 'connected'),
-        defaultIfEmpty(false)
-    );
-
-/**
- * Whether the check `checkNow()` forces on a probe passed. A probe that
- * stops before it ends it counts as failed.
- *
- * @param probe The running probe.
- * @returns Whether the forced check passed, once.
- */
-export const forcedCheckPassed$ = (probe: Pick<ConnectionProbeMachine, 'checkNow'>): Observable<boolean> =>
-    probe.checkNow().pipe(
-        map(({ passed }) => passed),
-        defaultIfEmpty(false)
-    );
-
-/**
- * Whether a probe has found its connection disconnected, as it changes: its
- * last check failed. Before its first check ends, it has found nothing, and
- * a connection the app did not configure has no probe and is never there.
- *
- * @param probe The connection's probe, or `undefined` when not configured.
- * @returns `true` while it has found the connection disconnected.
- */
-export const foundDisconnected$ = (probe: Pick<ConnectionProbeMachine, 'state$'> | undefined): Observable<boolean> =>
-    probe === undefined
-        ? of(true)
-        : probe.state$.pipe(
-              map(({ node }) => node === 'disconnected'),
-              distinctUntilChanged()
-          );
-
-/**
- * Each check a probe starts from now because a request failed to reach its
- * endpoint: a read that failed against the connection.
- *
- * @param probe The running probe.
- * @returns The transport failure each such check started with.
- */
-export const transportFailureCheckStarted$ = (probe: Pick<ConnectionProbeMachine, 'state$'>): Observable<TransportFailure> =>
-    probe.state$.pipe(
-        // The state the probe is in now, replayed as it is subscribed.
-        skip(1),
-        map((state) => (state.node === 'checking' ? state.data.transportFailure : undefined)),
-        filter((failure): failure is TransportFailure => failure !== undefined)
-    );

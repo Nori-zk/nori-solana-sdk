@@ -1,5 +1,6 @@
 import { type RunningMachine } from '@yaw-rx/ystate';
 import {
+    bufferTime,
     filter,
     map,
     merge,
@@ -7,6 +8,7 @@ import {
     of,
     pairwise,
     ReplaySubject,
+    share,
     startWith,
     switchMap,
     take,
@@ -33,6 +35,28 @@ import {
     WebSocketConnectionWithWrongNetworkGraph,
     type WebSocketConnectionWithWrongNetworkState,
 } from './websocketConnection.js';
+
+/** A message received on a websocket, besides the reply to its heartbeat's ping: a push, or a reply to a request. */
+export type ReceivedMessageKind = 'push' | 'reply';
+
+/** A message sent on a websocket, besides its heartbeat's ping. */
+export type SentMessageKind = 'request' | 'subscribe' | 'unsubscribe';
+
+/** How a websocket's protocol tells its messages apart, so each can be counted as what it is. */
+export interface WebSocketMessageKinds<T> {
+    received: (message: T) => ReceivedMessageKind;
+    sent: (message: T) => SentMessageKind;
+}
+
+/**
+ * Each second's messages on a websocket, in and out, by kind: what we spend
+ * of its endpoint's websocket budget. Endpoints count messages, not bytes,
+ * and some count our requests as well as their pushes (WEBSOCKET-LIMITS.md).
+ */
+export interface WebSocketMessagesPerSecond {
+    received: { pushes: number; replies: number; pongs: number };
+    sent: { requests: number; subscribes: number; unsubscribes: number; pings: number };
+}
 
 /** Everything outside the graph that a websocket connection reacts to. */
 export interface WebSocketConnectionEnvironment extends Pick<HealthCheckTimings, 'retryBackoff' | 'healthCheckTimeoutMs'> {
@@ -279,9 +303,16 @@ export function websocketConnection<T, TClient, TSubscription>(
         askChain?: (socket: ReconnectingWebSocketSubject<T>, url: string) => Observable<string>;
         /** The chain the websocket should be on, for a websocket that can be asked it. */
         expectedChain?: string;
+        /**
+         * The chain's current slot or block, from its clock, which each subscription's lag is measured against
+         * (default: none, for a websocket on no chain, such as Nori's; every lag is then unknown).
+         */
+        chainPosition$?: Observable<bigint>;
+        /** How the websocket's protocol tells its messages apart, for counting them. */
+        messageKinds: WebSocketMessageKinds<T>;
     }
 ) {
-    const { network, networkConnectionProbe, transport, heartbeat, askChain, expectedChain } = environment;
+    const { network, networkConnectionProbe, transport, heartbeat, askChain, expectedChain, chainPosition$, messageKinds } = environment;
     const started$ = new ReplaySubject<StartedMachine<WebSocketConnectionState | WebSocketConnectionWithWrongNetworkState>>(1);
     const connection$ = stateOf$(started$);
     const timings = resolveHealthCheckTimings(environment);
@@ -291,7 +322,8 @@ export function websocketConnection<T, TClient, TSubscription>(
         socket,
         { url$: socket.url$, serving$: socket.serving$, closes$: socket.channel.closes$, received$: socket.channel.received$ },
         transport,
-        networkConnectionProbe
+        networkConnectionProbe,
+        chainPosition$
     );
 
     const connectionProbe = createWebSocketConnectionProbeMachine(socket, heartbeat, heartbeat.timeoutMs ?? timings.healthCheckTimeoutMs);
@@ -341,7 +373,11 @@ export function websocketConnection<T, TClient, TSubscription>(
     const machineEnvironment: WebSocketConnectionEnvironment = {
         retryBackoff: environment.retryBackoff,
         healthCheckTimeoutMs: environment.healthCheckTimeoutMs,
-        maxFailedAttempts: environment.maxFailedAttempts,
+        // Every one of the endpoint's addresses gets the attempts allowed, as the attempts go round them in turn.
+        maxFailedAttempts:
+            environment.maxFailedAttempts === undefined
+                ? undefined
+                : environment.maxFailedAttempts * (environment.urls?.length ?? 1),
         url$: socket.url$,
         socketOpen$: () => socket.socketOpen$(),
         connectionProbe,
@@ -386,6 +422,33 @@ export function websocketConnection<T, TClient, TSubscription>(
         metrics$: socket.url$.pipe(switchMap((url) => pooled.metricsOf(url))),
         /** The `only` subscriptions the endpoint the socket connects to will not carry, as they change. */
         warnings$: socket.url$.pipe(switchMap((url) => pooled.warningsOf(url))),
+        /** Each second's messages on the socket, in and out, by kind. */
+        messagesPerSecond$: merge(
+            socket.channel.received$.pipe(
+                map(({ message }): ReceivedMessageKind | 'pong' => (heartbeat.isPong(message) ? 'pong' : messageKinds.received(message)))
+            ),
+            socket.channel.sent$.pipe(
+                map(({ message }): SentMessageKind | 'ping' => (message === heartbeat.ping ? 'ping' : messageKinds.sent(message)))
+            )
+        ).pipe(
+            bufferTime(1000),
+            map(
+                (kinds): WebSocketMessagesPerSecond => {
+                    const count = (kind: ReceivedMessageKind | SentMessageKind | 'pong' | 'ping') =>
+                        kinds.filter((each) => each === kind).length;
+                    return {
+                        received: { pushes: count('push'), replies: count('reply'), pongs: count('pong') },
+                        sent: {
+                            requests: count('request'),
+                            subscribes: count('subscribe'),
+                            unsubscribes: count('unsubscribe'),
+                            pings: count('ping'),
+                        },
+                    };
+                }
+            ),
+            share()
+        ),
     });
 }
 

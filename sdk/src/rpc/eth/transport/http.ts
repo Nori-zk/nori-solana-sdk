@@ -23,8 +23,8 @@ import { type NetworkMachine } from '../../connection/network.impl.js';
 export interface EthereumHttpOptions extends HealthCheckTimings {
     /** The chain the proof request queue lives on. */
     expectedChainId: bigint;
-    /** The HTTP(S) RPC URL. */
-    rpcUrl: string;
+    /** The HTTP(S) RPC URLs, in the order the connection tries them: a failed check moves on to the next. */
+    rpcUrls: string[];
 }
 
 /** The Ethereum HTTP connection's state: a node of the HTTP connection graph and its data. */
@@ -161,17 +161,18 @@ const retryAfterMs = (outcome: RequestResult<unknown>): number | undefined =>
     'answered' in outcome ? retryAfterMsOf((outcome.answered as GetUrlResponse).headers['retry-after']) : undefined;
 
 /**
- * Opens the Ethereum RPC URL reads go through and runs its HTTP connection
- * machine. The URL's chain is fixed, so ethers is given it up front and
- * never re-detects it; the connection's chain is asked with a raw
- * `eth_chainId`.
+ * Opens the Ethereum RPC URLs reads go through and runs their HTTP
+ * connection machine, which moves on to the next URL when a check fails. A
+ * URL's chain is fixed, so ethers is given it up front and never re-detects
+ * it; the connection's chain is asked with a raw `eth_chainId`.
  *
- * @param options The expected chain, the RPC URL and timings.
+ * @param options The expected chain, the RPC URLs and timings.
  * @param network The running network machine the connection follows.
  * @returns
  *   - `connection`: the running HTTP connection machine.
  *   - `connectionProbe`: its running probe.
- *   - `current(subscriber)`: the ethers provider for the URL, every request of which takes the subscriber's turn.
+ *   - `providerOf(url, subscriber)`: the ethers provider for one of the URLs, every request of which takes the
+ *     subscriber's turn.
  *   - `load$`: each second's count of the requests to the URL, and the rate after it.
  *   - `close()`: moves the machine to `closed`.
  */
@@ -179,13 +180,13 @@ export function ethereumHttp(
     options: EthereumHttpOptions,
     network: NetworkMachine
 ) {
-    const { expectedChainId, rpcUrl } = options;
+    const { expectedChainId, rpcUrls } = options;
     const { requestTimeoutMs } = resolveHealthCheckTimings(options);
     const close$ = new Subject<void>();
 
     const connection = httpConnection<JsonRpcProvider>({
         ...options,
-        urls: [rpcUrl],
+        urls: rpcUrls,
         transport: {
             clientOn: (url, send$) => grantedProvider(url, expectedChainId, requestTimeoutMs, send$),
             turnedAway,
@@ -206,7 +207,7 @@ export function ethereumHttp(
         connection,
         /** The connection's checks, each one shown as it happens. */
         connectionProbe: connection.connectionProbe,
-        current: (subscriber: RunningMachine): EthereumProvider => connection.clientOf(rpcUrl, subscriber),
+        providerOf: (url: string, subscriber: RunningMachine): EthereumProvider => connection.clientOf(url, subscriber),
         load$: connection.load$,
         close: () => close$.next(),
     };

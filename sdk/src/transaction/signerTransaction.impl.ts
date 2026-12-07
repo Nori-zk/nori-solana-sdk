@@ -78,7 +78,7 @@ export function createSignerTransactionMachine(
     const send$ = new Subject<void>();
     const dismiss$ = new Subject<void>();
     const transportSupport = options.transportSupport ?? 'any';
-    const { droppedAfterBlocks, ...following } = sentTransactionRead(connections, options.droppedAfterBlocks, transportSupport);
+    const following = sentTransactionRead(connections, options.droppedAfterBlocks, transportSupport);
 
     const machine = startReadThroughConnectionsMachine(SignerTransactionGraph, {
         connections,
@@ -125,7 +125,6 @@ export function createSignerTransactionMachine(
                     dismiss$,
                     usable$: ethereumCallsUsable$(connections.ethereum, false, transportSupport),
                     waitingOn: ['ethereum'],
-                    droppedAfterBlocks,
                 }),
                 sent: { $: () => taking('sent'), next: enter },
                 refused: { $: () => taking('refused'), next: enter },

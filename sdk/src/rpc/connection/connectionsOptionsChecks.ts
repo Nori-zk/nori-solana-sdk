@@ -76,8 +76,15 @@ export function checkConnectionsOptions(options: ConnectionsOptions): void {
     expect('ethereum.expectedChainId', ethereum.expectedChainId, isPositiveBigint, 'a bigint above 0');
     if (ethereum.http === undefined && ethereum.websocket === undefined && ethereum.wallet === undefined)
         problems.push('ethereum must have at least one of http, websocket and wallet, got none');
-    expect('ethereum.http.rpcUrl', ethereum.http?.rpcUrl, optional(isHttpUrl), 'an http(s) URL');
-    expect('ethereum.websocket.url', ethereum.websocket?.url, optional(isWebsocketUrl), 'a ws(s) URL');
+    expect('ethereum.http.rpcUrls', ethereum.http?.rpcUrls, optional(isRpcUrls), 'a list of at least one http(s) URL');
+    if (ethereum.websocket !== undefined) {
+        if (!Array.isArray(ethereum.websocket) || ethereum.websocket.length === 0)
+            problems.push(`ethereum.websocket must be a list of at least one { url }, got ${shown(ethereum.websocket)}`);
+        else
+            ethereum.websocket.forEach((entry, index) =>
+                expect(`ethereum.websocket[${index}].url`, entry?.url, isWebsocketUrl, 'a ws(s) URL')
+            );
+    }
     expect('ethereum.order.calls', ethereum.order?.calls, optional(isListOf(isRequestTransport)), 'a list of http, websocket, wallet');
     expect('ethereum.order.logs', ethereum.order?.logs, optional(isListOf(isRequestTransport)), 'a list of http, websocket, wallet');
     expect(
@@ -102,12 +109,18 @@ export function checkConnectionsOptions(options: ConnectionsOptions): void {
         if (solana.http === undefined && solana.websocket === undefined)
             problems.push('solana must have at least one of http and websocket without a cluster, got none');
     }
-    const websocket = solana.websocket;
-    if (websocket !== undefined) {
-        expect('solana.websocket.url', websocket?.url, isWebsocketUrl, 'a ws(s) URL');
-        expect('solana.websocket.genesisHash', websocket?.genesisHash, isText, 'the genesis hash of the chain the websocket is on');
-        if (isText(websocket?.genesisHash) && chainGenesisHash !== undefined && websocket.genesisHash !== chainGenesisHash)
-            problems.push(`solana.websocket.genesisHash must be the Solana chain's, ${chainGenesisHash}, got ${websocket.genesisHash}`);
+    const websockets = solana.websocket;
+    if (websockets !== undefined) {
+        if (!Array.isArray(websockets) || websockets.length === 0)
+            problems.push(`solana.websocket must be a list of at least one { url, genesisHash }, got ${shown(websockets)}`);
+        else
+            websockets.forEach((websocket, index) => {
+                const setting = `solana.websocket[${index}]`;
+                expect(`${setting}.url`, websocket?.url, isWebsocketUrl, 'a ws(s) URL');
+                expect(`${setting}.genesisHash`, websocket?.genesisHash, isText, 'the genesis hash of the chain the websocket is on');
+                if (isText(websocket?.genesisHash) && chainGenesisHash !== undefined && websocket.genesisHash !== chainGenesisHash)
+                    problems.push(`${setting}.genesisHash must be the Solana chain's, ${chainGenesisHash}, got ${websocket.genesisHash}`);
+            });
     }
 
     expect('nori.websocket.url', options.nori?.websocket?.url, optional(isWebsocketUrl), 'a ws(s) URL');

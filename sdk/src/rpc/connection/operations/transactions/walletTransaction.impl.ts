@@ -46,11 +46,7 @@ export function createWalletTransactionMachine(
     const send$ = new Subject<void>();
     const dismiss$ = new Subject<void>();
     const walletUsable$ = transportUsable$(connections.ethereum, 'wallet');
-    const { droppedAfterBlocks, ...following } = sentTransactionRead(
-        connections,
-        options.droppedAfterBlocks,
-        options.transportSupport ?? 'any'
-    );
+    const following = sentTransactionRead(connections, options.droppedAfterBlocks, options.transportSupport ?? 'any');
 
     const machine = startReadThroughConnectionsMachine(WalletTransactionGraph, {
         connections,
@@ -89,7 +85,6 @@ export function createWalletTransactionMachine(
                     dismiss$,
                     usable$: walletUsable$,
                     waitingOn: ['ethereum.wallet'],
-                    droppedAfterBlocks,
                 }),
                 sent: { $: () => taking('sent'), next: enter },
                 declined: { $: () => taking('declined'), next: enter },

@@ -2,6 +2,7 @@ import { catchError, defer, EMPTY, filter, finalize, map, merge, type Observable
 import { messageOf } from '../../../../utils/messageOf.js';
 import { requestErrorCode } from '../../../eth/eip1193.js';
 import { type ReconnectingWebSocketSubject, type WebSocketHeartbeat } from './websocket.js';
+import { type WebSocketMessageKinds } from './websocketConnection.impl.js';
 import {
     type PooledSubscribe,
     type SeatedSubscriptionEvent,
@@ -112,6 +113,28 @@ export function jsonRpcHeartbeat(intervalMs: number): WebSocketHeartbeat<unknown
         intervalMs,
     };
 }
+
+/**
+ * How an RPC node's websocket messages are told apart, Ethereum's and
+ * Solana's alike: a message received that names a subscription is a push,
+ * any other a reply; a message sent whose method unsubscribes
+ * (`eth_unsubscribe`, `accountUnsubscribe`) is an unsubscribe, one whose
+ * method subscribes (`eth_subscribe`, `accountSubscribe`) a subscribe, any
+ * other a request.
+ */
+export const jsonRpcMessageKinds: WebSocketMessageKinds<unknown> = {
+    received: (message) =>
+        typeof message === 'object' && message !== null && (message as JsonRpcMessage).params?.subscription !== undefined
+            ? 'push'
+            : 'reply',
+    sent: (message) => {
+        const method = typeof message === 'object' && message !== null ? (message as { method?: unknown }).method : undefined;
+        if (typeof method !== 'string') return 'request';
+        if (/unsubscribe$/i.test(method)) return 'unsubscribe';
+        if (/subscribe$/i.test(method)) return 'subscribe';
+        return 'request';
+    },
+};
 
 /**
  * The JSON-RPC error a received message carries, if it carries one: what a
