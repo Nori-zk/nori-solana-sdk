@@ -54,12 +54,12 @@ describe('websocket connection', () => {
         const server = websocketServer(({ method }) => (method === 'eth_chainId' ? { result: chainId } : undefined));
         const websocket = ethereumOver(server);
 
-        const wrong = await waitForNode(websocket, 'wrongNetwork');
+        const wrong = await waitForNode(websocket.connection,'wrongNetwork');
         expect(wrong.data).toEqual(
             expect.objectContaining({ url: ETHEREUM_URL, found: '1', expected: EXPECTED_CHAIN_ID.toString() })
         );
         chainId = EXPECTED_CHAIN_HEX;
-        const ready = await waitForNode(websocket, 'ready');
+        const ready = await waitForNode(websocket.connection,'ready');
         expect(ready.data).toEqual(expect.objectContaining({ url: ETHEREUM_URL }));
         expect(server.sockets.length).toBeGreaterThan(1);
         websocket.socket.complete();
@@ -75,7 +75,7 @@ describe('websocket connection', () => {
             NEVER
         );
 
-        await waitForNode(websocket, 'ready');
+        await waitForNode(websocket.connection,'ready');
         const asked = server.received.map(({ method }) => method).filter((method) => method !== 'ping');
         expect(asked).toEqual([]);
         websocket.socket.complete();
@@ -86,11 +86,11 @@ describe('websocket connection', () => {
         server.silent.on = true;
         const websocket = ethereumOver(server, { maxFailedAttempts: 2 });
 
-        await waitForNode(websocket, 'waitingToRetry');
-        await waitForNode(websocket, 'gaveUp');
+        await waitForNode(websocket.connection,'waitingToRetry');
+        await waitForNode(websocket.connection,'gaveUp');
         server.silent.on = false;
         websocket.socket.retry();
-        await waitForNode(websocket, 'ready');
+        await waitForNode(websocket.connection,'ready');
         websocket.socket.complete();
     });
 
@@ -98,12 +98,12 @@ describe('websocket connection', () => {
         const server = websocketServer(onExpectedChain());
         const websocket = ethereumOver(server);
 
-        await waitForNode(websocket, 'ready');
-        const quiet = await statesDuring(websocket, 500);
+        await waitForNode(websocket.connection,'ready');
+        const quiet = await statesDuring(websocket.connection, 500);
         expect(new Set(quiet.map(({ node }) => node))).toEqual(new Set(['ready']));
         expect(server.received.some(({ method }) => method === 'ping')).toBe(true);
 
-        const dropped = waitForNode(websocket, 'waitingToRetry');
+        const dropped = waitForNode(websocket.connection,'waitingToRetry');
         server.silent.on = true;
         await dropped;
         websocket.socket.complete();
@@ -112,7 +112,7 @@ describe('websocket connection', () => {
     test('a socket receiving traffic sends no pings: what it receives proves it alive', async () => {
         const server = websocketServer(onExpectedChain((method) => (method === 'eth_blockNumber' ? { result: '0x10' } : undefined)));
         const websocket = ethereumOver(server);
-        await waitForNode(websocket, 'ready');
+        await waitForNode(websocket.connection,'ready');
         const client = websocket.clientOf(ETHEREUM_URL, testSubscriber());
         const before = server.received.length;
 
@@ -138,7 +138,7 @@ describe('websocket connection', () => {
                   : undefined
         );
         const websocket = ethereumOver(server);
-        await waitForNode(websocket, 'ready');
+        await waitForNode(websocket.connection,'ready');
 
         const events = firstValueFrom(
             websocket.clientOf(ETHEREUM_URL, testSubscriber()).subscription$(NEW_HEADS, 'any').pipe(take(2), toArray())
@@ -159,7 +159,7 @@ describe('websocket connection', () => {
                   : undefined
         );
         const websocket = ethereumOver(server);
-        await waitForNode(websocket, 'ready');
+        await waitForNode(websocket.connection,'ready');
         const acknowledged$ = websocket
             .clientOf(ETHEREUM_URL, testSubscriber())
             .subscription$(NEW_HEADS, 'any')
@@ -185,7 +185,7 @@ describe('websocket connection', () => {
             onExpectedChain((method) => (method === 'eth_subscribe' ? (subscribes++ === 0 ? 'noReply' : { result: '0x1' }) : undefined))
         );
         const websocket = ethereumOver(server);
-        await waitForNode(websocket, 'ready');
+        await waitForNode(websocket.connection,'ready');
 
         const events = await firstValueFrom(
             websocket
@@ -210,11 +210,11 @@ describe('websocket connection', () => {
         const server = websocketServer(onExpectedChain());
         const websocket = ethereumOver(server);
 
-        await waitForNode(websocket, 'ready');
-        const reconnected = waitForNode(websocket, 'waitingToRetry');
+        await waitForNode(websocket.connection,'ready');
+        const reconnected = waitForNode(websocket.connection,'waitingToRetry');
         server.sockets[server.sockets.length - 1].drop();
         await reconnected;
-        await waitForNode(websocket, 'ready');
+        await waitForNode(websocket.connection,'ready');
         expect(server.sockets.length).toBe(2);
         websocket.socket.complete();
     });
@@ -231,7 +231,7 @@ describe('websocket connection', () => {
                     : undefined
         );
         const websocket = ethereumOver(server);
-        await waitForNode(websocket, 'ready');
+        await waitForNode(websocket.connection,'ready');
         const seconds = valuesDuring(websocket.messagesPerSecond$, 2_500);
 
         const client = websocket.clientOf(ETHEREUM_URL, testSubscriber());
@@ -269,7 +269,7 @@ describe('websocket fallback providers', () => {
         server.downUrls.add(FIRST);
         const websocket = ethereumOver(server, { urls: [FIRST, SECOND] });
 
-        const ready = await waitForNode(websocket, 'ready');
+        const ready = await waitForNode(websocket.connection,'ready');
 
         expect(ready.data).toEqual(expect.objectContaining({ url: SECOND }));
         expect(server.sockets.map(({ url }) => url).slice(0, 2)).toEqual([FIRST, SECOND]);
@@ -282,7 +282,7 @@ describe('websocket fallback providers', () => {
         server.downUrls.add(FIRST);
         const websocket = ethereumOver(server, { urls: [FIRST, SECOND] });
 
-        await waitForNode(websocket, 'ready');
+        await waitForNode(websocket.connection,'ready');
 
         // One lost socket at the first endpoint, then one socket at the second that serves.
         expect(server.sockets.map(({ url }) => url)).toEqual([FIRST, SECOND]);
@@ -295,7 +295,7 @@ describe('websocket fallback providers', () => {
         server.downUrls.add(SECOND);
         const websocket = ethereumOver(server, { urls: [FIRST, SECOND], maxFailedAttempts: 2 });
 
-        await waitForNode(websocket, 'gaveUp');
+        await waitForNode(websocket.connection,'gaveUp');
 
         expect(server.sockets.map(({ url }) => url)).toEqual([FIRST, SECOND, FIRST, SECOND]);
         websocket.socket.complete();
@@ -306,11 +306,11 @@ describe('websocket fallback providers', () => {
         server.downUrls.add(FIRST);
         server.downUrls.add(SECOND);
         const websocket = ethereumOver(server, { urls: [FIRST, SECOND], maxFailedAttempts: 1 });
-        await waitForNode(websocket, 'gaveUp');
+        await waitForNode(websocket.connection,'gaveUp');
 
         server.downUrls.clear();
         websocket.socket.retry();
-        const ready = await waitForNode(websocket, 'ready');
+        const ready = await waitForNode(websocket.connection,'ready');
 
         expect(ready.data).toEqual(expect.objectContaining({ url: FIRST }));
         websocket.socket.complete();
@@ -326,7 +326,7 @@ describe('websocket fallback providers', () => {
                   : undefined
         );
         const websocket = ethereumOver(server, { urls: [FIRST, SECOND] });
-        await waitForNode(websocket, 'ready');
+        await waitForNode(websocket.connection,'ready');
         const machine = testSubscriber();
         const madeAtFirst = firstValueFrom(
             websocket.clientOf(FIRST, machine).subscription$(NEW_HEADS, 'any').pipe(filter(({ kind }) => kind === 'acknowledged'))
@@ -336,7 +336,7 @@ describe('websocket fallback providers', () => {
         // The first endpoint goes down: its socket is lost, and every new one to it too.
         server.downUrls.add(FIRST);
         server.sockets[0].drop();
-        await waitForNode(websocket, 'ready');
+        await waitForNode(websocket.connection,'ready');
         await firstValueFrom(
             websocket.clientOf(SECOND, machine).subscription$(NEW_HEADS, 'any').pipe(filter(({ kind }) => kind === 'acknowledged'))
         );

@@ -249,24 +249,20 @@ describe('Ethereum transaction with a signer of the app\'s own', () => {
         close();
     });
 
-    test('a transaction the node has not known for the blocks allowed: its receipt ends dropped, and a new transaction with its nonce can be sent', async () => {
-        const { connections, ethereum, close } = await setUp();
+    test('a transaction given a pending one\'s nonce is sent with it, so only one of the two can land', async () => {
+        const { connections, close } = await setUp();
         const { signer, asked } = signerAnswering(sentAs(UNMINED, 5), sentAs(MINED, 5));
-        const transaction = createSignerTransactionMachine(connections, signer, CALL, { droppedAfterBlocks: 2 });
+        const pending = createSignerTransactionMachine(connections, signer, CALL);
+        pending.send();
+        const sent = await waitForNode(pending, 'sent');
 
-        transaction.send();
-        const receipt = await firstValueFrom(transaction.receipt$);
-        await waitForNode(receipt.readMachine, 'current');
-        ethereum.latestBlock += 2;
-        const dropped = await waitForNode(receipt, 'dropped');
-        expect(dropped.data).toEqual({ transactionHash: UNMINED, from: TARGET_A, nonce: 5 });
-
-        const again = createSignerTransactionMachine(connections, signer, CALL, { nonce: dropped.data.nonce });
+        const again = createSignerTransactionMachine(connections, signer, CALL, { nonce: sent.data.transaction.nonce });
         again.send();
         await waitForNode(again, 'sent');
+
         expect(asked.map(({ nonce }) => nonce)).toEqual([undefined, 5]);
         again.close();
-        transaction.close();
+        pending.close();
         close();
     });
 

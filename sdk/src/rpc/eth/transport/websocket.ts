@@ -71,7 +71,7 @@ const ethereumWebsocketTransport = (
  * @param networkConnectionProbe The network's connection probe: whether the internet is up.
  * @param expectedChainId The chain the proof request queue lives on.
  * @param chainPosition$ Ethereum's current block, from its clock, which each subscription's lag is measured against.
- * @returns The running connection machine, with its socket, its probe, `clientOf(url, machine)`, and:
+ * @returns The transport (`Transport`): the running connection machine, its socket, its probe, `clientOf(url, machine)`, and:
  *   - `providerOf(url, machine)`: an ethers provider over that client, on the expected chain (ethers never detects
  *     it). A request the socket cannot carry, or that gets no reply within the timeout, fails as disconnected.
  */
@@ -117,8 +117,8 @@ export function ethereumWebsocket(
         return provider;
     };
 
-    return Object.assign(connection, { providerOf });
+    return { ...connection, providerOf };
 }
 
-/** An Ethereum node's reconnecting websocket: its running connection machine, socket, probe, clients and providers. */
+/** An Ethereum node's websocket transport: its running connection machine, socket, probe, clients and providers. */
 export type EthereumWebsocket = ReturnType<typeof ethereumWebsocket>;

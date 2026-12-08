@@ -18,6 +18,7 @@ import {
 import { type HealthCheckTimings, resolveHealthCheckTimings } from '../../connection/healthCheckTimings.js';
 import { type HttpConnectionState } from '../../connection/transport/http/httpConnection.js';
 import { httpConnection } from '../../connection/transport/http/httpConnection.impl.js';
+import { type Transport } from '../../connection/transport/transport.js';
 import { type NetworkMachine } from '../../connection/network.impl.js';
 import { SolanaRpcTransportError } from '../errors.js';
 import { solanaRpcRead$ } from '../solanaRpcRead.js';
@@ -255,7 +256,7 @@ export function solanaHttp(options: SolanaHttpOptions, network: NetworkMachine) 
         rpcOf: connection.clientOf,
         load$: connection.load$,
         close: () => close$.next(),
-    };
+    } satisfies Transport;
 }
 
 /** A Solana RPC with its running HTTP connection machine. */

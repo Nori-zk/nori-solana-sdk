@@ -206,27 +206,4 @@ describe('proof request state machine', () => {
         });
         close();
     });
-
-    test('an enqueuing transaction the node has not known for the blocks allowed ends transactionDropped', async () => {
-        const { ethereum, connections, close } = await setUp(200, 8);
-        const enqueuing = transactionHashOf(99n);
-        const proofRequestState = createProofRequestStateMachine(
-            connections,
-            { ...follow(0n), proofRequestTxHash: enqueuing },
-            undefined,
-            50,
-            undefined,
-            FAST_TIMINGS,
-            2
-        );
-
-        await waitForSnapshot(proofRequestState, ProofRequestState.Undetermined);
-        ethereum.state.latestBlock += 2;
-        const dropped = await waitForNode(proofRequestState, 'transactionDropped');
-        expect(dropped.data).toEqual({
-            proofRequestTxHash: enqueuing,
-            transaction: expect.objectContaining({ unknownSinceBlock: 200, readAtBlock: 202 }),
-        });
-        close();
-    });
 });

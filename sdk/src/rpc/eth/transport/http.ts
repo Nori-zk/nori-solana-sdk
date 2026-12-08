@@ -16,6 +16,7 @@ import { type HealthCheckTimings, resolveHealthCheckTimings } from '../../connec
 import { LIMIT_EXCEEDED } from '../eip1193.js';
 import { type HttpConnectionState } from '../../connection/transport/http/httpConnection.js';
 import { httpConnection } from '../../connection/transport/http/httpConnection.impl.js';
+import { type Transport } from '../../connection/transport/transport.js';
 import { chainId$ } from '../chainId.js';
 import { type NetworkMachine } from '../../connection/network.impl.js';
 
@@ -210,7 +211,7 @@ export function ethereumHttp(
         providerOf: (url: string, subscriber: RunningMachine): EthereumProvider => connection.clientOf(url, subscriber),
         load$: connection.load$,
         close: () => close$.next(),
-    };
+    } satisfies Transport;
 }
 
 /** An Ethereum RPC URL with its running HTTP connection machine. */

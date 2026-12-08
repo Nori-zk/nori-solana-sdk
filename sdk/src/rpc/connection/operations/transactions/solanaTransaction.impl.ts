@@ -20,10 +20,10 @@ import {
     SOLANA_ERROR__JSON_RPC__SERVER_ERROR_SEND_TRANSACTION_PREFLIGHT_FAILURE,
     type TransactionSigner,
 } from '@solana/kit';
-import { catchError, defer, filter, map, type Observable, of, race, switchMap, take, throwError } from 'rxjs';
+import { catchError, defer, filter, map, type Observable, of, race, ReplaySubject, switchMap, take, throwError } from 'rxjs';
 import { checkTransportSupport } from '../../../../proofRequest/connectedRead.js';
 import { type ChainConnections } from '../../connections.js';
-import { type RequestOutcome, requestOutcomes } from '../../../../utils/machines.js';
+import { atNode, type RequestOutcome, type StartedMachine, stateOf$ } from '../../../../utils/machines.js';
 import { messageOf } from '../../../../utils/messageOf.js';
 import { requestErrorCode, USER_REJECTED_REQUEST } from '../../../eth/eip1193.js';
 import {
@@ -35,12 +35,17 @@ import {
 import { solanaRpcRead$ } from '../../../solana/solanaRpcRead.js';
 import { ConnectionNotReadyError } from '../../connectionNotReady.js';
 import { forSolana$, type Solana, solanaCallsUsable$, solanaWalletUsable$ } from '../../connections.js';
-import { type InstructionToSend, instructionsToSendOf, SolanaTransactionGraph } from './solanaTransaction.js';
+import {
+    type InstructionToSend,
+    instructionsToSendOf,
+    SolanaTransactionGraph,
+    type SolanaTransactionState,
+} from './solanaTransaction.js';
 import {
     createSolanaTransactionReceiptMachine,
     type SolanaTransactionReceiptMachineOptions,
 } from './solanaTransactionReceipt.impl.js';
-import { startTransactionMachine } from './transaction.impl.js';
+import { sendingTransitions, transactionTransitions, withTransactionControls } from './transactionOf.impl.js';
 
 /** A sent Solana transaction: what `sent` holds. */
 export type SentSolanaTransaction = ResolveNodeData<typeof SolanaTransactionGraph.nodes, 'sent'>;
@@ -80,7 +85,22 @@ export type SolanaSendResult =
     | { outcome: 'failed'; error: string };
 
 /** How one send ended: the edge out of `sending` it takes, with that node's data. */
-type SendOutcome = RequestOutcome<typeof SolanaTransactionGraph, 'sent' | 'declined' | 'programRefused' | 'failedToSend'>;
+type SendOutcome = RequestOutcome<typeof SolanaTransactionGraph, 'sent' | 'declined' | 'refused' | 'failedToSend'>;
+
+/** What a Solana transaction machine is made for, which each of its nodes holds. */
+type MadeFor = { instructions: InstructionToSend[] };
+
+/**
+ * What `sent` holds, as the machine enters it.
+ *
+ * @param machine The running transaction machine.
+ * @returns The sent transaction, once it is sent.
+ */
+const sent$ = (machine: StartedMachine<SolanaTransactionState>): Observable<SentSolanaTransaction> =>
+    machine.state$.pipe(
+        filter(atNode('sent')),
+        map(({ data }) => data)
+    );
 
 /**
  * The edge out of `sending` a send's result takes, with that node's data.
@@ -199,7 +219,7 @@ function sendResultOf(error: unknown, instructions: InstructionToSend[], errorNa
 /**
  * Starts a Solana transaction made for `instructions`, signed and fee-paid
  * by a signer of the app's own and sent on each send request
- * (`startTransactionMachine`). It starts `ready`; a send request while
+ * (`transactionOf`). It starts `ready`; a send request while
  * Solana's connection cannot take a call moves to `notReadyToSend`. Once
  * sent, its receipt machine follows it.
  *
@@ -207,7 +227,7 @@ function sendResultOf(error: unknown, instructions: InstructionToSend[], errorNa
  * @param signer The app's signer, e.g. from `createKeyPairSignerFromBytes`; it signs every account at its address.
  * @param instructions The instructions, e.g. from the program's generated builders.
  * @param options The programs' error names, the commitment, the read backoff and the transport support.
- * @returns The running machine, with `send()`, `dismiss()`, `receipt$` and `close()` (`startTransactionMachine`).
+ * @returns The running machine, with `send()`, `dismiss()`, `receipt$` and `close()` (`withTransactionControls`).
  * @throws When the configuration cannot serve the transport support (`apiMethodTransportSupport.ts`).
  */
 export function createSolanaSignerTransactionMachine(
@@ -219,43 +239,40 @@ export function createSolanaSignerTransactionMachine(
     const errorNames = options.errorNames ?? TOKEN_PROGRAM_ERROR_NAMES;
     // Refused here, when the machine is made, if the configuration cannot serve the support.
     checkTransportSupport(connections, 'calls', ['solana'], options.transportSupport ?? 'any');
-    return startTransactionMachine(SolanaTransactionGraph, {
-        ready: { instructions: instructionsToSendOf(instructions) },
-        madeForOf: ({ instructions: madeFor }) => ({ instructions: madeFor }),
+    const gate = transactionTransitions<MadeFor>({
         usable$: solanaCallsUsable$(connections.solana),
         waitingOn: ['solana'],
-        receiptOf: ({ instructions, signature, lastValidBlockHeight }) =>
-            createSolanaTransactionReceiptMachine(connections, signatureOf(signature), lastValidBlockHeight, {
-                ...options,
-                instructions,
-            }),
-        ownTransitions: (state$, started$) => {
-            // One send per entry into `sending`, on this machine's turns.
-            const taking = requestOutcomes(
-                state$,
-                'sending',
-                ({ instructions }: ResolveNodeData<typeof SolanaTransactionGraph.nodes, 'sending'>): Observable<SendOutcome> =>
-                    started$.pipe(
-                        take(1),
-                        switchMap((machine) => sendSolanaTransaction$(connections.solana, machine, signer, instructions, errorNames)),
-                        map((result) => sendOutcomeOf(result, instructions))
-                    )
-            );
-            const enter = <TData>(data: TData) => data;
-            return {
-                sent: { $: () => taking('sent'), next: enter },
-                declined: { $: () => taking('declined'), next: enter },
-                refused: { $: () => taking('refused'), next: enter },
-                sendFailed: { $: () => taking('sendFailed'), next: enter },
-            };
-        },
+        madeForOf: ({ instructions: madeFor }) => ({ instructions: madeFor }),
     });
+    const started$ = new ReplaySubject<StartedMachine<SolanaTransactionState>>(1);
+    const running$ = new ReplaySubject<RunningMachine>(1);
+    // The send, on this machine's turns.
+    const sending = sendingTransitions(
+        stateOf$(started$),
+        ({ instructions }: ResolveNodeData<typeof SolanaTransactionGraph.nodes, 'sending'>): Observable<SendOutcome> =>
+            running$.pipe(
+                take(1),
+                switchMap((machine) => sendSolanaTransaction$(connections.solana, machine, signer, instructions, errorNames)),
+                map((result) => sendOutcomeOf(result, instructions))
+            )
+    );
+    const machine = SolanaTransactionGraph.implement({ ...gate.transitions, ...sending })
+        .close()
+        .start('ready', undefined, { ready: { instructions: instructionsToSendOf(instructions) } });
+    started$.next(machine);
+    running$.next(machine);
+    return withTransactionControls(machine, gate, sent$(machine), ({ instructions: sent, signature, lastValidBlockHeight }) =>
+        createSolanaTransactionReceiptMachine(connections, signatureOf(signature), lastValidBlockHeight, {
+            ...options,
+            instructions: sent,
+        })
+    );
 }
 
 /**
  * Starts a Solana transaction made for `instructions`, signed, fee-paid and
  * sent by the user's Solana wallet on each send request
- * (`startTransactionMachine`). It starts `ready`; a send request while the
+ * (`transactionOf`). It starts `ready`; a send request while the
  * wallet is not ready moves to `notReadyToSend`. The wallet disconnecting
  * while it asks ends the send in `sendFailed`. Once sent, its receipt
  * machine follows it.
@@ -263,7 +280,7 @@ export function createSolanaSignerTransactionMachine(
  * @param connections The Ethereum and Solana chains, with their running connectivity machines.
  * @param instructions The instructions, e.g. from `mintCall$`; the wallet's account signs every account at its address.
  * @param options The programs' error names, the commitment, the read backoff and the transport support.
- * @returns The running machine, with `send()`, `dismiss()`, `receipt$` and `close()` (`startTransactionMachine`).
+ * @returns The running machine, with `send()`, `dismiss()`, `receipt$` and `close()` (`withTransactionControls`).
  * @throws When the configuration cannot serve the transport support (`apiMethodTransportSupport.ts`).
  */
 export function createSolanaWalletTransactionMachine(
@@ -275,54 +292,49 @@ export function createSolanaWalletTransactionMachine(
     // Refused here, when the machine is made, if the configuration cannot serve the support.
     checkTransportSupport(connections, 'calls', ['solana'], options.transportSupport ?? 'any');
     const walletUsable$ = solanaWalletUsable$(connections.solana);
-    return startTransactionMachine(SolanaTransactionGraph, {
-        ready: { instructions: instructionsToSendOf(instructions) },
-        madeForOf: ({ instructions: madeFor }) => ({ instructions: madeFor }),
+    const gate = transactionTransitions<MadeFor>({
         usable$: walletUsable$,
         waitingOn: ['solana.wallet'],
-        receiptOf: ({ instructions, signature, lastValidBlockHeight }) =>
-            createSolanaTransactionReceiptMachine(connections, signatureOf(signature), lastValidBlockHeight, {
-                ...options,
-                instructions,
-            }),
-        ownTransitions: (state$, started$) => {
-            // One request to the wallet per entry into `sending`, on this machine's turns.
-            const taking = requestOutcomes(
-                state$,
-                'sending',
-                ({ instructions }: ResolveNodeData<typeof SolanaTransactionGraph.nodes, 'sending'>): Observable<SendOutcome> =>
-                    race(
-                        started$.pipe(
-                            take(1),
-                            switchMap((machine) =>
-                                connections.solana.wallet.ready$(machine).pipe(
-                                    take(1),
-                                    switchMap((signer) =>
-                                        sendSolanaTransaction$(connections.solana, machine, signer, instructions, errorNames)
-                                    )
-                                )
-                            ),
-                            // The wallet stopped being ready between the gate and the request.
-                            catchError((error: unknown) => of<SolanaSendResult>({ outcome: 'failed', error: messageOf(error) }))
-                        ),
-                        // A wallet that disconnects while it asks never answers.
-                        walletUsable$.pipe(
-                            filter((usable) => !usable),
-                            take(1),
-                            map((): SolanaSendResult => ({
-                                outcome: 'failed',
-                                error: 'The wallet disconnected before the transaction was sent.',
-                            }))
-                        )
-                    ).pipe(map((result) => sendOutcomeOf(result, instructions)))
-            );
-            const enter = <TData>(data: TData) => data;
-            return {
-                sent: { $: () => taking('sent'), next: enter },
-                declined: { $: () => taking('declined'), next: enter },
-                refused: { $: () => taking('refused'), next: enter },
-                sendFailed: { $: () => taking('sendFailed'), next: enter },
-            };
-        },
+        madeForOf: ({ instructions: madeFor }) => ({ instructions: madeFor }),
     });
+    const started$ = new ReplaySubject<StartedMachine<SolanaTransactionState>>(1);
+    const running$ = new ReplaySubject<RunningMachine>(1);
+    // The request to the wallet, on this machine's turns.
+    const sending = sendingTransitions(
+        stateOf$(started$),
+        ({ instructions }: ResolveNodeData<typeof SolanaTransactionGraph.nodes, 'sending'>): Observable<SendOutcome> =>
+            race(
+                running$.pipe(
+                    take(1),
+                    switchMap((machine) =>
+                        connections.solana.wallet.ready$(machine).pipe(
+                            take(1),
+                            switchMap((signer) => sendSolanaTransaction$(connections.solana, machine, signer, instructions, errorNames))
+                        )
+                    ),
+                    // The wallet stopped being ready between the gate and the request.
+                    catchError((error: unknown) => of<SolanaSendResult>({ outcome: 'failed', error: messageOf(error) }))
+                ),
+                // A wallet that disconnects while it asks never answers.
+                walletUsable$.pipe(
+                    filter((usable) => !usable),
+                    take(1),
+                    map((): SolanaSendResult => ({
+                        outcome: 'failed',
+                        error: 'The wallet disconnected before the transaction was sent.',
+                    }))
+                )
+            ).pipe(map((result) => sendOutcomeOf(result, instructions)))
+    );
+    const machine = SolanaTransactionGraph.implement({ ...gate.transitions, ...sending })
+        .close()
+        .start('ready', undefined, { ready: { instructions: instructionsToSendOf(instructions) } });
+    started$.next(machine);
+    running$.next(machine);
+    return withTransactionControls(machine, gate, sent$(machine), ({ instructions: sent, signature, lastValidBlockHeight }) =>
+        createSolanaTransactionReceiptMachine(connections, signatureOf(signature), lastValidBlockHeight, {
+            ...options,
+            instructions: sent,
+        })
+    );
 }

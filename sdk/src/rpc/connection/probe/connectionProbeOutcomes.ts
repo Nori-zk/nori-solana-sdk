@@ -1,5 +1,4 @@
 import { defaultIfEmpty, distinctUntilChanged, filter, map, type Observable, of, skip, skipWhile, switchMap, take } from 'rxjs';
-import { atNode } from '../../../utils/machines.js';
 import { type TransportFailure } from './check.js';
 import { type ConnectionProbeState } from './connectionProbe.js';
 import { type ConnectionProbeMachine } from './connectionProbe.impl.js';
@@ -33,7 +32,12 @@ export const checkEndedIn$ = <TNode extends ProbeCheckEnded['node']>(
 ): Observable<Extract<ProbeCheckEnded, { node: TNode }>> =>
     probe.event$.pipe(
         filter(({ to }) => to === node),
-        switchMap(() => probe.state$.pipe(filter(atNode(node)), take(1)))
+        switchMap(() =>
+            probe.state$.pipe(
+                filter((state): state is Extract<ProbeCheckEnded, { node: TNode }> => state.node === node),
+                take(1)
+            )
+        )
     );
 
 /**

@@ -122,7 +122,7 @@ describe('seat pool: the count', () => {
     test('a subscribe refused for too many subscriptions is a cut: the count becomes how many were open, and the one refused loses its seat', async () => {
         const { server } = nodeWithLimit((open) => open < 2);
         const { websocket } = websocketOver(server);
-        await waitForNode(websocket, 'ready');
+        await waitForNode(websocket.connection,'ready');
 
         const first = asking(websocket, 'first');
         await first.accepted();
@@ -142,7 +142,7 @@ describe('seat pool: the count', () => {
     test('an `only` subscription that asks when the count leaves it no seat gets none, and the endpoint is named in a warning', async () => {
         const { server } = nodeWithLimit((open) => open < 1);
         const { websocket } = websocketOver(server);
-        await waitForNode(websocket, 'ready');
+        await waitForNode(websocket.connection,'ready');
         const warning = firstValueFrom(websocket.warnings$);
 
         const keeper = asking(websocket, 'keeper', 'only');
@@ -161,7 +161,7 @@ describe('seat pool: the count', () => {
     test('a socket closed with no reason while the internet is up, with no lag growing, is a cut for the count: one fewer than were open', async () => {
         const { server } = nodeWithLimit();
         const { websocket } = websocketOver(server);
-        await waitForNode(websocket, 'ready');
+        await waitForNode(websocket.connection,'ready');
         const first = asking(websocket, 'first');
         const second = asking(websocket, 'second');
         await first.accepted();
@@ -169,7 +169,7 @@ describe('seat pool: the count', () => {
 
         server.sockets[0].drop('lostWithoutCloseFrame');
 
-        await waitForNode(websocket, 'ready');
+        await waitForNode(websocket.connection,'ready');
         expect(await assumedMaxSubscriptionCount(websocket)).toBe(1);
         // One of the two waits without a seat; the other is made again on the new socket.
         const seats = await Promise.race([
@@ -184,7 +184,7 @@ describe('seat pool: the count', () => {
     test('a socket closed with no reason while the internet is down cuts nothing: every subscription is made again on the next socket', async () => {
         const { server } = nodeWithLimit();
         const { websocket, internet } = websocketOver(server);
-        await waitForNode(websocket, 'ready');
+        await waitForNode(websocket.connection,'ready');
         const first = asking(websocket, 'first');
         const second = asking(websocket, 'second');
         await first.accepted();
@@ -209,7 +209,7 @@ describe('seat pool: pushes', () => {
         const { server, idByName } = nodeWithLimit();
         const chainPosition$ = new BehaviorSubject(100n);
         const { websocket } = websocketOver(server, chainPosition$);
-        await waitForNode(websocket, 'ready');
+        await waitForNode(websocket.connection,'ready');
         const busy = asking(websocket, 'busy');
         const quiet = asking(websocket, 'quiet');
         await busy.accepted();
@@ -227,7 +227,7 @@ describe('seat pool: pushes', () => {
 
         await busy.seated('noSeat');
         await quiet.seated('hasSeat');
-        await waitForNode(websocket, 'ready');
+        await waitForNode(websocket.connection,'ready');
         expect(await assumedMaxSubscriptionCount(websocket)).toBe(Infinity);
         [busy, quiet].forEach(({ stop }) => stop());
         websocket.socket.complete();
@@ -237,7 +237,7 @@ describe('seat pool: pushes', () => {
         const { server, idByName } = nodeWithLimit();
         const chainPosition$ = new BehaviorSubject(100n);
         const { websocket } = websocketOver(server, chainPosition$);
-        await waitForNode(websocket, 'ready');
+        await waitForNode(websocket.connection,'ready');
         const first = asking(websocket, 'first');
         const second = asking(websocket, 'second');
         await first.accepted();
@@ -251,7 +251,7 @@ describe('seat pool: pushes', () => {
 
         server.sockets[0].drop('lostWithoutCloseFrame');
 
-        await waitForNode(websocket, 'ready');
+        await waitForNode(websocket.connection,'ready');
         expect(await assumedMaxSubscriptionCount(websocket)).toBe(1);
         [first, second].forEach(({ stop }) => stop());
         websocket.socket.complete();
@@ -260,7 +260,7 @@ describe('seat pool: pushes', () => {
     test('the endpoint saying the pushes are too much is a cut for pushes: the busiest `any` loses its seat, never an `only`', async () => {
         const { server, idByName } = nodeWithLimit();
         const { websocket } = websocketOver(server);
-        await waitForNode(websocket, 'ready');
+        await waitForNode(websocket.connection,'ready');
         const essential = asking(websocket, 'essential', 'only');
         const heavy = asking(websocket, 'heavy');
         const light = asking(websocket, 'light');
@@ -285,7 +285,7 @@ describe('seat pool: pushes', () => {
     test('when only `only` subscriptions are on the channel at a cut for pushes, none is cut, and a warning names them', async () => {
         const { server, idByName } = nodeWithLimit();
         const { websocket } = websocketOver(server);
-        await waitForNode(websocket, 'ready');
+        await waitForNode(websocket.connection,'ready');
         const warning = firstValueFrom(websocket.warnings$);
         const essential = asking(websocket, 'essential', 'only');
         await essential.accepted();
@@ -307,7 +307,7 @@ describe('seat pool: seats come back', () => {
         jest.useFakeTimers({ advanceTimers: true });
         const { server, idByName } = nodeWithLimit();
         const { websocket } = websocketOver(server);
-        await waitForNode(websocket, 'ready');
+        await waitForNode(websocket.connection,'ready');
         const heavy = asking(websocket, 'heavy');
         const light = asking(websocket, 'light');
         await heavy.accepted();
@@ -329,7 +329,7 @@ describe('seat pool: seats come back', () => {
         let limit = 1;
         const { server } = nodeWithLimit((open) => open < limit);
         const { websocket } = websocketOver(server);
-        await waitForNode(websocket, 'ready');
+        await waitForNode(websocket.connection,'ready');
         const first = asking(websocket, 'first');
         await first.accepted();
         const waiting = asking(websocket, 'waiting');
@@ -350,7 +350,7 @@ describe('seat pool: seats come back', () => {
         jest.useFakeTimers({ advanceTimers: true });
         const { server } = nodeWithLimit((open) => open < 1);
         const { websocket } = websocketOver(server);
-        await waitForNode(websocket, 'ready');
+        await waitForNode(websocket.connection,'ready');
         const first = asking(websocket, 'first');
         await first.accepted();
         const refused = asking(websocket, 'refused');
@@ -369,7 +369,7 @@ describe('seat pool: per-subscription measurements', () => {
     test('each second\'s metrics count the pushes on the channel and the seats', async () => {
         const { server, idByName } = nodeWithLimit();
         const { websocket } = websocketOver(server);
-        await waitForNode(websocket, 'ready');
+        await waitForNode(websocket.connection,'ready');
         const first = asking(websocket, 'first');
         await first.accepted();
 

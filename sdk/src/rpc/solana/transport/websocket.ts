@@ -103,7 +103,7 @@ const slotOfPush = (push: unknown): bigint | undefined => {
  * @param networkConnectionProbe The network's connection probe: whether the internet is up.
  * @param genesisHash The genesis hash the configuration gives the websocket: its chain, which it cannot be asked.
  * @param chainPosition$ Solana's current finalized slot, from its clock, which each subscription's lag is measured against.
- * @returns The running connection machine, with its socket, its probe and `clientOf(url, machine)`.
+ * @returns The transport (`Transport`): the running connection machine, its socket, its probe and `clientOf(url, machine)`.
  */
 export function solanaWebsocket(
     config: ReconnectingWebSocketConfig<unknown>,

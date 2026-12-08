@@ -46,7 +46,7 @@ const getTopic$ = (nori: NoriWebsocket, topic: NoriTopic) => {
             .pipe(
                 switchMap((url) =>
                     nori
-                        .clientOf(url, nori)
+                        .clientOf(url, nori.connection)
                         .topic$<WebSocketServiceTopicSubscriptionMessage>(topic, 'only')
                         .pipe(catchError((error: unknown) => (error instanceof SeatPoolReleasedError ? EMPTY : throwError(() => error))))
                 ),

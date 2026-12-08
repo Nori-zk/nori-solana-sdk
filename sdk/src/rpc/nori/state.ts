@@ -7,7 +7,7 @@ import {
     shareReplay,
     switchMap,
 } from 'rxjs';
-import { type ReconnectingWebSocketSubject } from '../connection/transport/websocket/websocket.js';
+import { type NoriWebsocket } from './noriWebsocket.js';
 import { bridgeStateTopic$, bridgeTimingsTopic$ } from './topics.js';
 
 /** A value and when it arrived, in ms since the epoch: a time in it is true as of then. */
@@ -31,12 +31,12 @@ export const arrived = <T>(source$: Observable<T>): Observable<Arrived<T>> =>
     );
 
 export const bridgeStateWithTimings$ = (
-    noriSocket: ReconnectingWebSocketSubject<unknown>
+    nori: NoriWebsocket
 ) =>
     // Ensure both topics have fired and merge them into a single observable
     combineLatest([
-        bridgeStateTopic$(noriSocket),
-        bridgeTimingsTopic$(noriSocket),
+        bridgeStateTopic$(nori),
+        bridgeTimingsTopic$(nori),
     ]).pipe(
         // Supress bridgeTimingsTopic$ changes until bridgeStateTopic$ changes.
         distinctUntilChanged(

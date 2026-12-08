@@ -9,6 +9,7 @@ import {
     EMPTY,
     filter,
     map,
+    type MonoTypeOperatorFunction,
     NEVER,
     type Observable,
     of,
@@ -267,7 +268,7 @@ export function ethereumChain(
      */
     const providerIn = (transport: RequestTransport, state: GraphState, subscriber: RunningMachine): EthereumProvider | undefined => {
         if (transport === 'wallet') return wallet?.current(subscriber);
-        const url = (state.data as { url?: unknown }).url;
+        const { url } = state.data;
         if (typeof url !== 'string') return undefined;
         return transport === 'http' ? http?.providerOf(url, subscriber) : websocket?.providerOf(url, subscriber);
     };
@@ -376,7 +377,9 @@ export function ethereumChain(
         subscriber: RunningMachine,
         support: ApiMethodTransportSupport
     ): Observable<SeatedSubscriptionEvent<T>> => {
-        const askedAgainOnRelease = catchError((error: unknown) => (releasedAsTheChannelMovedOn(error) ? EMPTY : throwError(() => error)));
+        const askedAgainOnRelease: MonoTypeOperatorFunction<SeatedSubscriptionEvent<T>> = catchError((error: unknown) =>
+            releasedAsTheChannelMovedOn(error) ? EMPTY : throwError(() => error)
+        );
         if (transport === 'websocket' && websocket !== undefined)
             return websocket.socket.url$.pipe(
                 switchMap((url) =>

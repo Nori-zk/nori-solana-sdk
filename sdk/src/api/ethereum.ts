@@ -36,9 +36,9 @@ export { TransactionGraph, type TransactionState, type TransactionToSend } from 
 export {
     createSignerTransactionMachine,
     createWalletTransactionMachine,
-    NotReadyToSendError,
     type SentTransaction,
     type SignerTransactionMachineOptions,
     type TransactionCall,
     type TransactionMachineOptions,
 } from '../rpc/connection/operations/transactions/transaction.impl.js';
+export { NotReadyToSendError } from '../rpc/connection/operations/transactions/transactionOf.impl.js';

@@ -36,7 +36,7 @@ export { arrived, type Arrived } from '../rpc/nori/state.js';
  * @param nori Nori.
  * @returns The prover's stage, each time it changes.
  */
-export const noriBridgeInfraState$ = (nori: Nori) => bridgeStateFrom(nori.websocket.socket);
+export const noriBridgeInfraState$ = (nori: Nori) => bridgeStateFrom(nori.websocket);
 
 /**
  * The expected time per stage, from Nori's `timings.notices.transition`; replays the latest.
@@ -44,7 +44,7 @@ export const noriBridgeInfraState$ = (nori: Nori) => bridgeStateFrom(nori.websoc
  * @param nori Nori.
  * @returns The timings, each time they change.
  */
-export const noriBridgeInfraTimings$ = (nori: Nori) => bridgeTimingsFrom(nori.websocket.socket);
+export const noriBridgeInfraTimings$ = (nori: Nori) => bridgeTimingsFrom(nori.websocket);
 
 /**
  * Ethereum's latest finalized block and slot, from Nori's `state.eth`; replays the latest.
@@ -52,7 +52,7 @@ export const noriBridgeInfraTimings$ = (nori: Nori) => bridgeTimingsFrom(nori.we
  * @param nori Nori.
  * @returns Ethereum's finality, each time it moves.
  */
-export const noriBridgeInfraEthState$ = (nori: Nori) => ethStateFrom(nori.websocket.socket);
+export const noriBridgeInfraEthState$ = (nori: Nori) => ethStateFrom(nori.websocket);
 
 /**
  * The prover pipeline's transition notices, as they happen.
@@ -61,7 +61,7 @@ export const noriBridgeInfraEthState$ = (nori: Nori) => ethStateFrom(nori.websoc
  * @returns Each transition notice.
  */
 export const noriBridgeInfraTransitionNotices$ = (nori: Nori) =>
-    transitionNoticesFrom(nori.websocket.socket);
+    transitionNoticesFrom(nori.websocket);
 
 /**
  * Nori's services starting and heartbeating.
@@ -69,7 +69,7 @@ export const noriBridgeInfraTransitionNotices$ = (nori: Nori) =>
  * @param nori Nori.
  * @returns Each system notice.
  */
-export const noriBridgeInfraSystemNotices$ = (nori: Nori) => systemNoticesFrom(nori.websocket.socket);
+export const noriBridgeInfraSystemNotices$ = (nori: Nori) => systemNoticesFrom(nori.websocket);
 
 /**
  * Nori's prover stage with the time left in it, ticking every second.
@@ -78,7 +78,7 @@ export const noriBridgeInfraSystemNotices$ = (nori: Nori) => systemNoticesFrom(n
  * @returns The stage and the time left.
  */
 export const noriBridgeInfraStateWithTimings$ = (nori: Nori) =>
-    bridgeStateWithTimingsFrom(nori.websocket.socket);
+    bridgeStateWithTimingsFrom(nori.websocket);
 
 /**
  * Nori's pipeline transitions and the stage it is at: the one instance

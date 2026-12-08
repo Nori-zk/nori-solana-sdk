@@ -65,6 +65,7 @@ import {
     USER_REJECTED_REQUEST,
 } from '../../eip1193.js';
 import { chainId$ } from '../../chainId.js';
+import { type Transport } from '../../../connection/transport/transport.js';
 import {
     EthereumWalletGraph,
     type EthereumWalletState,
@@ -690,7 +691,7 @@ export function ethereumWallet(
         /** The `only` subscriptions the chosen wallet will not carry, as they change. */
         warnings$: chosenUuid$.pipe(switchMap((uuid) => pooled.warningsOf(uuid))),
         close: () => close$.next(),
-    };
+    } satisfies Transport;
 }
 
 /** The user's wallet with its running machine and its controls. */

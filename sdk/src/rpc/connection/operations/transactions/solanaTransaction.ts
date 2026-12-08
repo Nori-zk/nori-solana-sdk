@@ -1,6 +1,6 @@
 import { define, type StateUnion } from '@yaw-rx/ystate';
 import { getBase64Decoder, type Instruction } from '@solana/kit';
-import { type RpcConnection } from '../../../../proofRequest/connectedRead.js';
+import { transactionOf } from './transactionOf.js';
 
 /**
  * One instruction of a Solana transaction to send, as the machine's state
@@ -56,39 +56,13 @@ const noInstructions: InstructionToSend[] = [];
  * - `sent` is terminal: the receipt machine following it is then on the
  *   machine (`receipt$`).
  */
-export const SolanaTransactionGraph = define({
-    nodes: {
-        ready: { instructions: noInstructions },
-        notReadyToSend: { instructions: noInstructions, waitingOn: [] as RpcConnection[] },
-        sending: { instructions: noInstructions },
-        declined: { instructions: noInstructions },
-        refused: {
-            instructions: noInstructions,
-            programAddress: '',
-            errorCode: undefined as number | undefined,
-            errorName: '',
-            logs: [] as string[],
-        },
-        sendFailed: { instructions: noInstructions, error: '' },
-        sent: { instructions: noInstructions, signature: '', lastValidBlockHeight: 0 },
-    },
-    edges: {
-        sendRequested: { from: 'ready', to: 'sending', on: 'send.next' },
-        notReadyWhenRequested: { from: 'ready', to: 'notReadyToSend', on: 'send.error' },
-        readyToSend: { from: 'notReadyToSend', to: 'ready', on: 'readyToSend.next' },
-        dismissed: { from: 'notReadyToSend', to: 'ready', on: 'dismiss.next' },
-        sent: { from: 'sending', to: 'sent', on: 'sent.next' },
-        declined: { from: 'sending', to: 'declined', on: 'declined.next' },
-        programRefused: { from: 'sending', to: 'refused', on: 'refused.next' },
-        failedToSend: { from: 'sending', to: 'sendFailed', on: 'sendFailed.next' },
-        sendAgainAfterDecline: { from: 'declined', to: 'sending', on: 'send.next' },
-        notReadyAfterDecline: { from: 'declined', to: 'notReadyToSend', on: 'send.error' },
-        sendAgainAfterRefusal: { from: 'refused', to: 'sending', on: 'send.next' },
-        notReadyAfterRefusal: { from: 'refused', to: 'notReadyToSend', on: 'send.error' },
-        sendAgainAfterFailure: { from: 'sendFailed', to: 'sending', on: 'send.next' },
-        notReadyAfterFailure: { from: 'sendFailed', to: 'notReadyToSend', on: 'send.error' },
-    },
-});
+export const SolanaTransactionGraph = define(
+    transactionOf(
+        { instructions: noInstructions },
+        { programAddress: '', errorCode: undefined as number | undefined, errorName: '', logs: [] as string[] },
+        { signature: '', lastValidBlockHeight: 0 }
+    )
+);
 
 /** The Solana transaction's state: a node of the graph and its data. */
 export type SolanaTransactionState = StateUnion<typeof SolanaTransactionGraph.nodes>;

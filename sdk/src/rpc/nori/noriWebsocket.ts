@@ -100,7 +100,7 @@ const noriMessageKinds: WebSocketMessageKinds<unknown> = {
  * @param networkConnectionProbe The network's connection probe: whether the internet is up.
  * @param heartBeatInterval How long without receiving anything before a ping, in ms (default: 3000).
  * @param pongTimeoutMultiplier How many heartbeats without receiving anything before reconnecting (default: 2).
- * @returns The running connection machine, with its socket, its probe and `clientOf(url, machine)`.
+ * @returns The transport (`Transport`): the running connection machine, its socket, its probe and `clientOf(url, machine)`.
  */
 export function noriWebsocket(
     config: Partial<ReconnectingWebSocketConfig<unknown>>,

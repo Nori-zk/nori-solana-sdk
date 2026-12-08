@@ -1,5 +1,5 @@
 import { define, type StateUnion } from '@yaw-rx/ystate';
-import { type RpcConnection } from '../../../../proofRequest/connectedRead.js';
+import { transactionOf } from './transactionOf.js';
 
 /**
  * An Ethereum transaction to send: the contract, the call's data and the
@@ -36,33 +36,9 @@ const noTransaction: TransactionToSend = { to: '', data: '0x', value: 0n, nonce:
  * - `sent` is terminal: the receipt machine following it is then on the
  *   machine (`receipt$`).
  */
-export const TransactionGraph = define({
-    nodes: {
-        ready: { transaction: noTransaction },
-        notReadyToSend: { transaction: noTransaction, waitingOn: [] as RpcConnection[] },
-        sending: { transaction: noTransaction },
-        declined: { transaction: noTransaction },
-        refused: { transaction: noTransaction, errorName: '' },
-        sendFailed: { transaction: noTransaction, error: '' },
-        sent: { transaction: noTransaction, transactionHash: '', from: '' },
-    },
-    edges: {
-        sendRequested: { from: 'ready', to: 'sending', on: 'send.next' },
-        notReadyWhenRequested: { from: 'ready', to: 'notReadyToSend', on: 'send.error' },
-        readyToSend: { from: 'notReadyToSend', to: 'ready', on: 'readyToSend.next' },
-        dismissed: { from: 'notReadyToSend', to: 'ready', on: 'dismiss.next' },
-        sent: { from: 'sending', to: 'sent', on: 'sent.next' },
-        declined: { from: 'sending', to: 'declined', on: 'declined.next' },
-        contractRefused: { from: 'sending', to: 'refused', on: 'refused.next' },
-        failedToSend: { from: 'sending', to: 'sendFailed', on: 'sendFailed.next' },
-        sendAgainAfterDecline: { from: 'declined', to: 'sending', on: 'send.next' },
-        notReadyAfterDecline: { from: 'declined', to: 'notReadyToSend', on: 'send.error' },
-        sendAgainAfterRefusal: { from: 'refused', to: 'sending', on: 'send.next' },
-        notReadyAfterRefusal: { from: 'refused', to: 'notReadyToSend', on: 'send.error' },
-        sendAgainAfterFailure: { from: 'sendFailed', to: 'sending', on: 'send.next' },
-        notReadyAfterFailure: { from: 'sendFailed', to: 'notReadyToSend', on: 'send.error' },
-    },
-});
+export const TransactionGraph = define(
+    transactionOf({ transaction: noTransaction }, { errorName: '' }, { transactionHash: '', from: '' })
+);
 
 /** The transaction's state: a node of the graph and its data. */
 export type TransactionState = StateUnion<typeof TransactionGraph.nodes>;

@@ -29,6 +29,7 @@ import { type HealthCheckTimings, resolveHealthCheckTimings, retryDelayMs } from
 import { type NetworkMachine } from '../../network.impl.js';
 import { type ReconnectingWebSocketConfig, ReconnectingWebSocketSubject, type WebSocketHeartbeat } from './websocket.js';
 import { pooledClients, type PooledTransport } from './seatPool.js';
+import { type Transport } from '../transport.js';
 import {
     WebSocketConnectionGraph,
     type WebSocketConnectionState,
@@ -286,12 +287,14 @@ export function createWebSocketConnectionWithWrongNetworkMachine(environment: We
  *
  * @param environment The socket's configuration and heartbeat, the network, the network's probe, the transport, and,
  *   for a websocket that can be asked its chain, how it is asked and the chain it should be on.
- * @returns The running machine, with:
+ * @returns The transport (`Transport`):
+ *   - `connection`: the running connection machine.
  *   - `socket`: the reconnecting websocket.
  *   - `connectionProbe`: its running probe.
  *   - `clientOf(url, machine)`: the transport's client for the URL, its subscriptions on the machine's behalf.
  *   - `metrics$`: each second's measurements of the seat pool of the URL the socket connects to.
  *   - `warnings$`: the `only` subscriptions that endpoint will not carry, as they change.
+ *   - `messagesPerSecond$`: each second's messages on the socket, in and out, by kind.
  */
 export function websocketConnection<T, TClient, TSubscription>(
     environment: ReconnectingWebSocketConfig<T> & {
@@ -414,7 +417,8 @@ export function websocketConnection<T, TClient, TSubscription>(
             pooled.close();
             socket.end();
         });
-    return Object.assign(connection, {
+    return {
+        connection,
         socket,
         connectionProbe,
         clientOf: pooled.clientOf,
@@ -449,8 +453,8 @@ export function websocketConnection<T, TClient, TSubscription>(
             ),
             share()
         ),
-    });
+    } satisfies Transport;
 }
 
-/** A websocket's running connection machine, with its socket, probe and clients. */
+/** A websocket transport: its running connection machine, socket, probe and clients. */
 export type WebSocketConnection<TClient> = ReturnType<typeof websocketConnection<unknown, TClient, unknown>>;
