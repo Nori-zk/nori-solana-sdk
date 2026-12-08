@@ -345,7 +345,7 @@ export function websocketConnection<T, TClient, TSubscription>(
     // The websocket's chain, for one that can be asked it: the chain of the URL its socket connects to on each attempt
     // to connect, each entry into `connecting`, asked over the socket, each request timing out from when it is sent.
     const attempt$ = connection$.pipe(
-        filter((state) => state.node === 'connecting'),
+        filter(isNode('connecting')),
         withLatestFrom(socket.url$),
         map(([, url]) => url)
     );

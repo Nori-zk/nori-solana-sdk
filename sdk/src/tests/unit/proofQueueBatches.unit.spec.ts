@@ -1,3 +1,4 @@
+import { isNode } from '@yaw-rx/ystate/selectors';
 import { filter, firstValueFrom, map, throwError, timeout } from 'rxjs';
 import { createBridgeStateMachine } from '../../proofQueue/bridgeState.impl.js';
 import { createCommittedProofQueueBatchesMachine } from '../../proofQueue/committedProofQueueBatches.impl.js';
@@ -96,7 +97,7 @@ const describeView = ({ batches, waiting, finalizedBlock }: ProofQueueBatchesVie
 const currentWith = (machine: ReturnType<typeof createProofQueueBatchesMachine>, view: string, timeoutMs = 10_000) =>
     firstValueFrom(
         machine.state$.pipe(
-            filter((state) => state.node === 'current'),
+            filter(isNode('current')),
             map(({ data }) => describeView((data as { view: ProofQueueBatchesView }).view)),
             filter((described) => described === view),
             timeout({

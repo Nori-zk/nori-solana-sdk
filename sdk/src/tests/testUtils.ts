@@ -1,5 +1,6 @@
 import { address, getBase64Decoder, type Address } from '@solana/kit';
 import { type RunningMachine } from '@yaw-rx/ystate';
+import { isNode } from '@yaw-rx/ystate/selectors';
 import {
     getAddress,
     type JsonRpcProvider,
@@ -94,7 +95,7 @@ export function waitForNode<TState extends { node: string }, TNode extends TStat
 ): Promise<Extract<TState, { node: TNode }>> {
     return firstValueFrom(
         machine.state$.pipe(
-            filter((state): state is Extract<TState, { node: TNode }> => state.node === node),
+            filter(isNode(node)),
             timeout({
                 first: timeoutMs,
                 with: () => throwError(() => new Error(`Was not in ${node} within ${timeoutMs}ms.`)),

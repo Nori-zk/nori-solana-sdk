@@ -2,6 +2,7 @@ import { defaultIfEmpty, distinctUntilChanged, filter, map, type Observable, of,
 import { type TransportFailure } from './check.js';
 import { type ConnectionProbeState } from './connectionProbe.js';
 import { type ConnectionProbeMachine } from './connectionProbe.impl.js';
+import { isNode } from '@yaw-rx/ystate/selectors';
 
 /** The state a probe's check ends in: `connected` or `disconnected`. */
 export type ProbeCheckEnded = Extract<ConnectionProbeState, { node: 'connected' | 'disconnected' }>;
@@ -34,7 +35,7 @@ export const checkEndedIn$ = <TNode extends ProbeCheckEnded['node']>(
         filter(({ to }) => to === node),
         switchMap(() =>
             probe.state$.pipe(
-                filter((state): state is Extract<ProbeCheckEnded, { node: TNode }> => state.node === node),
+                filter(isNode(node)),
                 take(1)
             )
         )
@@ -65,7 +66,7 @@ export const nextCheckEnded$ = (probe: Pick<ConnectionProbeMachine, 'state$'>): 
  */
 export const nextCheckPassed$ = (probe: Pick<ConnectionProbeMachine, 'state$'>): Observable<boolean> =>
     nextCheckEnded$(probe).pipe(
-        map(({ node }) => node === 'connected'),
+        map(isNode('connected')),
         defaultIfEmpty(false)
     );
 
@@ -94,7 +95,7 @@ export const foundDisconnected$ = (probe: Pick<ConnectionProbeMachine, 'state$'>
     probe === undefined
         ? of(true)
         : probe.state$.pipe(
-              map(({ node }) => node === 'disconnected'),
+              map(isNode('disconnected')),
               distinctUntilChanged()
           );
 

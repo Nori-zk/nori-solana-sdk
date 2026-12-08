@@ -25,7 +25,7 @@ import { HttpConnectionGraph, type HttpConnectionState } from './httpConnection.
 import { createHttpConnectionProbeMachine, urlOf } from '../../probe/probes/transports/httpProbe.impl.js';
 import { type ConnectionProbeMachine } from '../../probe/connectionProbe.impl.js';
 import { transportFailureCheckStarted$ } from '../../probe/connectionProbeOutcomes.js';
-import { nodeDataOnEntry$ } from '@yaw-rx/ystate/selectors';
+import { isNode, nodeDataOnEntry$ } from '@yaw-rx/ystate/selectors';
 import { heldAcrossTransitions } from '@yaw-rx/ystate/operators';
 
 /** Everything outside the graph that an HTTP connection reacts to. */
@@ -185,7 +185,7 @@ export function httpConnection<TClient>(
     // The connection's chain: the chain of the RPC URL of each attempt to connect, each entry into `connecting`.
     const chain$ = rpcChain(
         connection$.pipe(
-            filter((state) => state.node === 'connecting'),
+            filter(isNode('connecting')),
             map((state) => urlOf(state, environment.urls))
         ),
         connectionProbe,

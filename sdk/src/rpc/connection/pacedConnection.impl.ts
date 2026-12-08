@@ -3,7 +3,7 @@ import { type GraphState } from '../../utils/machines.js';
 import { type ConnectionLoad, type GrantedClients } from './transport/http/grants.js';
 import { type ConnectionProbeMachine } from './probe/connectionProbe.impl.js';
 import { nextCheckEnded$ } from './probe/connectionProbeOutcomes.js';
-import { nodeDataOnEntry$, runOnceOnEntry$ } from '@yaw-rx/ystate/selectors';
+import { isNode, nodeDataOnEntry$, runOnceOnEntry$ } from '@yaw-rx/ystate/selectors';
 
 /**
  * The probe failing its next check after each entry into `overwhelmed`: the endpoint stopped answering while the
@@ -18,7 +18,7 @@ export const probeFailedWhileOverwhelmed$ = (
     probe: Pick<ConnectionProbeMachine, 'state$'>,
     state$: Observable<GraphState>
 ): Observable<unknown> =>
-    runOnceOnEntry$(state$, 'overwhelmed', () => nextCheckEnded$(probe)).pipe(filter(({ node }) => node === 'disconnected'));
+    runOnceOnEntry$(state$, 'overwhelmed', () => nextCheckEnded$(probe)).pipe(filter(isNode('disconnected')));
 
 /** What the transitions of a graph spreading `pacedOf` react to. */
 export interface PacedTransitionsOptions<TServing extends object> {

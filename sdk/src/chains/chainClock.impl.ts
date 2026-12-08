@@ -455,8 +455,9 @@ export function startChainClockMachine(connections: ChainConnections, options: C
     const restored$ = sampleEvent$.pipe(
         filter(isNode('loading')),
         withLatestFrom(live$),
-        filter(([, state]) => state.node === 'waitingForConnection'),
-        map(([, state]) => estimateOf(state.data))
+        map(([, clock]) => clock),
+        filter(isNode('waitingForConnection')),
+        map(({ data }) => estimateOf(data))
     );
     // The band reaching the tolerance, timed from each entry into `tracking`.
     const bandPastTolerance$ = nodeDataOnEntry$(state$, 'tracking').pipe(

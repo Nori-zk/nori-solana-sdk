@@ -3,7 +3,7 @@ import { type GraphState } from '../../utils/machines.js';
 import { chainChangesIn$, type ConnectionChain, onOtherChain } from './chain/chain.js';
 import { type ConnectionProbeMachine } from './probe/connectionProbe.impl.js';
 import { nextCheckEnded$, type ProbeCheckEnded } from './probe/connectionProbeOutcomes.js';
-import { runOnceOnEntry$ } from '@yaw-rx/ystate/selectors';
+import { isNode, runOnceOnEntry$ } from '@yaw-rx/ystate/selectors';
 
 /** What the transitions of a graph spreading `connectionReadyOutcomesEdges` react to. */
 export interface ConnectionReadyOutcomesTransitionsOptions<TCarried extends object, TWrongNetwork extends object = object> {
@@ -60,9 +60,7 @@ export function connectionReadyOutcomesTransitions<TCarried extends object, TWro
     return {
         backgroundCheckPassed: {
             $: () =>
-                probeCheck$.pipe(
-                    filter((state): state is Extract<ProbeCheckEnded, { node: 'connected' }> => state.node === 'connected')
-                ),
+                probeCheck$.pipe(filter(isNode('connected'))),
             next: (
                 { data }: Extract<ProbeCheckEnded, { node: 'connected' }>,
                 _dest: unknown,
@@ -83,9 +81,7 @@ export function connectionReadyOutcomesTransitions<TCarried extends object, TWro
         },
         backgroundCheckFailed: {
             $: () =>
-                probeCheck$.pipe(
-                    filter((state): state is Extract<ProbeCheckEnded, { node: 'disconnected' }> => state.node === 'disconnected')
-                ),
+                probeCheck$.pipe(filter(isNode('disconnected'))),
             next: (
                 { data }: Extract<ProbeCheckEnded, { node: 'disconnected' }>,
                 _dest: unknown,

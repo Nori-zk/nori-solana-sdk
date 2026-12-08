@@ -70,6 +70,7 @@ import { createNetworkMachine } from './network.impl.js';
 import { createNetworkConnectionProbeMachine } from './probe/probes/network/networkProbe.impl.js';
 import { createTestEndpointsConnectionProbeMachine, type NetworkOptions } from './probe/probes/network/testEndpointsProbe.impl.js';
 import { type SeatedSubscriptionEvent, SeatPoolReleasedError } from './transport/websocket/seatPool.js';
+import { isNode } from '@yaw-rx/ystate/selectors';
 
 /** A machine's states, as far as being usable is concerned. */
 type MachineStates = StartedMachine<GraphState>;
@@ -806,7 +807,7 @@ export function solanaChain({ http, websocket, wallet }: SolanaTransports, pollI
         wallet === undefined
             ? of(false)
             : wallet.connection.state$.pipe(
-                  map(({ node }) => node === 'ready'),
+                  map(isNode('ready')),
                   distinctUntilChanged()
               );
     solanaInternals.set(chain, { forSolana$, callsUsable$, walletUsable$, websocketServes$, seatedSubscription$, pollIntervalMs });

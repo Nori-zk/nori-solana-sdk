@@ -44,7 +44,7 @@ import {
     forLogs$,
     subscriptionsOf,
 } from '../connections.js';
-import { nodeDataOnEntry$, nodeOnEntry$ } from '@yaw-rx/ystate/selectors';
+import { isEdge, nodeDataOnEntry$, nodeOnEntry$ } from '@yaw-rx/ystate/selectors';
 
 /** A state of the chain changes machine but `closed`. */
 type FollowingState = Exclude<ChainChangesState, { node: 'closed' }>;
@@ -552,7 +552,7 @@ export const changesOf$ = (changes: ChainChanges): Observable<number> =>
 export const gapsOf$ = (changes: ChainChanges): Observable<number> =>
     merge(
         changes.event$.pipe(
-            filter(({ edge }) => edge === 'pushed'),
+            filter(isEdge('pushed')),
             map(() => 'pushed' as const)
         ),
         changes.state$

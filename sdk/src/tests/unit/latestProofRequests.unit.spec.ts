@@ -1,4 +1,5 @@
 import { type RunningMachine } from '@yaw-rx/ystate';
+import { isNode } from '@yaw-rx/ystate/selectors';
 import { filter, firstValueFrom, map } from 'rxjs';
 import { type ProofRequestHistoryEntry } from '../../proofRequest/fetchProofRequestHistory.js';
 import { createLatestProofRequestsMachine } from '../../proofRequest/latestProofRequests.impl.js';
@@ -62,7 +63,7 @@ async function setUp(requests: FakeProofRequest[], queueCursor: number) {
 const currentWith = (machine: RunningMachine, view: string) =>
     firstValueFrom(
         machine.state$.pipe(
-            filter(({ node }) => node === 'current'),
+            filter(isNode('current')),
             map(({ data }) => describeView(data)),
             filter((described) => described === view)
         )
