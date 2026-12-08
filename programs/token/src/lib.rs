@@ -13,7 +13,7 @@ pub use constants::*;
 pub use instructions::*;
 pub use state::*;
 
-declare_id!("EUz5RMQxYkc9zu12wpCDu9syvr4MarghoYb6jHAvdAcg");
+declare_id!("A4e66H5py37MPQh2DWFg7NGFLNv2v7LbxeEyj9zgJz7");
 
 #[program]
 pub mod token {

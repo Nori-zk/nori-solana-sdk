@@ -5,7 +5,7 @@
  * IDL can be found at `target/idl/token.json`.
  */
 export type Token = {
-  "address": "EUz5RMQxYkc9zu12wpCDu9syvr4MarghoYb6jHAvdAcg",
+  "address": "A4e66H5py37MPQh2DWFg7NGFLNv2v7LbxeEyj9zgJz7",
   "metadata": {
     "name": "token",
     "version": "0.1.0",

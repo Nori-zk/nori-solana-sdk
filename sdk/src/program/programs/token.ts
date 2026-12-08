@@ -83,7 +83,7 @@ import {
 } from '../pdas/index.js';
 
 export const TOKEN_PROGRAM_ADDRESS =
-    'EUz5RMQxYkc9zu12wpCDu9syvr4MarghoYb6jHAvdAcg' as Address<'EUz5RMQxYkc9zu12wpCDu9syvr4MarghoYb6jHAvdAcg'>;
+    'A4e66H5py37MPQh2DWFg7NGFLNv2v7LbxeEyj9zgJz7' as Address<'A4e66H5py37MPQh2DWFg7NGFLNv2v7LbxeEyj9zgJz7'>;
 
 export enum TokenAccount {
     NoriSolTokenBridge,
@@ -328,7 +328,7 @@ export function identifyTokenInstruction(
 }
 
 export type ParsedTokenInstruction<
-    TProgram extends string = 'EUz5RMQxYkc9zu12wpCDu9syvr4MarghoYb6jHAvdAcg',
+    TProgram extends string = 'A4e66H5py37MPQh2DWFg7NGFLNv2v7LbxeEyj9zgJz7',
 > =
     | ({
           instructionType: TokenInstruction.AcceptAuthority;

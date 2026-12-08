@@ -7,7 +7,7 @@ resolution = true
 skip-lint = false
 
 [programs.localnet]
-token = "EUz5RMQxYkc9zu12wpCDu9syvr4MarghoYb6jHAvdAcg"
+token = "A4e66H5py37MPQh2DWFg7NGFLNv2v7LbxeEyj9zgJz7"
 
 [provider]
 cluster = "localnet"

@@ -23,7 +23,7 @@ export async function findTokenAccountStoragePda(
     config: { programAddress?: Address | undefined } = {}
 ): Promise<ProgramDerivedAddress> {
     const {
-        programAddress = 'EUz5RMQxYkc9zu12wpCDu9syvr4MarghoYb6jHAvdAcg' as Address<'EUz5RMQxYkc9zu12wpCDu9syvr4MarghoYb6jHAvdAcg'>,
+        programAddress = 'A4e66H5py37MPQh2DWFg7NGFLNv2v7LbxeEyj9zgJz7' as Address<'A4e66H5py37MPQh2DWFg7NGFLNv2v7LbxeEyj9zgJz7'>,
     } = config;
     return await getProgramDerivedAddress({
         programAddress,
