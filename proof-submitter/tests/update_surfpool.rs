@@ -25,10 +25,7 @@ use {
 const PROOFS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/example-proofs");
 /// Proofs from the proving program before the hash precompile fix: same SP1
 /// version and public values layout, a different program vkey.
-const OLD_PROOFS_DIR: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/example-proofs/pre-hashfix"
-);
+const OLD_PROOFS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/example-proofs/pre-hashfix");
 const PROGRAM_SO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../target/deploy/token.so");
 const SLOT_1: u64 = 11_751_040;
 const SLOT_2: u64 = 11_751_072;

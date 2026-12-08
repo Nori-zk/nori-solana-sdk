@@ -107,9 +107,8 @@ repo root:
 ```bash
 export PATH="$HOME/.local/share/solana/install/active_release/bin:$PATH"
 
-# CFLAGS points ring's C build at the platform-tools freestanding headers
-CFLAGS="-isystem $HOME/.cache/solana/v1.54/platform-tools/llvm/sbpf/include" \
-    cargo build-sbf --manifest-path programs/token/Cargo.toml
+# Agave 4.x; SBPF v3, the only version devnet and testnet still deploy
+cargo build-sbf --tools-version v1.58 --arch v3 --manifest-path programs/token/Cargo.toml
 
 solana program deploy target/deploy/token.so --url <cluster>
 ```

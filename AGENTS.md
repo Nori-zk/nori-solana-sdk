@@ -45,8 +45,7 @@ npm run typecheck           # tsc --noEmit → clean
 npm run build               # compile + stabilize-types + tsc -p tsconfig.package.json
 
 cd ..   # repo root
-CFLAGS="-isystem $HOME/.cache/solana/v1.54/platform-tools/llvm/sbpf/include" \
-    cargo build-sbf --manifest-path programs/token/Cargo.toml   # → target/deploy/token.so
+cargo build-sbf --tools-version v1.58 --arch v3 --manifest-path programs/token/Cargo.toml   # → target/deploy/token.so
 cargo test                # surfpool suites (needs surfpool + solana CLI on PATH)
 cargo run -p nori-cli -- initialize --help   # one-off initialize of a deployed program
 cargo run -p nori-cli -- show-state --help   # vkey, authority, upgrade authority, pending
@@ -63,9 +62,14 @@ npm run test:integration -w sdk   # 13 passing against the running surfpool; no 
 
 ## Build quirks that cost hours
 
-- **Alloy MSRV**: the SBF toolchain ships rustc 1.89; alloy 1.7+ requires
-  1.91. Cargo.lock pins the alloy tree to 1.6.3 (MSRV 1.88). Do not
-  `cargo update` the alloy crates past that without an SBF toolchain bump.
+- **SBPF v3**: devnet and testnet refuse to deploy v0, v1 and v2 programs
+  (SIMD-0500) and `cargo build-sbf` defaults to v0, so build with
+  `--arch v3` (Agave 4.x, platform-tools v1.58). Deploy with the 4.x CLI: 3.x
+  refuses a v3 ELF, and 4.x sends over TPU unless given `--use-rpc`, which
+  hangs against surfpool (the test harness passes it).
+- **Alloy MSRV**: Cargo.lock pins the alloy tree to 1.6.3 (MSRV 1.88), from
+  when the SBF toolchain shipped rustc 1.89. Platform-tools v1.58 ships rustc
+  1.95, so the pin can be lifted.
 - **Helios feature**: nori-bridge-head's helios 0.12.0 depends on alloy 2.x,
   which requires rustc 1.94.1. The root `Cargo.toml` takes
   `nori-sp1-helios-primitives` and `nori-hash` with `default-features = false`,

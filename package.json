@@ -25,8 +25,8 @@
     },
     "scripts": {
         "preinstall": "npm run install:sbf-tools",
-        "install:sbf-tools": "cargo build-sbf --install-only --force-tools-install --tools-version v1.54",
-        "build:program": "CFLAGS=\"-isystem $HOME/.cache/solana/v1.54/platform-tools/llvm/sbpf/include\" cargo build-sbf --manifest-path programs/token/Cargo.toml",
+        "install:sbf-tools": "cargo build-sbf --install-only --force-tools-install --tools-version v1.58",
+        "build:program": "cargo build-sbf --tools-version v1.58 --arch v3 --manifest-path programs/token/Cargo.toml",
         "build:idl": "anchor idl build -p token -o idl/token.json -t idl/token.ts -- --locked",
         "build:js": "npm run build --workspaces --if-present",
         "build": "npm run build:program && npm run build:idl && npm run build:js",

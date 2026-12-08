@@ -140,14 +140,17 @@ npm run build         # build:program, build:idl, build:js
 steps:
 
 ```bash
-npm run install:sbf-tools  # cargo build-sbf platform tools v1.54
+npm run install:sbf-tools  # cargo build-sbf platform tools v1.58
 npm run build:program      # target/deploy/token.so
 npm run build:idl          # idl/token.json + idl/token.ts (--locked)
 npm run build:js           # ethereum/, then sdk/ (its prebuild regenerates sdk/src/program/)
 ```
 
-`build:program` passes the platform-tools freestanding headers in `CFLAGS`
-for ring's C build.
+`build:program` builds for SBPF v3 (`--arch v3`): devnet and testnet refuse
+to deploy v0, v1 and v2 programs (SIMD-0500), and `cargo build-sbf` still
+defaults to v0. It needs Agave 4.x (tested with 4.4.2), whose platform-tools
+can build v3; the Solana CLI that deploys it must be 4.x as well, since 3.x
+refuses a v3 ELF before sending it.
 
 ## Test
 
@@ -157,8 +160,11 @@ cargo test       # surfpool suites; boots a validator per test
 cargo doc --open # API docs from rustdoc
 ```
 
-`cargo test` requires `surfpool` and the `solana` CLI on PATH and
-`target/deploy/token.so` from `npm run build:program`.
+`cargo test` requires `surfpool` 1.9 or later and the Agave 4.x `solana` CLI
+on PATH, and `target/deploy/token.so` from `npm run build:program`. The
+harness starts each validator with `--tpu-quic-port 0` (surfpool 1.9 binds
+UDP 8004 by default, so parallel tests would collide) and deploys with
+`--use-rpc`.
 
 `npm test` runs every sdk suite, its integration suites included, which run
 against a validator already running (`surfpool start --offline --no-deploy
@@ -166,8 +172,9 @@ against a validator already running (`surfpool start --offline --no-deploy
 `target/deploy/token.so`. Without one, `npm run test:unit -w sdk` runs the
 unit suites alone.
 
-The SBF toolchain ships rustc 1.89, so the alloy tree is pinned to 1.6.3
-(MSRV 1.88) in Cargo.lock — the 1.7+ lines require 1.91. Transitive
+The alloy tree is pinned to 1.6.3 (MSRV 1.88) in Cargo.lock, from when the
+SBF toolchain shipped rustc 1.89; platform-tools v1.58 ships rustc 1.95, so
+the pin can be lifted. Transitive
 `getrandom` 0.2 is forced onto its `custom` backend in
 `programs/token/Cargo.toml`.
 

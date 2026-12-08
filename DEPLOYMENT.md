@@ -132,15 +132,17 @@ the SP1 vkey and freeze them.
 ## 5. Build and deploy the Solana program
 
 ```bash
-CFLAGS="-isystem $HOME/.cache/solana/v1.54/platform-tools/llvm/sbpf/include" \
-    cargo build-sbf --manifest-path programs/token/Cargo.toml
+cargo build-sbf --tools-version v1.58 --arch v3 --manifest-path programs/token/Cargo.toml   # npm run build:program
 solana program deploy target/deploy/token.so   # --url per target cluster
 ```
 
-> The alloy tree is pinned to 1.6.3 in Cargo.lock because the SBF toolchain
-> ships rustc 1.89 (alloy 1.7+ requires 1.91). The `CFLAGS` line points
-> ring's C build at the platform-tools freestanding headers. Both are also
-> noted in README.md.
+> Use the Agave 4.x CLI (tested with 4.4.2) for both commands. The program
+> is built for SBPF v3: devnet and testnet refuse to deploy v0, v1 and v2
+> programs (SIMD-0500), mainnet accepts v3, and `cargo build-sbf` still
+> defaults to v0. A 3.x CLI refuses to deploy a v3 ELF. Check what a cluster
+> accepts with `solana feature status --url <cluster> --display-all | grep
+> SBPF`; the CLI must be at least as new as the cluster to list every
+> feature.
 
 Deploy with the key that will send `initialize` in §6: only the program's
 upgrade authority can initialize. `solana program deploy` makes the

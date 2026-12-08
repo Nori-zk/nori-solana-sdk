@@ -69,6 +69,10 @@ impl Surfpool {
                 &port.to_string(),
                 "--ws-port",
                 &ws_port.to_string(),
+                // surfpool 1.9 binds TPU QUIC to UDP 8004 unless told otherwise,
+                // so parallel tests would collide; 0 lets the OS pick.
+                "--tpu-quic-port",
+                "0",
             ])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -203,6 +207,8 @@ fn deploy(surfpool: &Surfpool, payer: &Keypair, program_so: &Path, program_keypa
             surfpool.rpc_url(),
             "--ws",
             surfpool.ws_url(),
+            // Agave 4.x sends over TPU by default, which hangs against surfpool.
+            "--use-rpc",
         ])
         .output()
         .expect("failed to run solana CLI");

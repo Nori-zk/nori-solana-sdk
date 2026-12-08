@@ -31,9 +31,9 @@ rustc --version && solana --version && anchor --version && surfpool --version &&
 
 ```
 rustc 1.98.0 (88d9e12ae 2026-08-18)
-solana-cli 3.1.10 (src:7bc9c805; feat:1620780344, client:Agave)
+solana-cli 4.4.2 (src:1def29ed; feat:9fd5a0b5, client:Agave)
 anchor-cli 1.1.2
-surfpool 1.5.0
+surfpool 1.9.0
 v24.18.0
 1.22.22
 ```
@@ -196,5 +196,5 @@ solana balance
 # Install specific SBF build version
 
 ```
-cargo build-sbf --install-only --force-tools-install --tools-version v1.54
+cargo build-sbf --install-only --force-tools-install --tools-version v1.58
 ```
