@@ -14,9 +14,11 @@ import { type ChainConnections } from '../rpc/connection/connections.js';
 import { type ReadRetryBackoff, readMachineValues$ } from '../rpc/connection/operations/readThroughConnections.impl.js';
 import { MAX_BATCH_SIZE } from '../rpc/nori/commitTimes.js';
 import { type ProofQueueBatchSummary } from '../rpc/solana/proofQueueBatchSummaries.js';
-import { heldAcrossMoves, stateOf$, stateOnEntry$, type StartedMachine } from '../utils/machines.js';
+import { currentNode$, type StartedMachine } from '../utils/machines.js';
 import { DepositGraph, type DepositState } from './deposit.js';
 import { type createMintedSoFarMachine } from './mintedSoFar.impl.js';
+import { nodeOnEntry$ } from '@yaw-rx/ystate/selectors';
+import { heldAcrossTransitions } from '@yaw-rx/ystate/operators';
 
 /** The machines a token deposit observes, which it neither starts nor stops: the app starts each once. */
 export interface DepositSources {
@@ -162,7 +164,7 @@ export function createDepositMachine(
 ) {
     const { lockTransactionHash, recipient } = deposit;
     const started$ = new ReplaySubject<StartedMachine<DepositState>>(1);
-    const state$ = stateOf$(started$);
+    const state$ = currentNode$(started$);
 
     const proofRequestMachine = createProofRequestOfTransactionMachine(
         connections,
@@ -178,14 +180,14 @@ export function createDepositMachine(
         filter((proofRequest) => proofRequest !== undefined),
         map(({ requestId, blockNumber }): DepositRequest => ({ requestId, requestBlockNumber: BigInt(blockNumber) })),
         distinctUntilChanged((a, b) => a.requestId === b.requestId && a.requestBlockNumber === b.requestBlockNumber),
-        heldAcrossMoves({ replayLatest: true })
+        heldAcrossTransitions({ replayLatest: true })
     );
 
     // Ethereum's finalized block, each time it moves.
     const finalizedBlock$ = readMachineValues$(sources.finalizedBlock).pipe(
         map(({ blockNumber }) => BigInt(blockNumber)),
         distinctUntilChanged(),
-        heldAcrossMoves({ replayLatest: true })
+        heldAcrossTransitions({ replayLatest: true })
     );
 
     // Where the bridge is: its queue_cursor, and the job's block while it awaits a proof.
@@ -198,7 +200,7 @@ export function createDepositMachine(
             })
         ),
         distinctUntilChanged((a, b) => a.queueCursor === b.queueCursor && a.jobToBlock === b.jobToBlock),
-        heldAcrossMoves({ replayLatest: true })
+        heldAcrossTransitions({ replayLatest: true })
     );
 
     // The committed batch holding the request, once there is one.
@@ -207,7 +209,7 @@ export function createDepositMachine(
             committed.find(({ inputQueueCursor, outputQueueCursor }) => inputQueueCursor <= requestId && requestId < outputQueueCursor)
         ),
         distinctUntilChanged((a, b) => a?.proofQueueBatchIndex === b?.proofQueueBatchIndex),
-        heldAcrossMoves({ replayLatest: true })
+        heldAcrossTransitions({ replayLatest: true })
     );
 
     // The read of the token deposit's witness in the committed batch holding its request, started once a committed
@@ -243,7 +245,7 @@ export function createDepositMachine(
     ]).pipe(
         map(([leafValue, { minted }]) => (minted ?? 0n) >= leafValue),
         distinctUntilChanged(),
-        heldAcrossMoves({ replayLatest: true })
+        heldAcrossTransitions({ replayLatest: true })
     );
 
     /**
@@ -255,7 +257,7 @@ export function createDepositMachine(
      * @returns The transition's moves, one per entry.
      */
     const onEntry$ = <T>(condition$: (entered: DepositState) => Observable<T>): Observable<T> =>
-        stateOnEntry$(state$).pipe(
+        nodeOnEntry$(state$).pipe(
             switchMap((entered) =>
                 entered.node === 'undetermined'
                     ? bothReady$(connections).pipe(switchMap(() => condition$(entered)))

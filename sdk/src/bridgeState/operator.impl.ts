@@ -19,9 +19,10 @@ import {
 } from '../proofRequest/connectedRead.js';
 import { type ChainConnections } from '../rpc/connection/connections.js';
 import { type BridgeUpdate } from '../rpc/solana/bridgeUpdates.js';
-import { atNode, dataOnEntry$, stateOf$, type StartedMachine } from '../utils/machines.js';
+import { currentNode$, type StartedMachine } from '../utils/machines.js';
 import { OperatorGraph, type OperatorState } from './operator.js';
 import { type createRecentBridgeUpdatesMachine } from './recentBridgeUpdates.impl.js';
+import { isNode, nodeDataOnEntry$ } from '@yaw-rx/ystate/selectors';
 
 /**
  * The complete cycles needed before the standard deviation is trusted and lagging can be entered.
@@ -165,17 +166,17 @@ export function createOperatorMachine(
     recentBridgeUpdates: ReturnType<typeof createRecentBridgeUpdatesMachine>
 ) {
     const started$ = new ReplaySubject<StartedMachine<OperatorState>>(1);
-    const state$ = stateOf$(started$);
+    const state$ = currentNode$(started$);
 
     // The reading of the recent bridge updates, each time they change.
     const reading$: Observable<OperatorReading> = recentBridgeUpdates.state$.pipe(
-        filter(atNode('holdingRecentBridgeUpdates')),
+        filter(isNode('holdingRecentBridgeUpdates')),
         map(({ data }) => operatorReadingOf(data.updates))
     );
 
     // From `undetermined` or `progressing`: lagging now, or at the reading's lagging time once lagging exists.
     const laggingFrom$ = (node: 'undetermined' | 'progressing') =>
-        dataOnEntry$(state$, node).pipe(
+        nodeDataOnEntry$(state$, node).pipe(
             switchMap(() => reading$),
             switchMap((reading) => {
                 if (!reading.laggingExists) return NEVER;
@@ -189,7 +190,7 @@ export function createOperatorMachine(
     const machine = OperatorGraph.implement({
         progressing: {
             $: () =>
-                dataOnEntry$(state$, 'undetermined').pipe(
+                nodeDataOnEntry$(state$, 'undetermined').pipe(
                     switchMap(() => reading$),
                     filter((reading) => reading.cycleSeen && !isLaggingNow(reading)),
                     take(1)
@@ -203,7 +204,7 @@ export function createOperatorMachine(
         updateLanded: {
             // The newest update changes from the one held when lagging was entered.
             $: () =>
-                dataOnEntry$(state$, 'lagging').pipe(
+                nodeDataOnEntry$(state$, 'lagging').pipe(
                     switchMap(() =>
                         reading$.pipe(
                             map(({ newestSignature }) => newestSignature),

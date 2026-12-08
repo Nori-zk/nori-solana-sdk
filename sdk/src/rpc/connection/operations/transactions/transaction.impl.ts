@@ -1,15 +1,25 @@
 import { type ResolveNodeData, type RunningMachine } from '@yaw-rx/ystate';
-import { dataLength, type Interface, isError, type Provider, type Signer } from 'ethers';
+import {
+    type CallExceptionError,
+    dataLength,
+    type Interface,
+    isError,
+    type Provider,
+    type Signer,
+    type TransactionResponse,
+} from 'ethers';
 import { catchError, defer, filter, map, type Observable, of, race, ReplaySubject, switchMap, take } from 'rxjs';
 import { checkTransportSupport } from '../../../../proofRequest/connectedRead.js';
 import { type ChainConnections } from '../../connections.js';
-import { atNode, type RequestOutcome, type StartedMachine, stateOf$ } from '../../../../utils/machines.js';
+import { type StartedMachine, currentNode$ } from '../../../../utils/machines.js';
 import { messageOf } from '../../../../utils/messageOf.js';
 import { type ApiMethodTransportSupport } from '../../apiMethodTransportSupport.js';
 import { ethereumCallsUsable$, forCalls$, transportUsable$ } from '../../connections.js';
+import { type RequestResult } from '../../transport/http/grants.js';
 import { TransactionGraph, type TransactionState, type TransactionToSend } from './transaction.js';
-import { sendingTransitions, transactionTransitions, withTransactionControls } from './transactionOf.impl.js';
+import { transactionTransitions, withTransactionControls } from './transactionOf.impl.js';
 import { createTransactionReceiptMachine, type TransactionReceiptMachineOptions } from './transactionReceipt.impl.js';
+import { isNode, runOnceOnEntry$ } from '@yaw-rx/ystate/selectors';
 
 /** The Ethereum transaction a machine is made for: the contract, the call's data and the value. */
 export type TransactionCall = Omit<TransactionToSend, 'nonce'>;
@@ -39,15 +49,8 @@ export interface SignerTransactionMachineOptions extends TransactionMachineOptio
     nonce?: number;
 }
 
-/** How one send ended: sent, with what `sent` holds; or why it was not. */
-export type SendResult =
-    | { outcome: 'sent'; sent: SentTransaction }
-    | { outcome: 'declined' }
-    | { outcome: 'refused'; errorName: string }
-    | { outcome: 'failed'; error: string };
-
-/** How one send ended: the edge out of `sending` it takes, with that node's data. */
-type SendOutcome = RequestOutcome<typeof TransactionGraph, 'sent' | 'declined' | 'refused' | 'failedToSend'>;
+/** How one send came back: the signer's response, or what it failed with. */
+type SendResult = RequestResult<TransactionResponse>;
 
 /** What an Ethereum transaction machine is made for, which each of its nodes holds. */
 type MadeFor = { transaction: TransactionToSend };
@@ -60,23 +63,44 @@ type MadeFor = { transaction: TransactionToSend };
  */
 const sent$ = (machine: StartedMachine<TransactionState>): Observable<SentTransaction> =>
     machine.state$.pipe(
-        filter(atNode('sent')),
+        filter(isNode('sent')),
         map(({ data }) => data)
     );
 
 /**
- * The edge out of `sending` a send's result takes, with that node's data.
+ * Whether a send was sent: the signer answered with the transaction's response.
  *
- * @param result How the send ended.
- * @param transaction The transaction it sent.
- * @returns The transition and its data.
+ * @param result How the send came back.
+ * @returns `true` when it was sent.
  */
-const sendOutcomeOf = (result: SendResult, transaction: TransactionToSend): SendOutcome => {
-    if (result.outcome === 'sent') return { transition: 'sent', data: result.sent };
-    if (result.outcome === 'declined') return { transition: 'declined', data: { transaction } };
-    if (result.outcome === 'refused') return { transition: 'refused', data: { transaction, errorName: result.errorName } };
-    return { transition: 'sendFailed', data: { transaction, error: result.error } };
-};
+const isSent = (result: SendResult): result is { answered: TransactionResponse } => 'answered' in result;
+
+/**
+ * Whether the signer or the user declined to sign.
+ *
+ * @param result How the send came back.
+ * @returns `true` when it was declined.
+ */
+const isDeclined = (result: SendResult): result is { failed: unknown } =>
+    'failed' in result && isError(result.failed, 'ACTION_REJECTED');
+
+/**
+ * Whether the contract refused the call: a revert at gas estimation.
+ *
+ * @param result How the send came back.
+ * @returns `true` when it was refused.
+ */
+const isRefused = (result: SendResult): result is { failed: CallExceptionError } =>
+    'failed' in result && isError(result.failed, 'CALL_EXCEPTION');
+
+/**
+ * Whether the send failed in any other way.
+ *
+ * @param result How the send came back.
+ * @returns `true` when it failed, neither declined nor refused.
+ */
+const isSendFailed = (result: SendResult): result is { failed: unknown } =>
+    'failed' in result && !isError(result.failed, 'ACTION_REJECTED') && !isError(result.failed, 'CALL_EXCEPTION');
 
 /**
  * The name of the contract error a refusal's revert data encodes.
@@ -92,48 +116,33 @@ const errorNameOf = (data: string | null | undefined, errors: Interface | undefi
 };
 
 /**
+ * What a failed send failed with, a nonce clash told as one.
+ *
+ * @param error What the send failed with.
+ * @returns The message `sendFailed` holds.
+ */
+const sendFailureMessage = (error: unknown): string =>
+    isError(error, 'REPLACEMENT_UNDERPRICED')
+        ? 'The transaction sent before with this nonce is still pending.'
+        : isError(error, 'NONCE_EXPIRED')
+          ? 'This nonce is used: the transaction sent before with it may have landed.'
+          : messageOf(error);
+
+/**
  * Sends one Ethereum transaction with a signer, once: its nonce when one is
- * pinned. A revert at gas estimation is `refused`, with the contract error's
- * name; the signer or the user declining to sign is `declined`; anything
- * else is `failed`, a nonce clash told as one.
+ * pinned.
  *
  * @param signer$ The signer, once.
  * @param transaction The transaction.
- * @param errors The contract's error ABI, to name a revert.
- * @returns How the send ended, once.
+ * @returns How the send came back, once: the signer's response, or what it failed with.
  */
-export function sendTransaction$(
-    signer$: Observable<Signer>,
-    transaction: TransactionToSend,
-    errors: Interface | undefined
-): Observable<SendResult> {
+export function sendTransaction$(signer$: Observable<Signer>, transaction: TransactionToSend): Observable<SendResult> {
     const { to, data, value, nonce } = transaction;
     return signer$.pipe(
         take(1),
         switchMap((signer) => defer(() => signer.sendTransaction({ to, data, value, nonce }))),
-        map(
-            (response): SendResult => ({
-                outcome: 'sent',
-                sent: {
-                    transaction: { ...transaction, nonce: response.nonce },
-                    transactionHash: response.hash,
-                    from: response.from,
-                },
-            })
-        ),
-        catchError((error: unknown) =>
-            of<SendResult>(
-                isError(error, 'ACTION_REJECTED')
-                    ? { outcome: 'declined' }
-                    : isError(error, 'CALL_EXCEPTION')
-                      ? { outcome: 'refused', errorName: error.revert?.name ?? errorNameOf(error.data, errors) }
-                      : isError(error, 'REPLACEMENT_UNDERPRICED')
-                        ? { outcome: 'failed', error: 'The transaction sent before with this nonce is still pending.' }
-                        : isError(error, 'NONCE_EXPIRED')
-                          ? { outcome: 'failed', error: 'This nonce is used: the transaction sent before with it may have landed.' }
-                          : { outcome: 'failed', error: messageOf(error) }
-            )
-        )
+        map((response): SendResult => ({ answered: response })),
+        catchError((error: unknown) => of<SendResult>({ failed: error }))
     );
 }
 
@@ -141,7 +150,10 @@ export function sendTransaction$(
  * Starts an Ethereum transaction made for `call` and sent with a signer of
  * the app's own on each send request (`transactionOf`). It starts
  * `ready`; a send request while Ethereum's connection cannot take a call
- * moves to `notReadyToSend`. Once sent, its receipt machine follows it.
+ * moves to `notReadyToSend`. Once sent, its receipt machine follows it. A
+ * revert at gas estimation is `refused`, with the contract error's name; the
+ * signer or the user declining to sign is `declined`; anything else is
+ * `sendFailed`, a nonce clash told as one.
  *
  * @param connections The Ethereum and Solana chains, with their running connectivity machines.
  * @param signer The app's Ethereum signer, e.g. an ethers `Wallet`; it sends connected to the machine's own provider
@@ -181,25 +193,50 @@ export function createSignerTransactionMachine(
     });
     const started$ = new ReplaySubject<StartedMachine<TransactionState>>(1);
     const running$ = new ReplaySubject<RunningMachine>(1);
-    // The signer on this machine's provider, so the send takes this machine's turns.
-    const sending = sendingTransitions(
-        stateOf$(started$),
-        ({ transaction }: ResolveNodeData<typeof TransactionGraph.nodes, 'sending'>): Observable<SendOutcome> =>
+    // One send per entry into `sending`, the signer on this machine's provider, so it takes this machine's turns.
+    const sendResult$ = runOnceOnEntry$(
+        currentNode$(started$),
+        'sending',
+        ({ transaction }): Observable<SendResult> =>
             running$.pipe(
                 take(1),
                 switchMap((machine) =>
                     forCalls$(
                         connections.ethereum,
                         machine,
-                        (provider) => sendTransaction$(defer(() => of(signerOn(provider))), transaction, options.errors),
+                        (provider) => sendTransaction$(defer(() => of(signerOn(provider))), transaction),
                         transportSupport
                     )
                 ),
-                catchError((error: unknown) => of<SendResult>({ outcome: 'failed', error: messageOf(error) })),
-                map((result) => sendOutcomeOf(result, transaction))
+                catchError((error: unknown) => of<SendResult>({ failed: error }))
             )
     );
-    const machine = TransactionGraph.implement({ ...gate.transitions, ...sending })
+    const machine = TransactionGraph.implement({
+        ...gate.transitions,
+        sent: {
+            $: () => sendResult$.pipe(filter(isSent)),
+            next: ({ answered }, _dest, { transaction }) => ({
+                transaction: { ...transaction, nonce: answered.nonce },
+                transactionHash: answered.hash,
+                from: answered.from,
+            }),
+        },
+        declined: {
+            $: () => sendResult$.pipe(filter(isDeclined)),
+            next: (_declined, _dest, { transaction }) => ({ transaction }),
+        },
+        refused: {
+            $: () => sendResult$.pipe(filter(isRefused)),
+            next: ({ failed }, _dest, { transaction }) => ({
+                transaction,
+                errorName: failed.revert?.name ?? errorNameOf(failed.data, options.errors),
+            }),
+        },
+        sendFailed: {
+            $: () => sendResult$.pipe(filter(isSendFailed)),
+            next: ({ failed }, _dest, { transaction }) => ({ transaction, error: sendFailureMessage(failed) }),
+        },
+    })
         .close()
         .start('ready', undefined, { ready: { transaction: { ...call, nonce: options.nonce } } });
     started$.next(machine);
@@ -214,7 +251,9 @@ export function createSignerTransactionMachine(
  * user's wallet on each send request (`transactionOf`). It starts
  * `ready`; a send request while the wallet is not ready moves to
  * `notReadyToSend`. The wallet disconnecting while it asks ends the send in
- * `sendFailed`. Once sent, its receipt machine follows it.
+ * `sendFailed`. Once sent, its receipt machine follows it. A revert at gas
+ * estimation is `refused`, with the contract error's name; the user
+ * declining to sign is `declined`; anything else is `sendFailed`.
  *
  * @param connections The Ethereum and Solana chains, with their running connectivity machines.
  * @param call The contract, the call's data and the value.
@@ -238,10 +277,11 @@ export function createWalletTransactionMachine(
     });
     const started$ = new ReplaySubject<StartedMachine<TransactionState>>(1);
     const running$ = new ReplaySubject<RunningMachine>(1);
-    // The request to the wallet, on this machine's turns.
-    const sending = sendingTransitions(
-        stateOf$(started$),
-        ({ transaction }: ResolveNodeData<typeof TransactionGraph.nodes, 'sending'>): Observable<SendOutcome> =>
+    // One request to the wallet per entry into `sending`, on this machine's turns.
+    const sendResult$ = runOnceOnEntry$(
+        currentNode$(started$),
+        'sending',
+        ({ transaction }): Observable<SendResult> =>
             race(
                 sendTransaction$(
                     running$.pipe(
@@ -249,21 +289,42 @@ export function createWalletTransactionMachine(
                         switchMap((machine) => wallet.ready$(machine)),
                         switchMap((provider) => defer(() => provider.getSigner()))
                     ),
-                    transaction,
-                    options.errors
+                    transaction
                 ),
                 // A wallet that disconnects while it asks never answers.
                 walletUsable$.pipe(
                     filter((usable) => !usable),
                     take(1),
-                    map((): SendResult => ({
-                        outcome: 'failed',
-                        error: 'The wallet disconnected before the transaction was sent.',
-                    }))
+                    map((): SendResult => ({ failed: new Error('The wallet disconnected before the transaction was sent.') }))
                 )
-            ).pipe(map((result) => sendOutcomeOf(result, transaction)))
+            )
     );
-    const machine = TransactionGraph.implement({ ...gate.transitions, ...sending })
+    const machine = TransactionGraph.implement({
+        ...gate.transitions,
+        sent: {
+            $: () => sendResult$.pipe(filter(isSent)),
+            next: ({ answered }, _dest, { transaction }) => ({
+                transaction: { ...transaction, nonce: answered.nonce },
+                transactionHash: answered.hash,
+                from: answered.from,
+            }),
+        },
+        declined: {
+            $: () => sendResult$.pipe(filter(isDeclined)),
+            next: (_declined, _dest, { transaction }) => ({ transaction }),
+        },
+        refused: {
+            $: () => sendResult$.pipe(filter(isRefused)),
+            next: ({ failed }, _dest, { transaction }) => ({
+                transaction,
+                errorName: failed.revert?.name ?? errorNameOf(failed.data, options.errors),
+            }),
+        },
+        sendFailed: {
+            $: () => sendResult$.pipe(filter(isSendFailed)),
+            next: ({ failed }, _dest, { transaction }) => ({ transaction, error: sendFailureMessage(failed) }),
+        },
+    })
         .close()
         .start('ready', undefined, { ready: { transaction: { ...call, nonce: undefined } } });
     started$.next(machine);

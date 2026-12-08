@@ -5,7 +5,6 @@ import {
     type EthereumProvider,
     parseRpcUrl,
 } from '@nori-zk/ethereum-solana-bridge/iso-provider';
-import { atNode } from '../../../utils/machines.js';
 import {
     type GrantedSend,
     type RequestResult,
@@ -19,6 +18,7 @@ import { httpConnection } from '../../connection/transport/http/httpConnection.i
 import { type Transport } from '../../connection/transport/transport.js';
 import { chainId$ } from '../chainId.js';
 import { type NetworkMachine } from '../../connection/network.impl.js';
+import { isNode } from '@yaw-rx/ystate/selectors';
 
 /** The expected chain, the HTTP(S) RPC URL to read through, and timings. */
 export interface EthereumHttpOptions extends HealthCheckTimings {
@@ -196,10 +196,10 @@ export function ethereumHttp(
         expectedChain: expectedChainId.toString(),
         askChain: (client) => chainId$((method) => defer(() => client.send(method, []) as Promise<string>).pipe(map(BigInt))),
         networkWentOffline$: network.state$.pipe(
-            filter(atNode('offline'))
+            filter(isNode('offline'))
         ),
         networkCameOnline$: network.state$.pipe(
-            filter(atNode('online'))
+            filter(isNode('online'))
         ),
         close$,
     });

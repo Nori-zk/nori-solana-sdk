@@ -24,10 +24,11 @@ import {
     transactionFollow$,
     transactionFollowOf,
 } from '../rpc/eth/transactionFollow.js';
-import { atNode, heldAcrossMoves, withOutcome } from '../utils/machines.js';
 import { ProofRequestState } from './types.js';
 import { ProofRequestStateGraph, type ProofRequestStateNodeUnion } from './proofRequest.js';
 import { ProofRequestSnapshotGraph, type ProofRequestSnapshotState } from './proofRequestSnapshot.js';
+import { isNode } from '@yaw-rx/ystate/selectors';
+import { heldAcrossTransitions } from '@yaw-rx/ystate/operators';
 
 /** The proof request to follow: the transaction that enqueued it, and where. */
 export interface FollowedProofRequest {
@@ -51,16 +52,28 @@ type ProofRequestNodeData<TNode extends ProofRequestStateNodeUnion['node']> = Ex
     { node: TNode }
 >['data'];
 
-/**
- * Where a snapshot read takes the proof request: the transition it moves on,
- * with the data of the node it leads to.
- */
-type Arrival =
-    | { outcome: 'valueArrived'; data: ProofRequestNodeData<'current'> }
-    | { outcome: 'proven'; data: ProofRequestNodeData<'proofAvailable'> }
-    | { outcome: 'transactionReplaced'; data: ProofRequestNodeData<'transactionReplaced'> };
-
 const UNDETERMINED: UndeterminedProofRequestSnapshot = { state: ProofRequestState.Undetermined };
+
+/**
+ * Whether a snapshot read found the request proven: a committed batch covers it.
+ *
+ * @param followed The request as the read found it.
+ * @returns `true` once its proof is available.
+ */
+const isProven = (
+    followed: FollowedSnapshot
+): followed is FollowedSnapshot & { snapshot: ProofRequestNodeData<'proofAvailable'>['snapshot'] } =>
+    followed.snapshot.state === ProofRequestState.ProofAvailable;
+
+/**
+ * Whether a snapshot read found the transaction that enqueued the request
+ * replaced: it is not mined, and another transaction took its nonce.
+ *
+ * @param followed The request as the read found it.
+ * @returns `true` once it is replaced.
+ */
+const isReplaced = ({ transaction, snapshot }: FollowedSnapshot): boolean =>
+    snapshot.state === ProofRequestState.Undetermined && replaced(transaction);
 
 /**
  * Starts following one Ethereum proof request until a committed proof queue
@@ -73,7 +86,8 @@ const UNDETERMINED: UndeterminedProofRequestSnapshot = { state: ProofRequestStat
  *
  * The reads are a read machine it owns (`ProofRequestSnapshotGraph`), as the
  * clock owns its sample: the proof request moves as its read machine moves,
- * and decides itself where each snapshot read takes it (`arrivalOf`).
+ * and its own transitions decide where each snapshot read takes it
+ * (`isProven`, `isReplaced`).
  *
  * @param connections The Ethereum and Solana chains, with their running connectivity machines.
  * @param request The transaction that enqueued the request (its starting data), and the addresses.
@@ -151,24 +165,6 @@ export function createProofRequestStateMachine(
                 )
             );
 
-    /**
-     * Where a snapshot read takes the proof request: proven once a committed
-     * batch covers it; replaced while its transaction is not mined and
-     * another transaction took its nonce; otherwise the snapshot it holds.
-     *
-     * @param followed The request as the read found it.
-     * @returns The transition, and the data of the node it leads to.
-     */
-    const arrivalOf = ({ proofRequestTxHash: txHash, transaction, snapshot }: FollowedSnapshot): Arrival => {
-        if (snapshot.state === ProofRequestState.ProofAvailable) {
-            return { outcome: 'proven', data: { proofRequestTxHash: txHash, snapshot } };
-        }
-        if (snapshot.state === ProofRequestState.Undetermined && replaced(transaction)) {
-            return { outcome: 'transactionReplaced', data: { proofRequestTxHash: txHash, transaction } };
-        }
-        return { outcome: 'valueArrived', data: { proofRequestTxHash: txHash, transaction, snapshot } };
-    };
-
     // Looking the request up from the transaction that enqueued it: its starting data.
     const lookingUp = {
         proofRequestTxHash,
@@ -193,7 +189,9 @@ export function createProofRequestStateMachine(
                 : determine$(clients, followed),
         // A read that ended the proof request is not read again.
         refreshOn: (followed) =>
-            arrivalOf(followed).outcome === 'valueArrived' ? dueOn(merge(timer(pollIntervalMs), recheckTrigger$)) : dueOn(NEVER),
+            !isProven(followed) && !isReplaced(followed)
+                ? dueOn(merge(timer(pollIntervalMs), recheckTrigger$))
+                : dueOn(NEVER),
         transportSupport,
         backoff,
         start: readStart,
@@ -203,29 +201,36 @@ export function createProofRequestStateMachine(
     // the proof request stops following it.
     const moves$ = readMachineMoves$(readMachine, readStart).pipe(
         finalize(() => readMachine.close()),
-        heldAcrossMoves()
+        heldAcrossTransitions()
     );
-    // Where each snapshot read takes the proof request.
+    // The request as each snapshot read finds it: the read machine's `current` data.
     const arrived$ = moves$.pipe(
         filter((move) => movedOn(move, 'valueArrived')),
         map(({ state }) => state),
-        filter(atNode('current')),
-        map(({ data }) => arrivalOf(data))
+        filter(isNode('current')),
+        map(({ data }) => data)
     );
 
     const implemented = ProofRequestStateGraph.implement({
         ...readMachineTransitions<ProofRequestNodeData<'current'>>(moves$),
+        // Neither proven nor replaced: the snapshot the read found.
         valueArrived: {
-            $: () => withOutcome(arrived$, 'valueArrived'),
-            next: ({ data }) => data,
+            $: () =>
+                arrived$.pipe(
+                    filter(
+                        (followed): followed is FollowedSnapshot & { snapshot: ProofRequestNodeData<'current'>['snapshot'] } =>
+                            !isProven(followed) && !isReplaced(followed)
+                    )
+                ),
+            next: ({ proofRequestTxHash: txHash, transaction, snapshot }) => ({ proofRequestTxHash: txHash, transaction, snapshot }),
         },
         proven: {
-            $: () => withOutcome(arrived$, 'proven'),
-            next: ({ data }) => data,
+            $: () => arrived$.pipe(filter(isProven)),
+            next: ({ proofRequestTxHash: txHash, snapshot }) => ({ proofRequestTxHash: txHash, snapshot }),
         },
         transactionReplaced: {
-            $: () => withOutcome(arrived$, 'transactionReplaced'),
-            next: ({ data }) => data,
+            $: () => arrived$.pipe(filter(isReplaced)),
+            next: ({ proofRequestTxHash: txHash, transaction }) => ({ proofRequestTxHash: txHash, transaction }),
         },
     }).close();
 

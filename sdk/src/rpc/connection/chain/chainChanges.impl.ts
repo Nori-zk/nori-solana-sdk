@@ -26,7 +26,7 @@ import {
     timer,
 } from 'rxjs';
 import { type RunningMachine } from '@yaw-rx/ystate';
-import { dataOnEntry$, stateOf$, stateOnEntry$, type StartedMachine } from '../../../utils/machines.js';
+import { currentNode$, type StartedMachine } from '../../../utils/machines.js';
 import { messageOf } from '../../../utils/messageOf.js';
 import { MAX_BLOCK_RANGE_PER_QUERY } from '../../eth/blockRanges.js';
 import { blockNumber$ } from '../../eth/blockNumber.js';
@@ -44,6 +44,7 @@ import {
     forLogs$,
     subscriptionsOf,
 } from '../connections.js';
+import { nodeDataOnEntry$, nodeOnEntry$ } from '@yaw-rx/ystate/selectors';
 
 /** A state of the chain changes machine but `closed`. */
 type FollowingState = Exclude<ChainChangesState, { node: 'closed' }>;
@@ -135,7 +136,7 @@ export function startChainChangesMachine<TTransport extends SubscriptionTranspor
     const close$ = new Subject<void>();
     const started$ = new ReplaySubject<StartedMachine<ChainChangesState>>(1);
     const running$ = new ReplaySubject<RunningMachine>(1);
-    const state$ = stateOf$(started$);
+    const state$ = currentNode$(started$);
     const seated = seatedOn(running$);
     const transports = Object.keys(seated) as TTransport[];
     const holding = new Subscription();
@@ -263,14 +264,14 @@ export function startChainChangesMachine<TTransport extends SubscriptionTranspor
             distinctUntilChanged()
         );
 
-    const entered$ = stateOnEntry$(state$).pipe(
+    const entered$ = nodeOnEntry$(state$).pipe(
         filter((state): state is FollowingState => state.node !== 'closed')
     );
 
     const machine = ChainChangesGraph.implement({
         pushes: {
             $: () =>
-                dataOnEntry$(state$, 'subscribed').pipe(
+                nodeDataOnEntry$(state$, 'subscribed').pipe(
                     // A state's data holds the transport's name as a string: one `subscribable$` gave.
                     switchMap(({ transport }) =>
                         subscriptionOn(transport as TTransport).events$(false).pipe(
@@ -300,7 +301,7 @@ export function startChainChangesMachine<TTransport extends SubscriptionTranspor
         },
         acceptances: {
             $: () =>
-                dataOnEntry$(state$, 'subscribed').pipe(
+                nodeDataOnEntry$(state$, 'subscribed').pipe(
                     // The node having accepted it before the machine subscribed is replayed, once. Its refusal or its
                     // loss is the pushes' to act on, so this stream never ends.
                     switchMap(({ transport, acknowledged }) =>
@@ -343,7 +344,7 @@ export function startChainChangesMachine<TTransport extends SubscriptionTranspor
         },
         unsubscribable: {
             $: () =>
-                dataOnEntry$(state$, 'subscribed').pipe(
+                nodeDataOnEntry$(state$, 'subscribed').pipe(
                     switchMap(({ unsupported }) => chosen$(unsupported)),
                     filter((transport) => transport === undefined)
                 ),
@@ -356,7 +357,7 @@ export function startChainChangesMachine<TTransport extends SubscriptionTranspor
         },
         polls: {
             $: () =>
-                dataOnEntry$(state$, 'polling').pipe(
+                nodeDataOnEntry$(state$, 'polling').pipe(
                     switchMap(({ lastPolled }) =>
                         // It polls only while the chain can serve a poll, and waits in `polling` otherwise.
                         callsUsable$.pipe(

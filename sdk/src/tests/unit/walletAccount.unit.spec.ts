@@ -13,6 +13,7 @@ import {
     TARGET_A,
     TARGET_B,
     waitForNode,
+    waitForState,
 } from '../testUtils.js';
 import { type GraphState } from '../../utils/machines.js';
 
@@ -75,48 +76,47 @@ async function setUp() {
 }
 
 describe('wallet account machine', () => {
-    test('reads no account, then shares one when the user accepts', async () => {
+    test('reads no account, then shares one when the user accepts: the ask ends and the account is read again', async () => {
         const { account, close } = await setUp();
         const current = await waitForNode(account, 'current');
         expect(current.data.account).toBeUndefined();
 
-        const moves = nodesUntil(account, (state) => state.node === 'current');
+        const asked = nodesUntil(account.share, 'notAsking');
         account.shareAccount();
-        expect(await moves).toEqual(['askingToShareAccount', 'current']);
-        expect((await waitForNode(account, 'current')).data.account).toBe(TARGET_A);
+        expect(await asked).toEqual(['askingToShareAccount', 'notAsking']);
+        await waitForState(account, (state) => state.node === 'current' && state.data.account === TARGET_A);
         account.close();
         close();
     });
 
-    test('a decline waits for a fresh ask, and connecting from inside the wallet reads again', async () => {
+    test('a decline waits for a fresh ask, and connecting from inside the wallet ends it and reads again', async () => {
         const { account, answers, emit, close } = await setUp();
         answers.answer = 'decline';
         await waitForNode(account, 'current');
 
-        const declined = nodesUntil(account, 'shareDeclined');
+        const declined = nodesUntil(account.share, 'shareDeclined');
         account.shareAccount();
         expect(await declined).toEqual(['askingToShareAccount', 'shareDeclined']);
 
         answers.shared = [TARGET_B];
-        const reread = nodesUntil(account, 'current');
+        const askEnded = nodesUntil(account.share, 'notAsking');
         emit('accountsChanged', [TARGET_B]);
-        expect(await reread).toEqual(['refreshing', 'current']);
-        expect((await waitForNode(account, 'current')).data.account).toBe(TARGET_B);
+        expect(await askEnded).toEqual(['notAsking']);
+        await waitForState(account, (state) => state.node === 'current' && state.data.account === TARGET_B);
         account.close();
         close();
     });
 
-    test('any other failure goes back to current, with the error kept for logs', async () => {
+    test('any other failure ends the ask with the error kept for logs, and shares no account', async () => {
         const { account, answers, close } = await setUp();
         answers.answer = 'alreadyPending';
         await waitForNode(account, 'current');
 
-        const moves = nodesUntil(account, 'current');
+        const asked = nodesUntil(account.share, 'notAsking');
         account.shareAccount();
-        expect(await moves).toEqual(['askingToShareAccount', 'current']);
-        const current = await waitForNode(account, 'current');
-        expect(current.data.account).toBeUndefined();
-        expect(current.data.lastShareError).toContain('already pending');
+        expect(await asked).toEqual(['askingToShareAccount', 'notAsking']);
+        expect((await waitForNode(account.share, 'notAsking')).data.lastShareError).toContain('already pending');
+        expect((await waitForNode(account, 'current')).data.account).toBeUndefined();
         account.close();
         close();
     });
@@ -126,10 +126,10 @@ describe('wallet account machine', () => {
         answers.answer = 'never';
         await waitForNode(account, 'current');
 
-        const asking = nodesUntil(account, 'askingToShareAccount');
+        const asking = nodesUntil(account.share, 'askingToShareAccount');
         account.shareAccount();
         await asking;
-        const during = statesDuring(account, 200);
+        const during = statesDuring(account.share, 200);
         state$.next({ node: 'overwhelmed', data: { ratePerSecond: 5 } });
         state$.next({ node: 'overwhelmed', data: { ratePerSecond: 2 } });
 
@@ -138,15 +138,16 @@ describe('wallet account machine', () => {
         close();
     });
 
-    test('waits for the wallet, and the wallet leaving while asking waits for it again', async () => {
+    test('the wallet leaving while asking ends the ask, and the account read waits for the wallet', async () => {
         const { account, answers, state$, close } = await setUp();
         answers.answer = 'never';
         await waitForNode(account, 'current');
 
-        const asking = nodesUntil(account, 'askingToShareAccount');
+        const asking = nodesUntil(account.share, 'askingToShareAccount');
         account.shareAccount();
         await asking;
         state$.next({ node: 'waitingToRetry', data: {} });
+        await waitForNode(account.share, 'notAsking');
         const waiting = await waitForNode(account, 'waitingForConnectionWhileRefreshing');
         expect(waiting.data.waitingOn).toEqual(['ethereum.wallet']);
 

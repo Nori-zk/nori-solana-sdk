@@ -19,12 +19,14 @@ import { connectingChecks, connectionTransitions, wrongNetworkTransitions } from
 import { connectionReadyOutcomesTransitions } from '../../connectionReadyOutcomes.impl.js';
 import { type GrantedClients, grantedClients, type GrantedTransport } from './grants.js';
 import { pacedTransitions, probeFailedWhileOverwhelmed$ } from '../../pacedConnection.impl.js';
-import { dataOnEntry$, heldAcrossMoves, stateOf$, type StartedMachine } from '../../../../utils/machines.js';
+import { currentNode$, type StartedMachine } from '../../../../utils/machines.js';
 import { type HealthCheckTimings, resolveHealthCheckTimings, retryDelayMs } from '../../healthCheckTimings.js';
 import { HttpConnectionGraph, type HttpConnectionState } from './httpConnection.js';
 import { createHttpConnectionProbeMachine, urlOf } from '../../probe/probes/transports/httpProbe.impl.js';
 import { type ConnectionProbeMachine } from '../../probe/connectionProbe.impl.js';
 import { transportFailureCheckStarted$ } from '../../probe/connectionProbeOutcomes.js';
+import { nodeDataOnEntry$ } from '@yaw-rx/ystate/selectors';
+import { heldAcrossTransitions } from '@yaw-rx/ystate/operators';
 
 /** Everything outside the graph that an HTTP connection reacts to. */
 export interface HttpConnectionEnvironment<TClient> extends HealthCheckTimings {
@@ -44,7 +46,7 @@ export interface HttpConnectionEnvironment<TClient> extends HealthCheckTimings {
     granted: GrantedClients<TClient>;
     /** The owner is closing the connection. */
     close$: Observable<unknown>;
-    /** The running machine's states, from `stateOf$`. */
+    /** The running machine's states, from `currentNode$`. */
     connection$: Observable<HttpConnectionState>;
 }
 
@@ -78,7 +80,7 @@ export function createHttpConnectionMachine<TClient>(environment: HttpConnection
                       startWith(0)
                   )
         ),
-        heldAcrossMoves<number>({ replayLatest: true })
+        heldAcrossTransitions<number>({ replayLatest: true })
     );
 
     // On each entry into `connecting`, the probe forced and then the chain checked, of the URL chosen by how many
@@ -103,10 +105,11 @@ export function createHttpConnectionMachine<TClient>(environment: HttpConnection
             state$: environment.connection$,
             carry: () => ({}),
         }),
-        ...wrongNetworkTransitions<object>({ chainChecked$, carry: () => ({}) }),
+        ...wrongNetworkTransitions<object>({ chainChecked$, expectedChain, carry: () => ({}) }),
         ...connectionTransitions<object>({
             probeChecked$,
             chainChecked$,
+            expectedChain,
             readFailed$: merge(
                 transportFailureCheckStarted$(connectionProbe),
                 probeFailedWhileOverwhelmed$(connectionProbe, environment.connection$)
@@ -120,7 +123,7 @@ export function createHttpConnectionMachine<TClient>(environment: HttpConnection
         }),
         recheckDue: {
             $: () =>
-                dataOnEntry$<HttpConnectionState, 'wrongNetwork'>(environment.connection$, 'wrongNetwork').pipe(
+                nodeDataOnEntry$<HttpConnectionState, 'wrongNetwork'>(environment.connection$, 'wrongNetwork').pipe(
                     switchMap(({ failedChecks }) => timer(retryDelayMs(failedChecks, timings)))
                 ),
             next: (_due, _dest, source) => ({ failedChecks: source.failedChecks }),
@@ -158,7 +161,7 @@ export function httpConnection<TClient>(
     const started$ = new ReplaySubject<StartedMachine<HttpConnectionState>>(1);
     const machine$ = new ReplaySubject<RunningMachine>(1);
     const granted = grantedClients(environment.transport, environment.quietSecondsToLift);
-    const connection$ = stateOf$(started$);
+    const connection$ = currentNode$(started$);
     const timings = resolveHealthCheckTimings(environment);
 
     // An RPC URL asked for its chain, on the connection's own turns; each request times out from when it is sent.

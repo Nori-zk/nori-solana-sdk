@@ -10,15 +10,20 @@ export type TransportName =
     | 'solana.wallet'
     | 'nori.websocket';
 
-/** A transport's state when it was asked for: a node of its machine, or not configured. */
-export interface TransportState {
-    transport: TransportName;
-    state: GraphState;
-}
+/**
+ * A transport tried for a request, and why it did not serve it. A configured
+ * transport has a machine: the node it was at, and, when it served but the
+ * request sent through it got no response, that request's error
+ * (`noResponse`). A transport the app did not configure has no machine
+ * (`notConfigured`).
+ */
+export type TransportState =
+    | { transport: TransportName; state: GraphState; noResponse?: string }
+    | { transport: TransportName; notConfigured: true };
 
 /**
  * Thrown when no transport that could serve a request is ready; carries
- * every transport tried and the state it was in.
+ * every transport tried and why it did not serve it.
  */
 export class ConnectionNotReadyError extends Error {
     constructor(readonly notReady: TransportState[]) {
@@ -26,7 +31,13 @@ export class ConnectionNotReadyError extends Error {
             notReady.length === 0
                 ? 'No transport is configured for this request.'
                 : `No transport is ready: ${notReady
-                      .map(({ transport, state }) => `${transport} is ${state.node}`)
+                      .map((tried) =>
+                          'notConfigured' in tried
+                              ? `${tried.transport} is not configured`
+                              : tried.noResponse === undefined
+                                ? `${tried.transport} is ${tried.state.node}`
+                                : `${tried.transport} is ${tried.state.node} but got no response: ${tried.noResponse}`
+                      )
                       .join(', ')}.`
         );
         this.name = 'ConnectionNotReadyError';

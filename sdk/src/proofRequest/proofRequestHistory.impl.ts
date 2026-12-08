@@ -12,9 +12,10 @@ import {
     readMachineTransitions,
     startReadThroughConnectionsMachine,
 } from '../rpc/connection/operations/readThroughConnections.impl.js';
-import { atNode, heldAcrossMoves, withOutcome } from '../utils/machines.js';
 import { ProofRequestHistoryGraph } from './proofRequestHistory.js';
 import { ProofRequestHistoryPagesGraph } from './proofRequestHistoryPages.js';
+import { isNode } from '@yaw-rx/ystate/selectors';
+import { heldAcrossTransitions } from '@yaw-rx/ystate/operators';
 
 /** The submitting address, block range, order and page size of a paged history. */
 export type ProofRequestHistoryQuery = Omit<
@@ -25,28 +26,8 @@ export type ProofRequestHistoryQuery = Omit<
 /** The requests loaded so far, and where the next page starts (none once the block range is exhausted). */
 type LoadedRequests = ResolveNodeData<typeof ProofRequestHistoryGraph.nodes, 'current'>;
 
-/**
- * Where a page read takes the history: the transition it moves on, with the
- * data of the node it leads to.
- */
-type Arrival =
-    | { outcome: 'valueArrived'; data: LoadedRequests }
-    | { outcome: 'lastPageArrived'; data: ResolveNodeData<typeof ProofRequestHistoryGraph.nodes, 'allLoaded'> };
-
 /** The page that exhausts the block range leaves no cursor. */
 const lastPage = ({ cursor }: LoadedRequests) => cursor === undefined;
-
-/**
- * Where a page read takes the history: `allLoaded` once the page was the
- * last, otherwise the requests loaded so far.
- *
- * @param loaded The requests loaded so far, with the page read.
- * @returns The transition, and the data of the node it leads to.
- */
-const arrivalOf = (loaded: LoadedRequests): Arrival =>
-    lastPage(loaded)
-        ? { outcome: 'lastPageArrived', data: { target: loaded.target, loaded: loaded.loaded } }
-        : { outcome: 'valueArrived', data: loaded };
 
 /**
  * Starts a paged history of a submitting address's proof requests, reading
@@ -55,7 +36,8 @@ const arrivalOf = (loaded: LoadedRequests): Arrival =>
  *
  * The page reads are a read machine it owns (`ProofRequestHistoryPagesGraph`),
  * as the clock owns its sample: the history moves as its read machine moves,
- * and decides itself whether each page read was the last (`arrivalOf`).
+ * and its own transitions decide whether each page read was the last
+ * (`lastPage`).
  *
  * @param connections The Ethereum and Solana chains, with their running connectivity machines.
  * @param addresses The queue and program addresses.
@@ -105,25 +87,27 @@ export function createProofRequestHistoryMachine(
     // history stops following it.
     const moves$ = readMachineMoves$(readMachine, { node: 'loading', data: start }).pipe(
         finalize(() => readMachine.close()),
-        heldAcrossMoves()
+        heldAcrossTransitions()
     );
-    // Where each page read takes the history.
+    // The requests loaded so far as each page read finds them: the read machine's `current` data.
     const arrived$ = moves$.pipe(
         filter((move) => movedOn(move, 'valueArrived')),
         map(({ state }) => state),
-        filter(atNode('current')),
-        map(({ data }) => arrivalOf(data))
+        filter(isNode('current')),
+        map(({ data }): LoadedRequests => data)
     );
 
     const machine = ProofRequestHistoryGraph.implement({
         ...readMachineTransitions<LoadedRequests>(moves$),
+        // A page that was not the last: the requests loaded so far.
         valueArrived: {
-            $: () => withOutcome(arrived$, 'valueArrived'),
-            next: ({ data }) => data,
+            $: () => arrived$.pipe(filter((loaded) => !lastPage(loaded))),
+            next: (loaded) => loaded,
         },
+        // The last page: every request loaded.
         lastPageArrived: {
-            $: () => withOutcome(arrived$, 'lastPageArrived'),
-            next: ({ data }) => data,
+            $: () => arrived$.pipe(filter(lastPage)),
+            next: ({ target, loaded }) => ({ target, loaded }),
         },
     })
         .close()

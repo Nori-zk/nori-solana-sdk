@@ -1,7 +1,5 @@
 export {
-    atNode,
-    dataOnEntry$,
-    stateOf$,
+    currentNode$,
     type AsNodeData,
     type GraphState,
     type StartedMachine,

@@ -14,9 +14,10 @@ import {
     takeUntil,
     takeWhile,
 } from 'rxjs';
-import { atNode, type GraphState, requestOnEntry$ } from '../../../utils/machines.js';
+import { type GraphState } from '../../../utils/machines.js';
 import { messageOf } from '../../../utils/messageOf.js';
 import { type ConnectionProbeMachine } from '../probe/connectionProbe.impl.js';
+import { isNode, runOnceOnEntry$ } from '@yaw-rx/ystate/selectors';
 
 /** The chain of the RPC URL or wallet a connection is on, or why it could not be asked: what its chain subject holds. */
 export type ChainOn = { url: string; chain: string } | { url: string; error: string };
@@ -26,12 +27,6 @@ export type ChainOn = { url: string; chain: string } | { url: string; error: str
  * another RPC URL or wallet there is no value until that one answers.
  */
 export type ConnectionChain = Observable<ChainOn>;
-
-/** What a connection's chain check found against the expected chain. */
-export type ChainCheckOutcome =
-    | { outcome: 'onExpectedNetwork'; url: string; checkedAt: number }
-    | { outcome: 'onOtherNetwork'; url: string; found: string; expected: string }
-    | { outcome: 'failed'; url: string; error: string };
 
 /**
  * The chain of what a connection is on now, once it has one.
@@ -58,7 +53,7 @@ export const chainChanges$ = (chain$: ConnectionChain): Observable<ChainOn> => c
  * @returns Each change, per entry into `node`.
  */
 export const chainChangesIn$ = (state$: Observable<GraphState>, node: string, chain$: ConnectionChain): Observable<ChainOn> =>
-    requestOnEntry$(state$, node, () => chainChanges$(chain$));
+    runOnceOnEntry$(state$, node, () => chainChanges$(chain$));
 
 /**
  * Whether a chain subject's value is the expected chain.
@@ -108,7 +103,7 @@ export const chainOfRpcUrl$ = (
     ask: (url: string) => Observable<string>
 ): Observable<ChainOn> =>
     probe.state$.pipe(
-        filter(atNode('connected')),
+        filter(isNode('connected')),
         concatMap(() => askedChain$(ask, url)),
         takeWhile((on) => 'error' in on, true)
     );
@@ -140,22 +135,3 @@ export const chainPerAttempt = <TAttempt>(
         changes$: chainOfEachAttempt$.pipe(switchMap((chainOfThisAttempt$) => chainOfThisAttempt$.pipe(skip(1)))),
     };
 };
-
-/**
- * The chain check now: the chain of what the connection is on, once known, against the expected chain.
- *
- * @param chain$ The connection's chain.
- * @param expectedChain The chain the connection should be on.
- * @returns What the check found, once.
- */
-export const chainCheck$ = (chain$: ConnectionChain, expectedChain: string): Observable<ChainCheckOutcome> =>
-    currentChain$(chain$).pipe(
-        map(
-            (on): ChainCheckOutcome =>
-                'error' in on
-                    ? { outcome: 'failed', url: on.url, error: on.error }
-                    : on.chain !== expectedChain
-                      ? { outcome: 'onOtherNetwork', url: on.url, found: on.chain, expected: expectedChain }
-                      : { outcome: 'onExpectedNetwork', url: on.url, checkedAt: Date.now() }
-        )
-    );

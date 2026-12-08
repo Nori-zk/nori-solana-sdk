@@ -24,7 +24,7 @@ import {
     shareReplay,
     startWith,
     Subject,
-    Subscription,
+    type Subscription,
     switchMap,
     take,
     takeUntil,
@@ -245,7 +245,7 @@ export class ReconnectingWebSocketSubject<T> extends Subject<T> {
 
     /**
      * @param config The socket's configuration, the heartbeat and the timings.
-     * @param connection$ The connection machine's states, from `stateOf$`.
+     * @param connection$ The connection machine's states, from `currentNode$`.
      */
     constructor(config: ReconnectingWebSocketConfig<T>, connection$: Observable<GraphState>) {
         super();

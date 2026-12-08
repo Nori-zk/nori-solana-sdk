@@ -1,8 +1,9 @@
 import { filter, type Observable, switchMap, take } from 'rxjs';
-import { dataOnEntry$, type GraphState, requestOnEntry$ } from '../../utils/machines.js';
+import { type GraphState } from '../../utils/machines.js';
 import { type ConnectionLoad, type GrantedClients } from './transport/http/grants.js';
 import { type ConnectionProbeMachine } from './probe/connectionProbe.impl.js';
 import { nextCheckEnded$ } from './probe/connectionProbeOutcomes.js';
+import { nodeDataOnEntry$, runOnceOnEntry$ } from '@yaw-rx/ystate/selectors';
 
 /**
  * The probe failing its next check after each entry into `overwhelmed`: the endpoint stopped answering while the
@@ -17,13 +18,13 @@ export const probeFailedWhileOverwhelmed$ = (
     probe: Pick<ConnectionProbeMachine, 'state$'>,
     state$: Observable<GraphState>
 ): Observable<unknown> =>
-    requestOnEntry$(state$, 'overwhelmed', () => nextCheckEnded$(probe)).pipe(filter(({ node }) => node === 'disconnected'));
+    runOnceOnEntry$(state$, 'overwhelmed', () => nextCheckEnded$(probe)).pipe(filter(({ node }) => node === 'disconnected'));
 
 /** What the transitions of a graph spreading `pacedOf` react to. */
 export interface PacedTransitionsOptions<TServing extends object> {
     /** The connection's clients over its grants, whose count and rate it follows. */
     granted: GrantedClients<unknown>;
-    /** The machine's states, from `stateOf$`. */
+    /** The machine's states, from `currentNode$`. */
     state$: Observable<GraphState>;
     /** The endpoint a serving node serves, whose grants it follows (default: its `url`). */
     endpointOf?: (serving: TServing) => string;
@@ -48,7 +49,7 @@ export function pacedTransitions<TServing extends object>(options: PacedTransiti
         // The grants limit the rate once the endpoint turns requests away for too many.
         overwhelmed: {
             $: (): Observable<ConnectionLoad> =>
-                dataOnEntry$(state$, 'ready').pipe(
+                nodeDataOnEntry$(state$, 'ready').pipe(
                     switchMap((data) =>
                         granted
                             .loadOf(endpointOf(data as TServing))
@@ -63,7 +64,7 @@ export function pacedTransitions<TServing extends object>(options: PacedTransiti
         // Each new limit, against the one the node holds, so entering it again does not fire it again.
         rateChanged: {
             $: (): Observable<number> =>
-                dataOnEntry$(state$, 'overwhelmed').pipe(
+                nodeDataOnEntry$(state$, 'overwhelmed').pipe(
                     switchMap((data) =>
                         granted.rateOf(endpointOf(data as TServing)).pipe(
                             filter((rate) => rate !== Infinity && rate !== (data as Overwhelmed).ratePerSecond),
@@ -75,7 +76,7 @@ export function pacedTransitions<TServing extends object>(options: PacedTransiti
         },
         relieved: {
             $: (): Observable<ConnectionLoad> =>
-                dataOnEntry$(state$, 'overwhelmed').pipe(
+                nodeDataOnEntry$(state$, 'overwhelmed').pipe(
                     switchMap((data) =>
                         granted
                             .loadOf(endpointOf(data as TServing))

@@ -18,23 +18,20 @@ import {
     signature as signatureOf,
     signTransactionMessageWithSigners,
     SOLANA_ERROR__JSON_RPC__SERVER_ERROR_SEND_TRANSACTION_PREFLIGHT_FAILURE,
+    type SolanaError,
     type TransactionSigner,
 } from '@solana/kit';
 import { catchError, defer, filter, map, type Observable, of, race, ReplaySubject, switchMap, take, throwError } from 'rxjs';
 import { checkTransportSupport } from '../../../../proofRequest/connectedRead.js';
 import { type ChainConnections } from '../../connections.js';
-import { atNode, type RequestOutcome, type StartedMachine, stateOf$ } from '../../../../utils/machines.js';
+import { type StartedMachine, currentNode$ } from '../../../../utils/machines.js';
 import { messageOf } from '../../../../utils/messageOf.js';
 import { requestErrorCode, USER_REJECTED_REQUEST } from '../../../eth/eip1193.js';
-import {
-    type ProgramErrorNames,
-    type ProgramRefusal,
-    refusalOf,
-    TOKEN_PROGRAM_ERROR_NAMES,
-} from '../../../solana/programErrors.js';
+import { refusalOf, TOKEN_PROGRAM_ERROR_NAMES } from '../../../solana/programErrors.js';
 import { solanaRpcRead$ } from '../../../solana/solanaRpcRead.js';
 import { ConnectionNotReadyError } from '../../connectionNotReady.js';
 import { forSolana$, type Solana, solanaCallsUsable$, solanaWalletUsable$ } from '../../connections.js';
+import { type RequestResult } from '../../transport/http/grants.js';
 import {
     type InstructionToSend,
     instructionsToSendOf,
@@ -45,7 +42,8 @@ import {
     createSolanaTransactionReceiptMachine,
     type SolanaTransactionReceiptMachineOptions,
 } from './solanaTransactionReceipt.impl.js';
-import { sendingTransitions, transactionTransitions, withTransactionControls } from './transactionOf.impl.js';
+import { transactionTransitions, withTransactionControls } from './transactionOf.impl.js';
+import { isNode, runOnceOnEntry$ } from '@yaw-rx/ystate/selectors';
 
 /** A sent Solana transaction: what `sent` holds. */
 export type SentSolanaTransaction = ResolveNodeData<typeof SolanaTransactionGraph.nodes, 'sent'>;
@@ -57,6 +55,15 @@ export type SentSolanaTransaction = ResolveNodeData<typeof SolanaTransactionGrap
  * their signature trigger; the send goes through what sends it.
  */
 export type SolanaTransactionMachineOptions = Omit<SolanaTransactionReceiptMachineOptions, 'instructions'>;
+
+/** A sent transaction's signature, and the last block height its blockhash is valid at. */
+type SentSignature = Pick<SentSolanaTransaction, 'signature' | 'lastValidBlockHeight'>;
+
+/** How one send came back: the sent transaction's signature, or what it failed with. */
+type SendResult = RequestResult<SentSignature>;
+
+/** A preflight simulation the program failed. */
+type PreflightFailure = SolanaError<typeof SOLANA_ERROR__JSON_RPC__SERVER_ERROR_SEND_TRANSACTION_PREFLIGHT_FAILURE>;
 
 /**
  * The instructions to send, for the signer that signs them: each account
@@ -77,16 +84,6 @@ const instructionsOf = (instructions: InstructionToSend[], signer: TransactionSi
         data: getBase64Encoder().encode(data),
     }));
 
-/** How one send ended: sent, with what `sent` holds; or why it was not. */
-export type SolanaSendResult =
-    | { outcome: 'sent'; sent: SentSolanaTransaction }
-    | { outcome: 'declined' }
-    | ({ outcome: 'refused'; logs: string[] } & ProgramRefusal)
-    | { outcome: 'failed'; error: string };
-
-/** How one send ended: the edge out of `sending` it takes, with that node's data. */
-type SendOutcome = RequestOutcome<typeof SolanaTransactionGraph, 'sent' | 'declined' | 'refused' | 'failedToSend'>;
-
 /** What a Solana transaction machine is made for, which each of its nodes holds. */
 type MadeFor = { instructions: InstructionToSend[] };
 
@@ -98,56 +95,68 @@ type MadeFor = { instructions: InstructionToSend[] };
  */
 const sent$ = (machine: StartedMachine<SolanaTransactionState>): Observable<SentSolanaTransaction> =>
     machine.state$.pipe(
-        filter(atNode('sent')),
+        filter(isNode('sent')),
         map(({ data }) => data)
     );
 
 /**
- * The edge out of `sending` a send's result takes, with that node's data.
+ * Whether a send was sent: a signed transaction went out, answered or not.
  *
- * @param result How the send ended.
- * @param instructions The instructions it sent.
- * @returns The transition and its data.
+ * @param result How the send came back.
+ * @returns `true` when it was sent.
  */
-const sendOutcomeOf = (result: SolanaSendResult, instructions: InstructionToSend[]): SendOutcome => {
-    if (result.outcome === 'sent') return { transition: 'sent', data: result.sent };
-    if (result.outcome === 'declined') return { transition: 'declined', data: { instructions } };
-    if (result.outcome === 'refused') {
-        const { outcome: _refused, ...refusal } = result;
-        return { transition: 'refused', data: { instructions, ...refusal } };
-    }
-    return { transition: 'sendFailed', data: { instructions, error: result.error } };
-};
+const isSent = (result: SendResult): result is { answered: SentSignature } => 'answered' in result;
+
+/**
+ * Whether the signer or the user declined to sign.
+ *
+ * @param result How the send came back.
+ * @returns `true` when it was declined.
+ */
+const isDeclined = (result: SendResult): result is { failed: unknown } =>
+    'failed' in result && requestErrorCode(result.failed) === USER_REJECTED_REQUEST;
+
+/**
+ * Whether the program refused it: a preflight simulation it failed.
+ *
+ * @param result How the send came back.
+ * @returns `true` when it was refused.
+ */
+const isRefused = (result: SendResult): result is { failed: PreflightFailure } =>
+    'failed' in result && isSolanaError(result.failed, SOLANA_ERROR__JSON_RPC__SERVER_ERROR_SEND_TRANSACTION_PREFLIGHT_FAILURE);
+
+/**
+ * Whether the send failed in any other way.
+ *
+ * @param result How the send came back.
+ * @returns `true` when it failed, neither declined nor refused.
+ */
+const isSendFailed = (result: SendResult): result is { failed: unknown } =>
+    'failed' in result && !isDeclined(result) && !isRefused(result);
 
 /**
  * Sends one Solana transaction, once: its instructions with a recent
  * blockhash, signed and fee-paid by `signer`. A signer that sends (a
  * wallet) sends it itself; any other signs it, and it is sent through
- * Solana's connection. A preflight simulation the program fails is
- * `refused`, with the program's error; the signer or the user declining to
- * sign is `declined`; a signed transaction whose send got no answer is
- * `sent`, as it may have landed, and its receipt tells; anything else is
- * `failed`.
+ * Solana's connection. A signed transaction whose send got no answer counts
+ * as sent, as it may have landed, and its receipt tells.
  *
  * @param solana The Solana chain.
  * @param subscriber The machine sending it, whose turns its requests take.
  * @param signer The signer that pays the fee and signs.
  * @param instructions The instructions.
- * @param errorNames The programs' custom error names.
- * @returns How the send ended, once.
+ * @returns How the send came back, once: the sent transaction's signature, or what it failed with.
  */
 export function sendSolanaTransaction$(
     solana: Solana,
     subscriber: RunningMachine,
     signer: TransactionSigner,
-    instructions: InstructionToSend[],
-    errorNames: ProgramErrorNames
-): Observable<SolanaSendResult> {
+    instructions: InstructionToSend[]
+): Observable<SendResult> {
     const sentWith =
         (lastValidBlockHeight: bigint) =>
-        (signature: string): SolanaSendResult => ({
-            outcome: 'sent',
-            sent: { instructions, signature, lastValidBlockHeight: Number(lastValidBlockHeight) },
+        (signature: string): SendResult => ({
+            answered: { signature, lastValidBlockHeight: Number(lastValidBlockHeight) },
         });
     return forSolana$(solana, subscriber, (rpc) =>
         solanaRpcRead$(
@@ -192,28 +201,8 @@ export function sendSolanaTransaction$(
                 )
             );
         }),
-        catchError((error: unknown) => of(sendResultOf(error, instructions, errorNames)))
+        catchError((error: unknown) => of<SendResult>({ failed: error }))
     );
-}
-
-/**
- * Why a send did not send: the signer or the user declined, the program
- * refused it in preflight, or it failed.
- *
- * @param error What the send raised.
- * @param instructions The transaction's instructions.
- * @param errorNames The programs' custom error names.
- * @returns How the send ended.
- */
-function sendResultOf(error: unknown, instructions: InstructionToSend[], errorNames: ProgramErrorNames): SolanaSendResult {
-    if (requestErrorCode(error) === USER_REJECTED_REQUEST) return { outcome: 'declined' };
-    if (isSolanaError(error, SOLANA_ERROR__JSON_RPC__SERVER_ERROR_SEND_TRANSACTION_PREFLIGHT_FAILURE))
-        return {
-            outcome: 'refused',
-            ...refusalOf(error.cause, instructions, errorNames),
-            logs: [...(error.context.logs ?? [])],
-        };
-    return { outcome: 'failed', error: messageOf(error) };
 }
 
 /**
@@ -221,7 +210,9 @@ function sendResultOf(error: unknown, instructions: InstructionToSend[], errorNa
  * by a signer of the app's own and sent on each send request
  * (`transactionOf`). It starts `ready`; a send request while
  * Solana's connection cannot take a call moves to `notReadyToSend`. Once
- * sent, its receipt machine follows it.
+ * sent, its receipt machine follows it. A preflight simulation the program
+ * fails is `refused`, with the program's error; the signer declining to sign
+ * is `declined`; anything else is `sendFailed`.
  *
  * @param connections The Ethereum and Solana chains, with their running connectivity machines.
  * @param signer The app's signer, e.g. from `createKeyPairSignerFromBytes`; it signs every account at its address.
@@ -246,17 +237,39 @@ export function createSolanaSignerTransactionMachine(
     });
     const started$ = new ReplaySubject<StartedMachine<SolanaTransactionState>>(1);
     const running$ = new ReplaySubject<RunningMachine>(1);
-    // The send, on this machine's turns.
-    const sending = sendingTransitions(
-        stateOf$(started$),
-        ({ instructions }: ResolveNodeData<typeof SolanaTransactionGraph.nodes, 'sending'>): Observable<SendOutcome> =>
+    // One send per entry into `sending`, on this machine's turns.
+    const sendResult$ = runOnceOnEntry$(
+        currentNode$(started$),
+        'sending',
+        ({ instructions }): Observable<SendResult> =>
             running$.pipe(
                 take(1),
-                switchMap((machine) => sendSolanaTransaction$(connections.solana, machine, signer, instructions, errorNames)),
-                map((result) => sendOutcomeOf(result, instructions))
+                switchMap((machine) => sendSolanaTransaction$(connections.solana, machine, signer, instructions))
             )
     );
-    const machine = SolanaTransactionGraph.implement({ ...gate.transitions, ...sending })
+    const machine = SolanaTransactionGraph.implement({
+        ...gate.transitions,
+        sent: {
+            $: () => sendResult$.pipe(filter(isSent)),
+            next: ({ answered }, _dest, { instructions }) => ({ instructions, ...answered }),
+        },
+        declined: {
+            $: () => sendResult$.pipe(filter(isDeclined)),
+            next: (_declined, _dest, { instructions }) => ({ instructions }),
+        },
+        refused: {
+            $: () => sendResult$.pipe(filter(isRefused)),
+            next: ({ failed }, _dest, { instructions }) => ({
+                instructions,
+                ...refusalOf(failed.cause, instructions, errorNames),
+                logs: [...(failed.context.logs ?? [])],
+            }),
+        },
+        sendFailed: {
+            $: () => sendResult$.pipe(filter(isSendFailed)),
+            next: ({ failed }, _dest, { instructions }) => ({ instructions, error: messageOf(failed) }),
+        },
+    })
         .close()
         .start('ready', undefined, { ready: { instructions: instructionsToSendOf(instructions) } });
     started$.next(machine);
@@ -275,7 +288,9 @@ export function createSolanaSignerTransactionMachine(
  * (`transactionOf`). It starts `ready`; a send request while the
  * wallet is not ready moves to `notReadyToSend`. The wallet disconnecting
  * while it asks ends the send in `sendFailed`. Once sent, its receipt
- * machine follows it.
+ * machine follows it. A preflight simulation the program fails is `refused`,
+ * with the program's error; the user declining to sign is `declined`;
+ * anything else is `sendFailed`.
  *
  * @param connections The Ethereum and Solana chains, with their running connectivity machines.
  * @param instructions The instructions, e.g. from `mintCall$`; the wallet's account signs every account at its address.
@@ -299,34 +314,54 @@ export function createSolanaWalletTransactionMachine(
     });
     const started$ = new ReplaySubject<StartedMachine<SolanaTransactionState>>(1);
     const running$ = new ReplaySubject<RunningMachine>(1);
-    // The request to the wallet, on this machine's turns.
-    const sending = sendingTransitions(
-        stateOf$(started$),
-        ({ instructions }: ResolveNodeData<typeof SolanaTransactionGraph.nodes, 'sending'>): Observable<SendOutcome> =>
+    // One request to the wallet per entry into `sending`, on this machine's turns.
+    const sendResult$ = runOnceOnEntry$(
+        currentNode$(started$),
+        'sending',
+        ({ instructions }): Observable<SendResult> =>
             race(
                 running$.pipe(
                     take(1),
                     switchMap((machine) =>
                         connections.solana.wallet.ready$(machine).pipe(
                             take(1),
-                            switchMap((signer) => sendSolanaTransaction$(connections.solana, machine, signer, instructions, errorNames))
+                            switchMap((signer) => sendSolanaTransaction$(connections.solana, machine, signer, instructions))
                         )
                     ),
                     // The wallet stopped being ready between the gate and the request.
-                    catchError((error: unknown) => of<SolanaSendResult>({ outcome: 'failed', error: messageOf(error) }))
+                    catchError((error: unknown) => of<SendResult>({ failed: error }))
                 ),
                 // A wallet that disconnects while it asks never answers.
                 walletUsable$.pipe(
                     filter((usable) => !usable),
                     take(1),
-                    map((): SolanaSendResult => ({
-                        outcome: 'failed',
-                        error: 'The wallet disconnected before the transaction was sent.',
-                    }))
+                    map((): SendResult => ({ failed: new Error('The wallet disconnected before the transaction was sent.') }))
                 )
-            ).pipe(map((result) => sendOutcomeOf(result, instructions)))
+            )
     );
-    const machine = SolanaTransactionGraph.implement({ ...gate.transitions, ...sending })
+    const machine = SolanaTransactionGraph.implement({
+        ...gate.transitions,
+        sent: {
+            $: () => sendResult$.pipe(filter(isSent)),
+            next: ({ answered }, _dest, { instructions }) => ({ instructions, ...answered }),
+        },
+        declined: {
+            $: () => sendResult$.pipe(filter(isDeclined)),
+            next: (_declined, _dest, { instructions }) => ({ instructions }),
+        },
+        refused: {
+            $: () => sendResult$.pipe(filter(isRefused)),
+            next: ({ failed }, _dest, { instructions }) => ({
+                instructions,
+                ...refusalOf(failed.cause, instructions, errorNames),
+                logs: [...(failed.context.logs ?? [])],
+            }),
+        },
+        sendFailed: {
+            $: () => sendResult$.pipe(filter(isSendFailed)),
+            next: ({ failed }, _dest, { instructions }) => ({ instructions, error: messageOf(failed) }),
+        },
+    })
         .close()
         .start('ready', undefined, { ready: { instructions: instructionsToSendOf(instructions) } });
     started$.next(machine);

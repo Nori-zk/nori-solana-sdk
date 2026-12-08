@@ -8,7 +8,6 @@ import {
 } from '@solana/kit';
 import { defer, filter, finalize, from, type Observable, Subject } from 'rxjs';
 import { SOLANA_NETWORKS } from '../../../chains/solana.const.js';
-import { atNode } from '../../../utils/machines.js';
 import {
     type GrantedSend,
     type RequestResult,
@@ -22,6 +21,7 @@ import { type Transport } from '../../connection/transport/transport.js';
 import { type NetworkMachine } from '../../connection/network.impl.js';
 import { SolanaRpcTransportError } from '../errors.js';
 import { solanaRpcRead$ } from '../solanaRpcRead.js';
+import { isNode } from '@yaw-rx/ystate/selectors';
 
 /** The public Solana clusters, their public RPC endpoints and genesis hashes. */
 export const PUBLIC_SOLANA_CLUSTERS = {
@@ -244,8 +244,8 @@ export function solanaHttp(options: SolanaHttpOptions, network: NetworkMachine) 
         },
         expectedChain: expectedGenesisHash,
         askChain: genesisHash$,
-        networkWentOffline$: network.state$.pipe(filter(atNode('offline'))),
-        networkCameOnline$: network.state$.pipe(filter(atNode('online'))),
+        networkWentOffline$: network.state$.pipe(filter(isNode('offline'))),
+        networkCameOnline$: network.state$.pipe(filter(isNode('online'))),
         close$,
     });
 

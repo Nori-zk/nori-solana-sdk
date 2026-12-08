@@ -1,4 +1,4 @@
-import { type ResolveNodeData } from '@yaw-rx/ystate';
+import { runOnceOnEntry$ } from '@yaw-rx/ystate/selectors';
 import { address, getTransactionEncoder, signatureBytes, type TransactionSendingSigner } from '@solana/kit';
 import {
     catchError,
@@ -7,6 +7,7 @@ import {
     EMPTY,
     filter,
     map,
+    merge,
     Observable,
     of,
     ReplaySubject,
@@ -18,7 +19,8 @@ import {
     timer,
 } from 'rxjs';
 import { messageOf } from '../../../../utils/messageOf.js';
-import { type RequestOutcome, requestOutcomes, stateOf$, type StartedMachine } from '../../../../utils/machines.js';
+import { currentNode$, type StartedMachine } from '../../../../utils/machines.js';
+import { type RequestResult } from '../../../connection/transport/http/grants.js';
 import { requestErrorCode, USER_REJECTED_REQUEST } from '../../../eth/eip1193.js';
 import { browserWindow } from '../../../eth/transport/wallet/ethereumWallet.impl.js';
 import { SolanaWalletGraph, type SolanaWalletInfo, type SolanaWalletState } from './solanaWallet.js';
@@ -158,14 +160,11 @@ export interface SolanaWalletOptions {
     walletEvents?: EventTarget;
 }
 
-/** How the silent connect ended: the edge out of `connecting` it takes, with that node's data. */
-type ConnectingOutcome = RequestOutcome<
-    typeof SolanaWalletGraph,
-    'alreadyConnected' | 'notYetConnected' | 'walletFoundUnsupported'
->;
+/** What one entry into `connecting` found: the wallet as it registered, and the accounts it shares without asking. */
+type ConnectingResult = { standard: StandardWallet | undefined; accounts: readonly StandardWalletAccount[] };
 
-/** How a request to connect ended: the edge out of `askingToConnect` it takes, with that node's data. */
-type ConnectOutcome = RequestOutcome<typeof SolanaWalletGraph, 'connected' | 'userDeclinedConnect' | 'connectFailed'>;
+/** How one request to connect came back: the accounts the wallet shares, or what it failed with. */
+type ConnectResult = RequestResult<readonly StandardWalletAccount[]>;
 
 /**
  * Opens the user's Solana wallet and runs its machine: finds the user's
@@ -189,7 +188,7 @@ export function solanaWallet(options: SolanaWalletOptions) {
     const disconnect$ = new Subject<void>();
     const close$ = new Subject<void>();
     const started$ = new ReplaySubject<StartedMachine<SolanaWalletState>>(1);
-    const state$ = stateOf$(started$);
+    const state$ = currentNode$(started$);
 
     // Every wallet that has registered itself, by name, and each one as it does.
     const wallets = new Map<string, StandardWallet>();
@@ -218,24 +217,33 @@ export function solanaWallet(options: SolanaWalletOptions) {
     // An account serving the chain, from those the wallet shares.
     const accountOn = (accounts: readonly StandardWalletAccount[]) => accounts.find(({ chains }) => chains.includes(chain));
 
+    /**
+     * Why a wallet cannot serve the app: it does not serve the chain, or it
+     * cannot sign and send a transaction.
+     *
+     * @param standard The wallet as it registered, if it did.
+     * @returns The reason, or `undefined` when it can serve the app.
+     */
+    const unsupportedReason = (standard: StandardWallet | undefined): string | undefined => {
+        if (standard === undefined || !standard.chains.includes(chain)) return `The wallet does not serve ${chain}.`;
+        if (!offers(standard, 'solana:signAndSendTransaction', 'signAndSendTransaction'))
+            return 'The wallet cannot sign and send a transaction.';
+        return undefined;
+    };
+
     // The search's three outcome edges share one look at what registered in time.
     const search$ = timer(walletSearchMs).pipe(
         map(() => [...wallets.values()].map(infoOf)),
         share()
     );
 
-    // One silent connect per entry into `connecting`, after checking what the wallet serves.
-    const takingConnecting = requestOutcomes(
+    // One silent connect per entry into `connecting`, for a wallet that can serve the app.
+    const connectingResult$ = runOnceOnEntry$(
         state$,
         'connecting',
-        ({ wallet }: ResolveNodeData<typeof SolanaWalletGraph.nodes, 'connecting'>): Observable<ConnectingOutcome> => {
+        ({ wallet }): Observable<ConnectingResult> => {
             const standard = wallets.get(wallet.name);
-            const unsupported = (reason: string): Observable<ConnectingOutcome> =>
-                of({ transition: 'walletUnsupported', data: { wallet, reason } });
-            if (standard === undefined || !standard.chains.includes(chain))
-                return unsupported(`The wallet does not serve ${chain}.`);
-            if (!offers(standard, 'solana:signAndSendTransaction', 'signAndSendTransaction'))
-                return unsupported('The wallet cannot sign and send a transaction.');
+            if (standard === undefined || unsupportedReason(standard) !== undefined) return of({ standard, accounts: [] });
             const connect = standard.features['standard:connect'];
             const shared$ = isConnectFeature(connect)
                 ? defer(() => connect.connect({ silent: true })).pipe(
@@ -244,48 +252,33 @@ export function solanaWallet(options: SolanaWalletOptions) {
                       catchError(() => of(standard.accounts))
                   )
                 : of(standard.accounts);
-            return shared$.pipe(
-                map((accounts): ConnectingOutcome => {
-                    const account = accountOn(accounts);
-                    return account === undefined
-                        ? { transition: 'noSharedAccount', data: { wallet, lastConnectError: '' } }
-                        : { transition: 'sharedAccountFound', data: { wallet, account: account.address } };
-                })
-            );
+            return shared$.pipe(map((accounts): ConnectingResult => ({ standard, accounts })));
         }
     );
+    // The wallet can serve the app.
+    const supported$ = connectingResult$.pipe(filter(({ standard }) => unsupportedReason(standard) === undefined));
 
     // One request to connect per entry into `askingToConnect`.
-    const takingConnect = requestOutcomes(
+    const connectResult$ = runOnceOnEntry$(
         state$,
         'askingToConnect',
-        ({ wallet }: ResolveNodeData<typeof SolanaWalletGraph.nodes, 'askingToConnect'>): Observable<ConnectOutcome> => {
+        ({ wallet }): Observable<ConnectResult> => {
             const connect = wallets.get(wallet.name)?.features['standard:connect'];
-            if (!isConnectFeature(connect))
-                return of({
-                    transition: 'connectFailed',
-                    data: { wallet, lastConnectError: 'The wallet cannot share an account.' },
-                });
+            if (!isConnectFeature(connect)) return of<ConnectResult>({ failed: new Error('The wallet cannot share an account.') });
             return defer(() => connect.connect()).pipe(
-                map(({ accounts }): ConnectOutcome => {
-                    const account = accountOn(accounts);
-                    return account === undefined
-                        ? {
-                              transition: 'connectFailed',
-                              data: { wallet, lastConnectError: `The wallet shared no account on ${chain}.` },
-                          }
-                        : { transition: 'accountShared', data: { wallet, account: account.address } };
-                }),
-                catchError((error: unknown) =>
-                    of<ConnectOutcome>(
-                        requestErrorCode(error) === USER_REJECTED_REQUEST
-                            ? { transition: 'connectDeclined', data: { wallet } }
-                            : { transition: 'connectFailed', data: { wallet, lastConnectError: messageOf(error) } }
-                    )
-                )
+                map(({ accounts }): ConnectResult => ({ answered: accounts })),
+                catchError((error: unknown) => of<ConnectResult>({ failed: error }))
             );
         }
     );
+    /**
+     * Whether the user declined to share an account.
+     *
+     * @param result How the request to connect came back.
+     * @returns `true` when it was declined.
+     */
+    const isConnectDeclined = (result: ConnectResult): result is { failed: unknown } =>
+        'failed' in result && requestErrorCode(result.failed) === USER_REJECTED_REQUEST;
 
     const machine = SolanaWalletGraph.implement({
         foundOneWallet: {
@@ -313,9 +306,29 @@ export function solanaWallet(options: SolanaWalletOptions) {
                 ),
             next: (wallet) => ({ wallet }),
         },
-        sharedAccountFound: { $: () => takingConnecting('sharedAccountFound'), next: (data) => data },
-        noSharedAccount: { $: () => takingConnecting('noSharedAccount'), next: (data) => data },
-        walletUnsupported: { $: () => takingConnecting('walletUnsupported'), next: (data) => data },
+        // The wallet shares an account on the chain without asking.
+        sharedAccountFound: {
+            $: () =>
+                supported$.pipe(
+                    map(({ accounts }) => accountOn(accounts)),
+                    filter((account): account is StandardWalletAccount => account !== undefined)
+                ),
+            next: (account, _dest, { wallet }) => ({ wallet, account: account.address }),
+        },
+        // The wallet shares no account on the chain yet.
+        noSharedAccount: {
+            $: () => supported$.pipe(filter(({ accounts }) => accountOn(accounts) === undefined)),
+            next: (_found, _dest, { wallet }) => ({ wallet, lastConnectError: '' }),
+        },
+        // The wallet cannot serve the app, with why.
+        walletUnsupported: {
+            $: () =>
+                connectingResult$.pipe(
+                    map(({ standard }) => unsupportedReason(standard)),
+                    filter((reason): reason is string => reason !== undefined)
+                ),
+            next: (reason, _dest, { wallet }) => ({ wallet, reason }),
+        },
         walletChanged: {
             $: () => change$.pipe(filter(({ chains, features }) => chains !== undefined || features !== undefined)),
             next: (_change, _dest, source) => ({ wallet: source.wallet }),
@@ -324,9 +337,35 @@ export function solanaWallet(options: SolanaWalletOptions) {
             $: () => connect$,
             next: (_request, _dest, source) => ({ wallet: source.wallet }),
         },
-        accountShared: { $: () => takingConnect('accountShared'), next: (data) => data },
-        connectDeclined: { $: () => takingConnect('connectDeclined'), next: (data) => data },
-        connectFailed: { $: () => takingConnect('connectFailed'), next: (data) => data },
+        // The user shared an account on the chain.
+        accountShared: {
+            $: () =>
+                connectResult$.pipe(
+                    map((result) => ('answered' in result ? accountOn(result.answered) : undefined)),
+                    filter((account): account is StandardWalletAccount => account !== undefined)
+                ),
+            next: (account, _dest, { wallet }) => ({ wallet, account: account.address }),
+        },
+        // The user declined.
+        connectDeclined: {
+            $: () => connectResult$.pipe(filter(isConnectDeclined)),
+            next: (_declined, _dest, { wallet }) => ({ wallet }),
+        },
+        // The wallet shared no account on the chain, or the request failed in any other way, with why.
+        connectFailed: {
+            $: () =>
+                merge(
+                    connectResult$.pipe(
+                        filter((result) => 'answered' in result && accountOn(result.answered) === undefined),
+                        map(() => `The wallet shared no account on ${chain}.`)
+                    ),
+                    connectResult$.pipe(
+                        filter((result): result is { failed: unknown } => 'failed' in result && !isConnectDeclined(result)),
+                        map(({ failed }) => messageOf(failed))
+                    )
+                ),
+            next: (lastConnectError, _dest, { wallet }) => ({ wallet, lastConnectError }),
+        },
         accountsChanged: {
             $: () =>
                 change$.pipe(

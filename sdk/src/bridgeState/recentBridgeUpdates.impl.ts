@@ -9,9 +9,11 @@ import {
 import { type ChainConnections } from '../rpc/connection/connections.js';
 import { type BridgeUpdate, bridgeUpdateOf } from '../rpc/solana/bridgeUpdates.js';
 import { type createTransactionLogsMachine } from '../solana/transactionLogs.impl.js';
-import { atNode, dataOnEntry$, heldAcrossMoves, stateOf$, type StartedMachine } from '../utils/machines.js';
+import { currentNode$, type StartedMachine } from '../utils/machines.js';
 import { type createPastBridgeUpdatesMachine } from './pastBridgeUpdates.impl.js';
 import { RecentBridgeUpdatesGraph, type RecentBridgeUpdatesState } from './recentBridgeUpdates.js';
+import { isNode, nodeDataOnEntry$ } from '@yaw-rx/ystate/selectors';
+import { heldAcrossTransitions } from '@yaw-rx/ystate/operators';
 
 /** The running machines the recent bridge updates are read from. */
 export interface RecentBridgeUpdatesSources {
@@ -56,12 +58,12 @@ export function createRecentBridgeUpdatesMachine(
     programAddress: Address = TOKEN_PROGRAM_ADDRESS
 ) {
     const started$ = new ReplaySubject<StartedMachine<RecentBridgeUpdatesState>>(1);
-    const state$ = stateOf$(started$);
+    const state$ = currentNode$(started$);
 
     // Every update the state account's transaction logs have brought since the start, kept while
     // the machine moves between nodes so none that land while it is undetermined are lost.
     const pulledBridgeUpdates$ = sources.stateTransactionLogs.state$.pipe(
-        filter(atNode('current')),
+        filter(isNode('current')),
         map(({ data }) =>
             data.transactions
                 .map((transaction) => bridgeUpdateOf(transaction, programAddress))
@@ -70,12 +72,12 @@ export function createRecentBridgeUpdatesMachine(
         scan((pulled, more) => mergedBridgeUpdates(bound, pulled, more), [] as BridgeUpdate[]),
         startWith([] as BridgeUpdate[]),
         distinctUntilChanged((a, b) => a.length === b.length && a.at(-1)?.signature === b.at(-1)?.signature),
-        heldAcrossMoves({ replayLatest: true })
+        heldAcrossTransitions({ replayLatest: true })
     );
 
     // The updates that had already landed at the start, once read.
     const pastBridgeUpdates$ = sources.pastBridgeUpdates.state$.pipe(
-        filter(atNode('current')),
+        filter(isNode('current')),
         map(({ data }) => data)
     );
 
@@ -83,7 +85,7 @@ export function createRecentBridgeUpdatesMachine(
         pastBridgeUpdatesRead: {
             // Once the Solana connection is usable and the past updates are read.
             $: () =>
-                dataOnEntry$(state$, 'undetermined').pipe(
+                nodeDataOnEntry$(state$, 'undetermined').pipe(
                     switchMap((held) =>
                         bothReady$(connections, ['solana']).pipe(
                             switchMap(() => combineLatest([pastBridgeUpdates$, pulledBridgeUpdates$]).pipe(take(1))),
@@ -98,7 +100,7 @@ export function createRecentBridgeUpdatesMachine(
         },
         anotherBridgeUpdateLanded: {
             $: () =>
-                dataOnEntry$(state$, 'holdingRecentBridgeUpdates').pipe(
+                nodeDataOnEntry$(state$, 'holdingRecentBridgeUpdates').pipe(
                     switchMap((held) =>
                         pulledBridgeUpdates$.pipe(
                             map((pulled) => mergedBridgeUpdates(bound, held.updates, pulled)),

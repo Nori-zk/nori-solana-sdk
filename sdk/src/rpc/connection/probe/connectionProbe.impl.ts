@@ -22,7 +22,7 @@ import {
     tap,
     timer,
 } from 'rxjs';
-import { stateOf$, type StartedMachine } from '../../../utils/machines.js';
+import { currentNode$, type StartedMachine } from '../../../utils/machines.js';
 import {
     checkFailedWith,
     checkPassedNow,
@@ -75,7 +75,7 @@ interface QueuedProbeCheck extends ProbeCheck {
  */
 export function startProbeMachine({ scheduled$, forced }: ProbeChecks) {
     const started$ = new ReplaySubject<StartedMachine<ConnectionProbeState>>(1);
-    const state$ = stateOf$(started$);
+    const state$ = currentNode$(started$);
     const queued = new Subject<QueuedProbeCheck>();
     const checkStarted = new Subject<{ startedAt: number; transportFailure: TransportFailure | undefined }>();
     const checkEnded = new Subject<ProbeCheckOutcome>();

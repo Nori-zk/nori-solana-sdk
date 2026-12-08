@@ -36,9 +36,11 @@ import {
     startReadThroughConnectionsMachine,
 } from '../rpc/connection/operations/readThroughConnections.impl.js';
 import { positionReached$ } from '../chains/chainClock.impl.js';
-import { atNode, heldAcrossMoves, type StartedMachine } from '../utils/machines.js';
+import { type StartedMachine } from '../utils/machines.js';
 import { LatestProofRequestsGraph } from './latestProofRequests.js';
 import { NewestProofRequestsGraph, type NewestProofRequestsState } from './newestProofRequests.js';
+import { isNode } from '@yaw-rx/ystate/selectors';
+import { heldAcrossTransitions } from '@yaw-rx/ystate/operators';
 
 export interface LatestProofRequestsQuery extends Pick<
     ProofRequestsByTargetQuery,
@@ -216,7 +218,7 @@ export function createLatestProofRequestsMachine(
     // comes again.
     const followed$ = movesFrom$({ target: query.target, view: [], oldestBlock: 0 }).pipe(
         finalize(() => readMachine$.complete()),
-        heldAcrossMoves()
+        heldAcrossTransitions()
     );
     const moves$ = followed$.pipe(map(({ move }) => move));
 
@@ -227,7 +229,7 @@ export function createLatestProofRequestsMachine(
                 followed$.pipe(
                     filter(({ move, requestsMissingFrom }) => movedOn(move, 'valueArrived') && requestsMissingFrom === undefined),
                     map(({ move }) => move.state),
-                    filter(atNode('current')),
+                    filter(isNode('current')),
                     map(({ data }) => newestRequestsOf(data))
                 ),
             next: (value: NewestRequests) => value,

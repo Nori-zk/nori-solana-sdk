@@ -58,7 +58,6 @@ export {
     type ReadThroughConnectionsOptions,
     type ReadThroughConnectionsRead,
 } from '../rpc/connection/operations/readThroughConnections.impl.js';
-export { withOutcome } from '../utils/machines.js';
 
 // Whether a chain has changed (on Ethereum a new block or a log matching a
 // filter, on Solana a new root or a transaction mentioning an address), for
@@ -103,6 +102,8 @@ export {
 } from '../rpc/eth/transport/wallet/ethereumWallet.js';
 // The account the Ethereum wallet shares: `ethereum.wallet.account`.
 export { WalletAccountGraph, type WalletAccountState } from '../rpc/eth/transport/wallet/walletAccount.js';
+// The wallet's permission prompt for sharing an account: `ethereum.wallet.account.share`.
+export { WalletAccountShareGraph, type WalletAccountShareState } from '../rpc/eth/transport/wallet/walletAccountShare.js';
 export { type WalletAccount } from '../rpc/eth/transport/wallet/walletAccount.impl.js';
 export { PUBLIC_SOLANA_CLUSTERS, type SolanaCluster, type SolanaRpc } from '../rpc/solana/transport/http.js';
 export { PUBLIC_SOLANA_WEBSOCKETS } from '../rpc/solana/transport/websocket.js';

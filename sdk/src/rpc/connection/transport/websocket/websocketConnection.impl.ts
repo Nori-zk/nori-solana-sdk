@@ -17,11 +17,16 @@ import {
     timer,
     withLatestFrom,
 } from 'rxjs';
-import { atNode, dataOnEntry$, stateOf$, type StartedMachine, withOutcome } from '../../../../utils/machines.js';
-import { type ChainCheckOutcome, type ConnectionChain } from '../../chain/chain.js';
+import { currentNode$, type StartedMachine } from '../../../../utils/machines.js';
+import { type ConnectionChain } from '../../chain/chain.js';
 import { rpcChain } from '../../chain/rpc.js';
 import { SERVING_NODES } from '../../connection.js';
-import { connectingChecks, connectionTransitions, wrongNetworkTransitions } from '../../connection.impl.js';
+import {
+    connectingChecks,
+    connectionTransitions,
+    foundExpectedNetwork$,
+    wrongNetworkTransitions,
+} from '../../connection.impl.js';
 import { type ProbeCheckOutcome } from '../../probe/check.js';
 import { type ConnectionProbeMachine } from '../../probe/connectionProbe.impl.js';
 import { createWebSocketConnectionProbeMachine } from '../../probe/probes/transports/websocketProbe.impl.js';
@@ -36,6 +41,7 @@ import {
     WebSocketConnectionWithWrongNetworkGraph,
     type WebSocketConnectionWithWrongNetworkState,
 } from './websocketConnection.js';
+import { isNode, nodeDataOnEntry$ } from '@yaw-rx/ystate/selectors';
 
 /** A message received on a websocket, besides the reply to its heartbeat's ping: a push, or a reply to a request. */
 export type ReceivedMessageKind = 'push' | 'reply';
@@ -91,7 +97,7 @@ export interface WebSocketConnectionEnvironment extends Pick<HealthCheckTimings,
      * latest value.
      */
     overwhelmed$: Observable<boolean>;
-    /** The running machine's states, from `stateOf$`. */
+    /** The running machine's states, from `currentNode$`. */
     connection$: Observable<WebSocketConnectionState | WebSocketConnectionWithWrongNetworkState>;
 }
 
@@ -119,12 +125,15 @@ type Serving = { url: string; checkedAt: number };
  * @returns
  *   - `transitions`: the transitions, by name.
  *   - `chainChecked$`: each attempt's chain check but the last one allowed, which a network-checked graph's `wrongNetwork` reads too.
+ *   - `expectedChain`: the chain of its chain question, if it has one.
  *   - `timings`: the timings resolved.
  */
 function websocketTransitions(environment: WebSocketConnectionEnvironment) {
     const timings = resolveHealthCheckTimings(environment);
     const maxFailedAttempts = environment.maxFailedAttempts ?? Infinity;
     const ranOut = (failedChecks: number) => failedChecks + 1 >= maxFailedAttempts;
+    // A websocket that cannot be asked its chain has no chain question: it is on the expected chain once up.
+    const expectedChain = environment.chain$ === undefined ? undefined : environment.expectedChain;
 
     // One attempt per entry into `connecting`, shared by its outcome edges: the socket opened, bounded by the check
     // timeout, then the probe forced, then the chain checked (`connectingChecks`).
@@ -132,7 +141,7 @@ function websocketTransitions(environment: WebSocketConnectionEnvironment) {
         state$: environment.connection$,
         probe$: of(environment.connectionProbe),
         chain$: environment.chain$,
-        expectedChain: environment.expectedChain,
+        expectedChain,
         url$: () => environment.url$,
         before$: (url) =>
             environment.socketOpen$().pipe(
@@ -148,16 +157,22 @@ function websocketTransitions(environment: WebSocketConnectionEnvironment) {
             filter((checked): checked is Extract<ProbeCheckOutcome, { passed: false }> & { url: string; failedChecks: number } => 'reason' in checked),
             map(({ reason, failedChecks }) => ({ error: reason, failedChecks }))
         ),
-        withOutcome(chainChecked$, 'failed').pipe(map(({ error, failedChecks }) => ({ error, failedChecks })))
+        chainChecked$.pipe(
+            filter((checked): checked is { url: string; error: string; failedChecks: number } => 'error' in checked),
+            map(({ error, failedChecks }) => ({ error, failedChecks }))
+        )
     );
     const notLastProbeChecked$ = probeChecked$.pipe(filter((checked) => !('reason' in checked && ranOut(checked.failedChecks))));
-    const notLastChainChecked$ = chainChecked$.pipe(filter((checked) => !(checked.outcome === 'failed' && ranOut(checked.failedChecks))));
+    const notLastChainChecked$ = chainChecked$.pipe(filter((checked) => !('error' in checked && ranOut(checked.failedChecks))));
 
-    // A chain check that found the expected network, with whether the connection is overwhelmed at that moment.
-    const foundExpectedNetwork$ = withOutcome(chainChecked$, 'onExpectedNetwork').pipe(withLatestFrom(environment.overwhelmed$));
+    // An attempt that found the expected network, with whether the connection is overwhelmed at that moment.
+    const foundExpectedNetworkWhileOverwhelmed$ = foundExpectedNetwork$(probeChecked$, chainChecked$, expectedChain).pipe(
+        withLatestFrom(environment.overwhelmed$)
+    );
     const shared = connectionTransitions<object>({
         probeChecked$: notLastProbeChecked$,
         chainChecked$: notLastChainChecked$,
+        expectedChain,
         readFailed$: environment.readFailed$,
         networkWentOffline$: environment.networkWentOffline$,
         networkCameOnline$: environment.networkCameOnline$,
@@ -169,26 +184,23 @@ function websocketTransitions(environment: WebSocketConnectionEnvironment) {
 
     const transitions = {
         ...shared,
-        // A chain check that found the expected network goes to `ready` while the connection is not overwhelmed.
+        // An attempt that found the expected network goes to `ready` while the connection is not overwhelmed.
         checkFoundExpectedNetwork: {
             ...shared.checkFoundExpectedNetwork,
             $: () =>
-                foundExpectedNetwork$.pipe(
+                foundExpectedNetworkWhileOverwhelmed$.pipe(
                     filter(([, overwhelmed]) => !overwhelmed),
-                    map(([checked]) => checked)
+                    map(([found]) => found)
                 ),
         },
         // And to `overwhelmed` while it is.
         reconnectedWithFewerSubscriptions: {
             $: () =>
-                foundExpectedNetwork$.pipe(
+                foundExpectedNetworkWhileOverwhelmed$.pipe(
                     filter(([, overwhelmed]) => overwhelmed),
-                    map(([checked]) => checked)
+                    map(([found]) => found)
                 ),
-            next: ({ url, checkedAt }: Extract<ChainCheckOutcome, { outcome: 'onExpectedNetwork' }>): Serving => ({
-                url,
-                checkedAt,
-            }),
+            next: ({ url }: { url: string }): Serving => ({ url, checkedAt: Date.now() }),
         },
         overwhelmed: {
             $: () => environment.overwhelmed$.pipe(filter((overwhelmed) => overwhelmed)),
@@ -220,7 +232,7 @@ function websocketTransitions(environment: WebSocketConnectionEnvironment) {
             next: () => ({ failedChecks: 0 }),
         },
     };
-    return { transitions, chainChecked$: notLastChainChecked$, timings };
+    return { transitions, chainChecked$: notLastChainChecked$, expectedChain, timings };
 }
 
 /**
@@ -245,13 +257,13 @@ export function createWebSocketConnectionMachine(environment: WebSocketConnectio
  * @returns The implemented YState machine; `.close().start('connecting')` runs it.
  */
 export function createWebSocketConnectionWithWrongNetworkMachine(environment: WebSocketConnectionEnvironment) {
-    const { transitions, chainChecked$, timings } = websocketTransitions(environment);
+    const { transitions, chainChecked$, expectedChain, timings } = websocketTransitions(environment);
     return WebSocketConnectionWithWrongNetworkGraph.implement({
         ...transitions,
-        ...wrongNetworkTransitions<object>({ chainChecked$, carry: () => ({}) }),
+        ...wrongNetworkTransitions<object>({ chainChecked$, expectedChain, carry: () => ({}) }),
         recheckDue: {
             $: () =>
-                dataOnEntry$(environment.connection$, 'wrongNetwork').pipe(
+                nodeDataOnEntry$(environment.connection$, 'wrongNetwork').pipe(
                     switchMap(({ failedChecks }) => timer(retryDelayMs(failedChecks, timings)))
                 ),
             next: (_due: unknown, _dest: unknown, source: { failedChecks: number }) => ({
@@ -317,7 +329,7 @@ export function websocketConnection<T, TClient, TSubscription>(
 ) {
     const { network, networkConnectionProbe, transport, heartbeat, askChain, expectedChain, chainPosition$, messageKinds } = environment;
     const started$ = new ReplaySubject<StartedMachine<WebSocketConnectionState | WebSocketConnectionWithWrongNetworkState>>(1);
-    const connection$ = stateOf$(started$);
+    const connection$ = currentNode$(started$);
     const timings = resolveHealthCheckTimings(environment);
     const socket = new ReconnectingWebSocketSubject<T>(environment, connection$);
     // A socket is one session of the pools.
@@ -389,8 +401,8 @@ export function websocketConnection<T, TClient, TSubscription>(
         dropped$: merge(probeFoundSocketFailed$, socket.reconnectRequested$),
         retry$: socket.retry$,
         readFailed$: probeGotNoAnswer$,
-        networkWentOffline$: network.state$.pipe(filter(atNode('offline'))),
-        networkCameOnline$: network.state$.pipe(filter(atNode('online'))),
+        networkWentOffline$: network.state$.pipe(filter(isNode('offline'))),
+        networkCameOnline$: network.state$.pipe(filter(isNode('online'))),
         close$: socket.close$,
         connection$,
         overwhelmed$: socket.url$.pipe(switchMap((url) => pooled.overwhelmedOf(url))),

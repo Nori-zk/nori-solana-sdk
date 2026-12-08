@@ -1,6 +1,5 @@
 import { filter, map, type Observable, ReplaySubject, Subject, take, withLatestFrom } from 'rxjs';
 import { type RpcConnection } from '../../../../proofRequest/connectedRead.js';
-import { type GraphState, requestOutcomes } from '../../../../utils/machines.js';
 
 /** Thrown in a send request's gate when what sends the transaction is not usable. */
 export class NotReadyToSendError extends Error {
@@ -55,30 +54,6 @@ export function transactionTransitions<TMadeFor extends object>(options: Transac
         },
         send: () => send$.next(),
         dismiss: () => dismiss$.next(),
-    };
-}
-
-/**
- * The transitions out of `sending` of a transaction graph spreading
- * `transactionOf`: one send per entry into `sending`, shared by them, each
- * taken by the send's outcome on it, entering its node with the outcome's
- * data.
- *
- * @param state$ The machine's states, from `stateOf$`.
- * @param send The send, given what `sending` holds; it ends as the transition it takes and that node's data.
- * @returns The transitions `sent`, `declined`, `refused` and `sendFailed`.
- */
-export function sendingTransitions<
-    TState extends GraphState,
-    TOutcome extends { transition: 'sent' | 'declined' | 'refused' | 'sendFailed'; data: unknown },
->(state$: Observable<TState>, send: (data: Extract<TState, { node: 'sending' }>['data']) => Observable<TOutcome>) {
-    const taking = requestOutcomes(state$, 'sending', send);
-    const enter = <TData>(data: TData) => data;
-    return {
-        sent: { $: () => taking('sent'), next: enter },
-        declined: { $: () => taking('declined'), next: enter },
-        refused: { $: () => taking('refused'), next: enter },
-        sendFailed: { $: () => taking('sendFailed'), next: enter },
     };
 }
 

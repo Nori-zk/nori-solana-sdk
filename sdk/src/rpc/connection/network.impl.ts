@@ -1,9 +1,9 @@
 import { filter, map, merge, Subject } from 'rxjs';
-import { atNode } from '../../utils/machines.js';
 import { NetworkGraph } from './network.js';
 import { checkEndedIn$, firstCheckEnded$ } from './probe/connectionProbeOutcomes.js';
 import { type NetworkConnectionProbeMachine } from './probe/probes/network/networkProbe.impl.js';
 import { browserEvent$ } from './probe/probes/network/testEndpointsProbe.impl.js';
+import { isNode } from '@yaw-rx/ystate/selectors';
 
 /**
  * Starts the network machine (`NetworkGraph`), driven by the network's
@@ -28,11 +28,11 @@ export function createNetworkMachine(networkConnectionProbe: Pick<NetworkConnect
 
     const machine = NetworkGraph.implement({
         probePassed: {
-            $: () => firstCheckEnded$(networkConnectionProbe).pipe(filter(atNode('connected'))),
+            $: () => firstCheckEnded$(networkConnectionProbe).pipe(filter(isNode('connected'))),
             next: ({ data }) => ({ checkedAt: data.checkedAt }),
         },
         probeFailed: {
-            $: () => firstCheckEnded$(networkConnectionProbe).pipe(filter(atNode('disconnected'))),
+            $: () => firstCheckEnded$(networkConnectionProbe).pipe(filter(isNode('disconnected'))),
             next: ({ data }) => ({ since: data.since }),
         },
         backgroundProbePassed: {

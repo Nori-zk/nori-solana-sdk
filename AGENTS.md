@@ -277,6 +277,62 @@ jk89 was sad the agents ignored his abstraction and worked around it
     with `withLatestFrom`; when Auth is not `authenticated` its error edge
     goes to `notLoggedIn`, and `dismiss` brings it back to `checkout`. No
     helper and no spawned machine.
+- The graph is the source of truth, and the data is left alone. Each edge's
+  `$` takes its input exactly as its source gave it and decides, in its own
+  line, with a guard named for what it checks: another machine's nodes as
+  they are (`isNode`, `nodeHas` from `@yaw-rx/ystate/selectors`), the data
+  itself (the bridge state's `finalized.slot > head.latestHead`), or an
+  outside answer as it came back (`RequestResult`, `{ answered } |
+  { failed }`, then `isDeclined`, `isRefused`). The guard narrows the type
+  itself, so nothing is copied, relabelled or narrowed again, and the
+  decision stays on the edge it belongs to. That is far stronger than the
+  imperative code it replaced: a function beside the graph that ran a
+  ternary or a `switch`, worked out which edge should fire, and returned the
+  input rebuilt under a label (`{ outcome: 'caughtUp', ...head }`,
+  `{ transition: 'sent', data }`), which a helper (`withOutcome`,
+  `requestOutcomes` with its `taking...` functions, `sendingTransitions`)
+  then matched back to the edge. That is a second, hand-written state
+  machine beside ystate's: its strings repeat the graph's names and drift
+  from them, it flattens machine output, and it hides the decision from the
+  graph. On 2026-12-08 one pass deleted those helpers, 10 functions that
+  relabelled their input (`sendOutcomeOf` twice, `sendResultOf`,
+  `positionOf`, `arrivalOf` twice, `outcomeOf`, `sampleEventOf`,
+  `chainCheck$`, `outcomeAfterRecheck$`), 14 label types (`RequestOutcome`,
+  `SendResult` and `SolanaSendResult`, `SendOutcome` twice, `SwitchOutcome`,
+  `ConnectingOutcome`, `ConnectOutcome`, `ShareOutcome`, `Arrival` twice,
+  `ChainCheckOutcome`, `ChainClockSampleOutcome`, `SampleEvent`) and 2
+  made-up nodes built in 5 places, and the graphs say more than before. Write
+  each edge out explicitly, never through a generic go-between. `streamHas`
+  (`utils/streams.ts`) is only for a stream that blends a non-graph result
+  with graph output: the read-through's `read$`, where the read's own answer
+  (`succeeded` or `failed`) meets the connection machines.
+- `{ node, data }` is only ever a machine's own output, read off its
+  `state$`. Never give a value no machine emitted a `node` field, never
+  invent a node no graph has (a transport with no machine is
+  `notConfigured: true`, not a node), and never flatten a machine's node into
+  `{ name, ...data }`: in a loosely typed consumer the shape is what tells
+  machine output from everything else, and flattened machine output turns
+  into a "stream" that then needs labels and helpers. Read another machine's
+  nodes as they are, as the front end does with a `switch` on `state.node`.
+- Names come from definitions, never from what an agent finds handy. Use
+  ystate's own words: a node is its name and its data together, so never
+  call it a "state"; its data is the node's data; an edge fires on a
+  transition, never a "move"; a machine enters and exits nodes, and "end",
+  "ended" or "finished" are only for a terminal node. A stream is named for
+  what each value it emits is, in the singular (`nodeName$`, not
+  `nodeNames$`). A check used in a `filter` reads as a yes or no question
+  (`isNode`, `nodeHas`, `streamHas`, `isDeclined`), never as a place
+  (`atNode`). No coined jargon: `taking`, `moves`, `outcome` for something
+  that is not a domain decision, `request` for something that is not a
+  request, `ended` for a node that is not terminal. Distrust `...Of` names:
+  nearly every relabelling function above was one (`sendOutcomeOf`,
+  `arrivalOf`, `positionOf`, `outcomeOf`, `sampleEventOf`), and `stateOf$`
+  named "the state of" something to avoid saying it gives the current node
+  (`currentNode$`). An `...Of` name is usually a function turning one thing
+  into another that a guard on the original would make unnecessary. A name
+  that has to be explained is the wrong name; when the right word is
+  unclear, ask, and propose names in a current-to-proposed table for the
+  user to choose from.
 - The graph holds the machine's own domain state; the outside world is
   observed in the shape it has, like `temperature$` in the heater example.
   Holding the outside world outside the graph is the idiom, not a break of
@@ -305,8 +361,8 @@ jk89 was sad the agents ignored his abstraction and worked around it
   - the wallet machine's `wallets` map classifies the browser: which
     wallets have announced themselves (EIP-6963).
   Keeping such an observation subscribed while the machine moves between
-  nodes (`heldAcrossMoves`) is part of observing it, not state. A `$`
-  reading the entered node's data (`dataOnEntry$`) reads the graph's own
+  nodes (`heldAcrossTransitions`) is part of observing it, not state. A `$`
+  reading the entered node's data (`nodeDataOnEntry$`) reads the graph's own
   state, which is in the graph. Before calling something "state outside the
   graph", ask what it classifies: our domain belongs in the graph, an
   external system's behaviour does not.
@@ -315,8 +371,10 @@ jk89 was sad the agents ignored his abstraction and worked around it
   name is `TransitionNames`, a transition `TransitionDef`, a node's data
   `ResolveNodeData`, a state `StateUnion`, a running machine
   `RunningMachine` / `RunningMachineSet`, a defined graph
-  `IncidenceGraphSetMixin`. Writing your own copy of one is the same mistake
-  as a hand-written union beside the graph.
+  `IncidenceGraphSetMixin`, and the helpers on a machine's nodes are in
+  `@yaw-rx/ystate/selectors` and `@yaw-rx/ystate/operators`. Writing your
+  own copy of one is the same mistake as a hand-written union beside the
+  graph.
 - A shape several graphs share is written once and spread:
   `readThroughConnectionsOf(data)` (a value read and kept current),
   `connectionOf(carried)` (every connection: http, the wallet, the
@@ -327,10 +385,8 @@ jk89 was sad the agents ignored his abstraction and worked around it
   changes, both started by `startChainChangesMachine`). Their transitions are
   written once too (`readThroughConnectionsTransitions`,
   `connectionTransitions`, `wrongNetworkTransitions`,
-  `backgroundCheckedTransitions`, `pacedTransitions`), and so is a pattern
-  the machines repeat: one request per entry into a node, shared by its
-  outcome edges, is `requestOnEntry$`; outcomes split by a field are
-  `withOutcome`.
+  `backgroundCheckedTransitions`, `pacedTransitions`). One run per entry into
+  a node, shared by the node's edges, is ystate's `runOnceOnEntry$`.
 - A shared shape holds one concern, and a graph spreads only the shapes
   whose nodes it can reach. A node a machine can never enter is a dead end:
   Nori's websocket cannot be asked which network it serves, so its graph
@@ -385,7 +441,7 @@ jk89 was sad the agents ignored his abstraction and worked around it
   copied: the second time the same code appears, it is abstracted into one
   place every user calls (`utils/arrays.ts`'s `chunk` and `range`). That
   covers a machine's waiting, failed and retry edges, and the setup every
-  `createXMachine` repeats (its subjects, `stateOf$`, `implement`, `start`,
+  `createXMachine` repeats (its subjects, `currentNode$`, `implement`, `start`,
   `retry()` and `close()`).
 - Nothing is read once. A value that can change is kept current on its
   trigger (new heads, logs, an account changing, a recheck signal). A

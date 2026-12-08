@@ -305,10 +305,8 @@ export function ethereumChain(
                         return op(provider).pipe(
                             catchError((error: unknown) => {
                                 if (!neverReachedNode(error)) return throwError(() => error);
-                                notReady.push({
-                                    transport: transportName(transport),
-                                    state: { node: 'noResponse', data: { error: messageOf(error) } },
-                                });
+                                // The transport served, and the request got no response.
+                                notReady.push({ transport: transportName(transport), state, noResponse: messageOf(error) });
                                 return attempt(index + 1);
                             })
                         );
@@ -398,9 +396,7 @@ export function ethereumChain(
                     wallet.subscriptionsOf(uuid, subscriber).subscription$<T>(params, seatPriorityOf(support, 'wallet')).pipe(askedAgainOnRelease)
                 )
             );
-        return throwError(
-            () => new ConnectionNotReadyError([{ transport: transportName(transport), state: { node: 'notConfigured', data: {} } }])
-        );
+        return throwError(() => new ConnectionNotReadyError([{ transport: transportName(transport), notConfigured: true }]));
     };
 
     const chain = {
@@ -703,13 +699,13 @@ export function solanaChain({ http, websocket, wallet }: SolanaTransports, pollI
      * Runs `op` on the RPC of the endpoint whose check passed while http
      * serves requests (`ready`, `overwhelmed`), its requests on the
      * subscriber's turns; a request that failed to reach the node errors with
-     * `noResponse`. Otherwise it errors with http's state, `notConfigured`
-     * when the app gave none (`ConnectionNotReadyError`). Unsubscribing
-     * cancels it.
+     * http's state and that request's error (`noResponse`). Otherwise it
+     * errors with http's state, or as not configured when the app gave none
+     * (`ConnectionNotReadyError`). Unsubscribing cancels it.
      */
     const forSolana$ = <T>(subscriber: RunningMachine, op: (rpc: SolanaRpc) => Observable<T>): Observable<T> =>
         http === undefined
-            ? throwError(() => new ConnectionNotReadyError([{ transport: 'solana.http', state: { node: 'notConfigured', data: {} } }]))
+            ? throwError(() => new ConnectionNotReadyError([{ transport: 'solana.http', notConfigured: true }]))
             : http.connection.state$.pipe(
             take(1),
             switchMap((state) => {
@@ -723,14 +719,9 @@ export function solanaChain({ http, websocket, wallet }: SolanaTransports, pollI
                     catchError((error: unknown) => {
                         if (!(error instanceof SolanaRpcTransportError) && !(error instanceof RequestNotSentError))
                             return throwError(() => error);
+                        // http served, and the request got no response.
                         return throwError(
-                            () =>
-                                new ConnectionNotReadyError([
-                                    {
-                                        transport: 'solana.http',
-                                        state: { node: 'noResponse', data: { error: messageOf(error) } },
-                                    },
-                                ])
+                            () => new ConnectionNotReadyError([{ transport: 'solana.http', state, noResponse: messageOf(error) }])
                         );
                     })
                 );
@@ -765,7 +756,7 @@ export function solanaChain({ http, websocket, wallet }: SolanaTransports, pollI
         support: ApiMethodTransportSupport
     ): Observable<SeatedSubscriptionEvent<T>> =>
         websocket === undefined
-            ? throwError(() => new ConnectionNotReadyError([{ transport: 'solana.websocket', state: { node: 'notConfigured', data: {} } }]))
+            ? throwError(() => new ConnectionNotReadyError([{ transport: 'solana.websocket', notConfigured: true }]))
             : websocket.socket.url$.pipe(
                   switchMap((url) =>
                       websocket

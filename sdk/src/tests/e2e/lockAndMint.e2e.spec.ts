@@ -30,8 +30,8 @@ import { DepositGraph } from '../../tokenBridge/deposit.js';
 import { createDepositMachine } from '../../tokenBridge/deposit.impl.js';
 import { createMintedSoFarMachine } from '../../tokenBridge/mintedSoFar.impl.js';
 import { createTokenBalanceMachine } from '../../tokenBridge/tokenBalance.impl.js';
-import { atNode } from '../../utils/machines.js';
 import { waitForNode, waitForState } from '../testUtils.js';
+import { isNode } from '@yaw-rx/ystate/selectors';
 
 /**
  * The deployment and the keys it runs with, from the environment, as the
@@ -121,7 +121,7 @@ describe('a token deposit from Ethereum to Solana', () => {
             // The token deposit, followed from the lock's transaction once it is sent.
             const deposit$ = lock$.pipe(
                 switchMap((lock) => lock.state$),
-                filter(atNode('sent')),
+                filter(isNode('sent')),
                 take(1),
                 map(({ data }) =>
                     createDepositMachine(
@@ -139,7 +139,7 @@ describe('a token deposit from Ethereum to Solana', () => {
             const verifiedWitness$ = deposit$.pipe(
                 switchMap((deposit) => deposit.witnessMachine$),
                 switchMap((witness) => witness.state$),
-                filter(atNode('current')),
+                filter(isNode('current')),
                 map(({ data }) => ({ verifiedWitness: data.verifiedWitness, proofQueueBatchAddress: data.proofAvailable.proofQueueBatchAddress })),
                 filter(({ verifiedWitness }) => verifiedWitness !== undefined),
                 take(1),
@@ -149,7 +149,7 @@ describe('a token deposit from Ethereum to Solana', () => {
             // The mint on Solana, from the deposit's verified witness once the deposit is proved on Solana.
             const mint$ = deposit$.pipe(
                 switchMap((deposit) => deposit.state$),
-                filter(atNode('provedOnSolana')),
+                filter(isNode('provedOnSolana')),
                 take(1),
                 switchMap(() => verifiedWitness$),
                 switchMap(({ verifiedWitness, proofQueueBatchAddress }) => mintCall$(recipient, verifiedWitness, proofQueueBatchAddress)),
@@ -231,10 +231,10 @@ describe('a token deposit from Ethereum to Solana', () => {
                 ).pipe(timeout(PROOF_MS + 4 * STEP_MS))
             );
             const lockConfirmed = firstValueFrom(
-                merge(lockReceiptState$.pipe(filter(atNode('confirmed'))), failed$).pipe(timeout(2 * STEP_MS))
+                merge(lockReceiptState$.pipe(filter(isNode('confirmed'))), failed$).pipe(timeout(2 * STEP_MS))
             );
             const mintConfirmed = firstValueFrom(
-                merge(mintReceiptState$.pipe(filter(atNode('confirmed'))), failed$).pipe(timeout(PROOF_MS + 4 * STEP_MS))
+                merge(mintReceiptState$.pipe(filter(isNode('confirmed'))), failed$).pipe(timeout(PROOF_MS + 4 * STEP_MS))
             );
             const lockedSoFar = firstValueFrom(
                 merge(verifiedWitness$.pipe(map(({ verifiedWitness }) => verifiedWitness.value.value)), failed$).pipe(
@@ -244,8 +244,8 @@ describe('a token deposit from Ethereum to Solana', () => {
 
             // Each transaction is sent once it is ready.
             const sending = merge(
-                lock$.pipe(switchMap((lock) => lock.state$.pipe(filter(atNode('ready')), take(1), map(() => lock)))),
-                mint$.pipe(switchMap((mint) => mint.state$.pipe(filter(atNode('ready')), take(1), map(() => mint))))
+                lock$.pipe(switchMap((lock) => lock.state$.pipe(filter(isNode('ready')), take(1), map(() => lock)))),
+                mint$.pipe(switchMap((mint) => mint.state$.pipe(filter(isNode('ready')), take(1), map(() => mint))))
             ).subscribe((transaction) => transaction.send());
             closers.push(() => sending.unsubscribe());
 

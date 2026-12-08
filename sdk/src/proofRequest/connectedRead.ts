@@ -6,21 +6,17 @@ import {
     distinctUntilChanged,
     filter,
     map,
-    merge,
     type Observable,
     of,
     skip,
-    Subject,
     switchMap,
     take,
-    takeUntil,
     throwError,
 } from 'rxjs';
 import { type EthereumProvider } from '@nori-zk/ethereum-solana-bridge/iso-provider';
 import { type RunningMachine } from '@yaw-rx/ystate';
-import { messageOf } from '../utils/messageOf.js';
 import {
-    ConnectionNotReadyError,
+    type ConnectionNotReadyError,
     type TransportName,
     type TransportState,
 } from '../rpc/connection/connectionNotReady.js';
@@ -33,13 +29,11 @@ import { type ConnectionProbeMachine } from '../rpc/connection/probe/connectionP
 import { foundDisconnected$ } from '../rpc/connection/probe/connectionProbeOutcomes.js';
 import {
     type ChainConnections,
-    type Ethereum,
     ethereumCallsUsable$,
     forCalls$,
     forLogs$,
     forSolana$,
     forTransport$,
-    type Solana,
     solanaCallsUsable$,
     solanaWalletUsable$,
     transportUsable$,
@@ -81,12 +75,8 @@ export interface ConnectedReadClients {
     transport: ChainRead;
 }
 
-/** How one read through both chains ended. */
-export type ConnectedRead<T> =
-    | { outcome: 'succeeded'; value: T }
-    | { outcome: 'connectionLost'; waitingOn: RpcConnection[] }
-    | { outcome: 'failedOnHealthyConnection'; error: string }
-    | { outcome: 'failed'; error: string };
+/** How one read through the connections came back: its value, or what it failed with. */
+export type ConnectedRead<T> = { outcome: 'succeeded'; value: T } | { outcome: 'failed'; error: unknown };
 
 /** Both chains, the ones a read needs unless it says otherwise. */
 const BOTH_CHAINS: RpcConnection[] = ['ethereum', 'solana'];
@@ -192,7 +182,8 @@ function needUsable$(
 }
 
 /**
- * The needs that cannot serve a read, each time one changes.
+ * The needs that cannot serve a read, each time one changes: from each
+ * need's connection machines' nodes.
  *
  * @param connections The two chains.
  * @param whileConnecting Count a transport re-checking itself as able: what a
@@ -202,7 +193,7 @@ function needUsable$(
  * @param kind Whether Ethereum's calls or logs order applies.
  * @returns The needs that cannot serve a read, in the order of `needs`.
  */
-function notReady$(
+export function notReady$(
     connections: ChainConnections,
     whileConnecting = false,
     needs: RpcConnection[] = BOTH_CHAINS,
@@ -381,42 +372,44 @@ function probeOf(
 }
 
 /**
- * Decides what it was when every transport tried on a chain failed to reach
- * its node, once the probe of each has checked it (`checkNow()`): every need
- * usable then means the read itself failed; otherwise the connection was
- * lost.
+ * Whether a transport tried for a request served, and the request got no response.
+ *
+ * @param tried The transport tried.
+ * @returns `true` when it got no response.
+ */
+export const gotNoResponse = (tried: TransportState): boolean => 'state' in tried && tried.noResponse !== undefined;
+
+/**
+ * The needs that cannot serve a read after it failed for its connections:
+ * once the probe of each transport that got no response has checked it
+ * (`checkNow()`), the needs that cannot serve a read then, from their
+ * connection machines' nodes. Empty means every need is usable, so the read
+ * itself failed.
  *
  * @param connections The two chains.
- * @param error The failure, listing the transports that got no response.
+ * @param error The failure, listing the transports tried.
  * @param needs What the read needs.
  * @param support The API method's transport support.
  * @param kind Whether Ethereum's calls or logs order applies.
- * @returns The outcome, once they have settled.
+ * @returns The needs that cannot serve a read, once the checks have settled.
  */
-function outcomeAfterRecheck$(
+export function notReadyAfterRecheck$(
     connections: ChainConnections,
     error: ConnectionNotReadyError,
     needs: RpcConnection[],
     support: ApiMethodTransportSupport,
     kind: 'calls' | 'logs'
-): Observable<ConnectedRead<never>> {
+): Observable<RpcConnection[]> {
     const checks = error.notReady
-        .filter(({ state }) => state.node === 'noResponse')
-        .map((transportState) => probeOf(connections, transportState))
+        .filter(gotNoResponse)
+        .map((tried) => probeOf(connections, tried))
         .filter((probe): probe is NonNullable<typeof probe> => probe !== undefined)
         // A probe that stopped ends its check without an outcome: its connection closed.
         .map((probe) => probe.checkNow().pipe(defaultIfEmpty(undefined)));
     return combineLatest(checks).pipe(
+        defaultIfEmpty([]),
         take(1),
-        switchMap(() => notReady$(connections, false, needs, support, kind).pipe(take(1))),
-        switchMap((waitingOn) =>
-            waitingOn.length === 0
-                ? of({
-                      outcome: 'failedOnHealthyConnection' as const,
-                      error: messageOf(error),
-                  })
-                : of({ outcome: 'connectionLost' as const, waitingOn })
-        )
+        switchMap(() => notReady$(connections, false, needs, support, kind).pipe(take(1)))
     );
 }
 
@@ -428,26 +421,18 @@ function outcomeAfterRecheck$(
  * @param needs What the read needs.
  * @returns The need.
  */
-const needOf = (transport: TransportName, needs: RpcConnection[]): RpcConnection =>
+export const needOf = (transport: TransportName, needs: RpcConnection[]): RpcConnection =>
     needs.includes(transport as RpcConnection) ? (transport as RpcConnection) : (transport.split('.')[0] as ConnectionName);
 
 /**
- * Runs one read and reports how it ended:
- *
- * - `connectionLost`, naming the needs that cannot serve a read, when one
- *   cannot to begin with, stops being able to during the read, or every
- *   transport tried failed to reach its node and stays down;
- * - `failedOnHealthyConnection` when every transport tried failed to reach
- *   its node, and, re-checked, they are fine: the read itself is the
- *   problem;
- * - `failed` for any other error;
- * - `succeeded` with the read's value otherwise.
- *
- * Ethereum's part of the read goes through its runner (`forCalls$`, or
+ * Runs one read through the connections, once: its value, or what it failed
+ * with. Ethereum's part of the read goes through its runner (`forCalls$`, or
  * `forLogs$` for its logs), which runs it on the next transport in its
  * order, with the API method's transport support applied, when one fails to
  * reach its node; Solana's goes through its RPC (`forSolana$`); a part that
- * needs one Ethereum transport goes through `transport`.
+ * needs one Ethereum transport goes through `transport`. A read that failed
+ * for its connections fails with `ConnectionNotReadyError`, naming every
+ * transport tried.
  *
  * @param connections The two chains.
  * @param subscriber The machine the read is for, whose turns its requests take.
@@ -455,7 +440,7 @@ const needOf = (transport: TransportName, needs: RpcConnection[]): RpcConnection
  * @param kind Whether Ethereum's calls or logs order applies.
  * @param needs What the read needs (default: both chains).
  * @param support The API method's transport support (default: any transport in the configurer's order).
- * @returns The outcome, once.
+ * @returns How the read came back, once.
  */
 export function readThroughConnections$<T>(
     connections: ChainConnections,
@@ -465,49 +450,9 @@ export function readThroughConnections$<T>(
     needs: RpcConnection[] = BOTH_CHAINS,
     support: ApiMethodTransportSupport = 'any'
 ): Observable<ConnectedRead<T>> {
-    const readWhileReady$ = defer((): Observable<ConnectedRead<T>> => {
-        // A failed request sends its transport to re-check itself, which is
-        // not a loss: what the failure was is decided once the read settles.
-        const readSettled$ = new Subject<void>();
-        const lostWhileReading$ = notReady$(connections, true, needs, support, kind).pipe(
-            filter((names) => names.length > 0),
-            take(1),
-            map((waitingOn) => ({
-                outcome: 'connectionLost' as const,
-                waitingOn,
-            })),
-            takeUntil(readSettled$)
-        );
-        const result$ = defer(() => read(connectedReadClientsOf(connections, subscriber, kind, needs, support))).pipe(
-            take(1),
-            map((value) => ({ outcome: 'succeeded' as const, value })),
-            catchError((error: unknown) => {
-                readSettled$.next();
-                if (
-                    error instanceof ConnectionNotReadyError &&
-                    error.notReady.some(({ state }) => state.node === 'noResponse')
-                )
-                    return outcomeAfterRecheck$(connections, error, needs, support, kind);
-                if (error instanceof ConnectionNotReadyError)
-                    return of({
-                        outcome: 'connectionLost' as const,
-                        waitingOn: [...new Set(error.notReady.map(({ transport }) => needOf(transport, needs)))],
-                    });
-                return of({
-                    outcome: 'failed' as const,
-                    error: messageOf(error),
-                });
-            })
-        );
-        return merge(lostWhileReading$, result$).pipe(take(1));
-    });
-
-    return notReady$(connections, false, needs, support, kind).pipe(
+    return defer(() => read(connectedReadClientsOf(connections, subscriber, kind, needs, support))).pipe(
         take(1),
-        switchMap((waitingOn) =>
-            waitingOn.length === 0
-                ? readWhileReady$
-                : of({ outcome: 'connectionLost' as const, waitingOn })
-        )
+        map((value): ConnectedRead<T> => ({ outcome: 'succeeded', value })),
+        catchError((error: unknown) => of<ConnectedRead<T>>({ outcome: 'failed', error }))
     );
 }

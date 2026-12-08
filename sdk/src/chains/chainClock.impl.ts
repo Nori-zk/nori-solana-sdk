@@ -29,7 +29,7 @@ import {
     type ReadRetryBackoff,
     startReadThroughConnectionsMachine,
 } from '../rpc/connection/operations/readThroughConnections.impl.js';
-import { dataOnEntry$, heldAcrossMoves, stateOf$, type StartedMachine, withOutcome } from '../utils/machines.js';
+import { currentNode$, type StartedMachine } from '../utils/machines.js';
 import {
     type ChainClockFittedSample,
     ChainClockGraph,
@@ -37,6 +37,8 @@ import {
     type ChainClockSampleState,
     type ChainClockState,
 } from './chainClock.js';
+import { isNode, nodeDataOnEntry$ } from '@yaw-rx/ystate/selectors';
+import { heldAcrossTransitions } from '@yaw-rx/ystate/operators';
 
 /** A state of the clock but `closed`: one that carries an estimate. */
 export type LiveChainClockState = Exclude<ChainClockState, { node: 'closed' }>;
@@ -55,12 +57,6 @@ export interface ChainClockSample {
     sentAt: number;
     receivedAt: number;
 }
-
-/** How a landed sample changes the estimate, as the transition it takes, and the estimate it leaves. */
-export type ChainClockSampleOutcome = {
-    outcome: 'sampleGaveRate' | 'sampleLeftRateUnknown' | 'sampleSetAside';
-    data: ChainClockEstimate;
-};
 
 /**
  * How far off, in slots or blocks, the clock must say where the chain is
@@ -229,6 +225,18 @@ const withinOnePosition = (estimate: ChainClockEstimate, now: number): boolean =
     (bandAt(estimate, now) ?? Infinity) <= ONE_POSITION;
 
 /**
+ * Whether the estimate a sample left says where the chain is within one slot
+ * or block at the moment that sample's answer came back: its newest sample.
+ *
+ * @param estimate The estimate a landed sample left.
+ * @returns `true` within one position.
+ */
+const withinOnePositionAtNewest = (estimate: ChainClockEstimate): boolean => {
+    const newest = estimate.samples.at(-1);
+    return newest !== undefined && withinOnePosition(estimate, newest.receivedAt);
+};
+
+/**
  * The newest slot or block the chain's node is known to have at `now`, for a
  * read that must not ask past it: while the estimate says where the chain is
  * within one slot or block, its position less how far off it may be, rounded
@@ -301,9 +309,10 @@ export function msUntilNextSample(estimate: ChainClockEstimate, now: number): nu
 }
 
 /**
- * The estimate a landed sample leaves, and the transition it takes: the
- * rate given (`sampleGaveRate`) once the estimate says where the chain is
- * within one slot or block, not yet (`sampleLeftRateUnknown`) before then.
+ * The estimate a landed sample leaves. A sample set aside leaves it with
+ * `setAside`; any other is its newest sample, and the estimate gives the rate
+ * once it says where the chain is within one slot or block at the moment
+ * that sample came back.
  *
  * - While the estimate says where the chain is within one position, a
  *   sample the line cannot explain is set aside once. It cannot be
@@ -319,9 +328,9 @@ export function msUntilNextSample(estimate: ChainClockEstimate, now: number): nu
  *
  * @param estimate The estimate it lands on.
  * @param sample The sample.
- * @returns The transition, and the estimate after it.
+ * @returns The estimate after it.
  */
-export function estimateAfterSample(estimate: ChainClockEstimate, sample: ChainClockSample): ChainClockSampleOutcome {
+export function estimateAfterSample(estimate: ChainClockEstimate, sample: ChainClockSample): ChainClockEstimate {
     const taken: ChainClockEstimate = {
         ...estimate,
         samplesTaken: estimate.samplesTaken + 1,
@@ -329,10 +338,6 @@ export function estimateAfterSample(estimate: ChainClockEstimate, sample: ChainC
         error: '',
     };
     const fitted: ChainClockFittedSample = { position: sample.position, sentAt: sample.sentAt, receivedAt: sample.receivedAt };
-    const outcomeOf = (data: ChainClockEstimate): ChainClockSampleOutcome => ({
-        outcome: withinOnePosition(data, sample.receivedAt) ? 'sampleGaveRate' : 'sampleLeftRateUnknown',
-        data,
-    });
 
     const at = midpointOf(fitted);
     const predicted = positionAt(estimate, at);
@@ -345,45 +350,15 @@ export function estimateAfterSample(estimate: ChainClockEstimate, sample: ChainC
         );
         const allowed = furthest + band + (positionsPerMs * (sample.receivedAt - sample.sentAt)) / 2;
         if (Math.abs(sample.position - predicted) > allowed) {
-            if (estimate.setAside === undefined) return { outcome: 'sampleSetAside', data: { ...taken, setAside: fitted } };
-            return outcomeOf(fittedTo({ ...taken, setAside: undefined }, [estimate.setAside, fitted]));
+            if (estimate.setAside === undefined) return { ...taken, setAside: fitted };
+            return fittedTo({ ...taken, setAside: undefined }, [estimate.setAside, fitted]);
         }
-        return outcomeOf(fittedTo({ ...taken, setAside: undefined }, [...estimate.samples, fitted]));
+        return fittedTo({ ...taken, setAside: undefined }, [...estimate.samples, fitted]);
     }
 
     const newest = estimate.samples.at(-1);
     const samples = newest !== undefined && fitted.position < newest.position ? [fitted] : [...estimate.samples, fitted];
-    return outcomeOf(fittedTo({ ...taken, setAside: undefined }, samples));
-}
-
-/** What the clock's sample is doing, as the clock's transitions take it. */
-type SampleEvent =
-    | { outcome: 'reading' }
-    | { outcome: 'waiting'; waitingOn: string[] }
-    | { outcome: 'failed'; error: string }
-    | { outcome: 'landed'; sample: ChainClockSample };
-
-/**
- * What a state of the clock's sample means to the clock.
- *
- * @param state The sample's state.
- * @returns The event, or `undefined` for a state the clock does not move on.
- */
-function sampleEventOf(state: ChainClockSampleState): SampleEvent | undefined {
-    switch (state.node) {
-        case 'loading':
-            return { outcome: 'reading' };
-        case 'waitingForConnectionWhileLoading':
-            return { outcome: 'waiting', waitingOn: state.data.waitingOn };
-        case 'failedWhileLoading':
-            return { outcome: 'failed', error: state.data.error };
-        case 'current': {
-            const { position, sentAt, receivedAt } = state.data;
-            return position === undefined ? undefined : { outcome: 'landed', sample: { position, sentAt, receivedAt } };
-        }
-        default:
-            return undefined;
-    }
+    return fittedTo({ ...taken, setAside: undefined }, samples);
 }
 
 /**
@@ -429,12 +404,12 @@ export function startChainClockMachine(connections: ChainConnections, options: C
     checkTransportSupport(connections, 'calls', needs, transportSupport);
     const close$ = new Subject<void>();
     const started$ = new ReplaySubject<StartedMachine<ChainClockState>>(1);
-    const state$ = stateOf$(started$);
+    const state$ = currentNode$(started$);
     const live$ = state$.pipe(filter(isLive));
 
     // One sample per sample landed: due when the estimate it landed on says, and kept, with its own waits and
-    // retries, while the clock moves on its waits and failures.
-    const sampleEvent$: Observable<SampleEvent> = live$.pipe(
+    // retries, while the clock moves on its waits and failures. Each node the sample machine is at, until it lands.
+    const sampleEvent$: Observable<ChainClockSampleState> = live$.pipe(
         distinctUntilChanged((previous, next) => previous.data.samplesTaken === next.data.samplesTaken),
         switchMap((state) =>
             timer(msUntilNextSample(estimateOf(state.data), Date.now())).pipe(
@@ -457,30 +432,34 @@ export function startChainClockMachine(connections: ChainConnections, options: C
                         });
                         return sample.state$.pipe(
                             takeWhile((sampleState) => sampleState.node !== 'current', true),
-                            map(sampleEventOf),
-                            filter((event): event is SampleEvent => event !== undefined),
                             finalize(() => sample.close())
                         );
                     })
                 )
             )
         ),
-        heldAcrossMoves()
+        heldAcrossTransitions()
     );
 
-    // The estimate the landed sample leaves, worked out on the estimate it landed on.
-    const landed$ = withOutcome(sampleEvent$, 'landed').pipe(
+    // The estimate the landed sample leaves, worked out on the estimate it landed on. A sample holding no position
+    // has not landed.
+    const landed$ = sampleEvent$.pipe(
+        filter(isNode('current')),
         withLatestFrom(live$),
-        map(([{ sample }, state]) => estimateAfterSample(estimateOf(state.data), sample))
+        map(([{ data: { position, sentAt, receivedAt } }, state]) =>
+            position === undefined ? undefined : estimateAfterSample(estimateOf(state.data), { position, sentAt, receivedAt })
+        ),
+        filter((estimate): estimate is ChainClockEstimate => estimate !== undefined)
     );
     // The connection back, with the clock waiting for it, and whether the estimate it kept has a rate.
-    const restored$ = withOutcome(sampleEvent$, 'reading').pipe(
+    const restored$ = sampleEvent$.pipe(
+        filter(isNode('loading')),
         withLatestFrom(live$),
         filter(([, state]) => state.node === 'waitingForConnection'),
         map(([, state]) => estimateOf(state.data))
     );
     // The band reaching the tolerance, timed from each entry into `tracking`.
-    const bandPastTolerance$ = dataOnEntry$(state$, 'tracking').pipe(
+    const bandPastTolerance$ = nodeDataOnEntry$(state$, 'tracking').pipe(
         switchMap((data) => {
             const ms = msUntilBandPastTolerance(estimateOf(data), Date.now());
             return Number.isFinite(ms) ? timer(ms) : NEVER;
@@ -490,20 +469,20 @@ export function startChainClockMachine(connections: ChainConnections, options: C
 
     const machine = ChainClockGraph.implement({
         sampleGaveRate: {
-            $: () => withOutcome(landed$, 'sampleGaveRate'),
-            next: ({ data }) => data,
+            $: () => landed$.pipe(filter((estimate) => estimate.setAside === undefined && withinOnePositionAtNewest(estimate))),
+            next: (estimate) => estimate,
         },
         sampleLeftRateUnknown: {
-            $: () => withOutcome(landed$, 'sampleLeftRateUnknown'),
-            next: ({ data }) => data,
+            $: () => landed$.pipe(filter((estimate) => estimate.setAside === undefined && !withinOnePositionAtNewest(estimate))),
+            next: (estimate) => estimate,
         },
         sampleSetAside: {
-            $: () => withOutcome(landed$, 'sampleSetAside'),
-            next: ({ data }) => data,
+            $: () => landed$.pipe(filter((estimate) => estimate.setAside !== undefined)),
+            next: (estimate) => estimate,
         },
         sampleFailed: {
-            $: () => withOutcome(sampleEvent$, 'failed').pipe(withLatestFrom(live$)),
-            next: ([{ error }, state]) => {
+            $: () => sampleEvent$.pipe(filter(isNode('failedWhileLoading')), withLatestFrom(live$)),
+            next: ([{ data: { error } }, state]) => {
                 const estimate = estimateOf(state.data);
                 return { ...estimate, failedSamples: estimate.failedSamples + 1, error };
             },
@@ -513,12 +492,12 @@ export function startChainClockMachine(connections: ChainConnections, options: C
             next: ([, state]) => estimateOf(state.data),
         },
         connectionLost: {
-            $: () => withOutcome(sampleEvent$, 'waiting').pipe(withLatestFrom(live$)),
-            next: ([{ waitingOn }, state]) => ({ ...estimateOf(state.data), waitingOn }),
+            $: () => sampleEvent$.pipe(filter(isNode('waitingForConnectionWhileLoading')), withLatestFrom(live$)),
+            next: ([{ data: { waitingOn } }, state]) => ({ ...estimateOf(state.data), waitingOn }),
         },
         connectionsChanged: {
-            $: () => withOutcome(sampleEvent$, 'waiting').pipe(withLatestFrom(live$)),
-            next: ([{ waitingOn }, state]) => ({ ...estimateOf(state.data), waitingOn }),
+            $: () => sampleEvent$.pipe(filter(isNode('waitingForConnectionWhileLoading')), withLatestFrom(live$)),
+            next: ([{ data: { waitingOn } }, state]) => ({ ...estimateOf(state.data), waitingOn }),
         },
         connectionRestoredWithRateKnown: {
             $: () => restored$.pipe(filter((estimate) => estimate.positionsPerMs !== undefined)),

@@ -25,13 +25,7 @@ import {
 import { type ResolveNodeData, type RunningMachine } from '@yaw-rx/ystate';
 import { BrowserProvider, toQuantity } from 'ethers';
 import { messageOf } from '../../../../utils/messageOf.js';
-import {
-    atNode,
-    type RequestOutcome,
-    requestOutcomes,
-    stateOf$,
-    type StartedMachine,
-} from '../../../../utils/machines.js';
+import { currentNode$, type StartedMachine } from '../../../../utils/machines.js';
 import { grantedClients, type GrantedSend, type RequestResult } from '../../../connection/transport/http/grants.js';
 import {
     type HealthCheckTimings,
@@ -71,6 +65,7 @@ import {
     type EthereumWalletState,
     type WalletInfo,
 } from './ethereumWallet.js';
+import { isNode, runOnceOnEntry$ } from '@yaw-rx/ystate/selectors';
 
 /** A wallet as it announces itself (EIP-6963): who it is, and its provider. */
 export interface WalletAnnouncement {
@@ -106,10 +101,19 @@ export interface EthereumWalletOptions extends HealthCheckTimings {
 }
 
 /**
- * How a switch request ended, when it did not switch the chain: the edge
- * out of `askingToSwitchChain` it takes, with that node's data.
+ * What a switch request failed with. A request that succeeds sends nothing
+ * here: the wallet's chain moving is its acceptance.
  */
-type SwitchOutcome = RequestOutcome<typeof EthereumWalletGraph, 'userDeclinedSwitch' | 'switchRequestFailed'>;
+type SwitchResult = RequestResult<never>;
+
+/**
+ * Whether the user declined to switch chain.
+ *
+ * @param result How the switch request came back.
+ * @returns `true` when it was declined.
+ */
+const isSwitchDeclined = (result: SwitchResult): result is { failed: unknown } =>
+    'failed' in result && requestErrorCode(result.failed) === USER_REJECTED_REQUEST;
 
 /**
  * Whether an announcement event carries a wallet as EIP-6963 describes it:
@@ -263,7 +267,7 @@ export function ethereumWallet(
     const connectionProbe$ = new ReplaySubject<ConnectionProbeMachine>(1);
     const close$ = new Subject<void>();
     const started$ = new ReplaySubject<StartedMachine<EthereumWalletState>>(1);
-    const state$ = stateOf$(started$);
+    const state$ = currentNode$(started$);
 
     // Every wallet that has announced itself, by uuid, and each one as it does.
     const wallets = new Map<string, WalletAnnouncement>();
@@ -359,7 +363,7 @@ export function ethereumWallet(
     // each `chainChanged`, and each switch of ours that succeeds; with its changes within each attempt.
     const { chain$, changes$: chainChangesWithinAttempt$ } = walletChain({
         attempt$: state$.pipe(
-            filter(atNode('connecting')),
+            filter(isNode('connecting')),
             map(({ data }) => ({ uuid: data.wallet.uuid, rdns: data.wallet.rdns || data.wallet.uuid }))
         ),
         probe$: connectionProbe$,
@@ -379,33 +383,27 @@ export function ethereumWallet(
     const expectedChain = expectedChainId.toString();
 
     // One switch request per entry into `askingToSwitchChain`. A request that succeeds is our own change of the
-    // wallet's chain, so it moves the wallet's chain, which is the acceptance; it ends no other way.
-    const takingSwitch = requestOutcomes(
+    // wallet's chain, so it moves the wallet's chain, which is the acceptance, and sends nothing here.
+    const switchResult$ = runOnceOnEntry$(
         state$,
         'askingToSwitchChain',
-        (asking: ResolveNodeData<typeof EthereumWalletGraph.nodes, 'askingToSwitchChain'>): Observable<SwitchOutcome> =>
-        walletProvider$.pipe(
-            take(1),
-            switchMap(() => running$.pipe(take(1))),
-            switchMap((running) =>
-                defer(() =>
-                    granted.clientOf(asking.wallet.uuid, running).request({
-                        method: 'wallet_switchEthereumChain',
-                        params: [{ chainId: toQuantity(expectedChainId) }],
-                    })
-                ).pipe(
-                    tap(() => switched$.next({ uuid: asking.wallet.uuid, chain: expectedChain })),
-                    switchMap(() => NEVER),
-                    catchError((error: unknown) =>
-                        of<SwitchOutcome>(
-                            requestErrorCode(error) === USER_REJECTED_REQUEST
-                                ? { transition: 'switchDeclined', data: asking }
-                                : { transition: 'switchRequestFailed', data: { ...asking, lastSwitchError: messageOf(error) } }
-                        )
+        (asking): Observable<SwitchResult> =>
+            walletProvider$.pipe(
+                take(1),
+                switchMap(() => running$.pipe(take(1))),
+                switchMap((running) =>
+                    defer(() =>
+                        granted.clientOf(asking.wallet.uuid, running).request({
+                            method: 'wallet_switchEthereumChain',
+                            params: [{ chainId: toQuantity(expectedChainId) }],
+                        })
+                    ).pipe(
+                        tap(() => switched$.next({ uuid: asking.wallet.uuid, chain: expectedChain })),
+                        switchMap(() => NEVER),
+                        catchError((error: unknown) => of<SwitchResult>({ failed: error }))
                     )
                 )
             )
-        )
     );
 
     // On each entry into `connecting`, the probe forced and then the chain checked, of the chosen wallet.
@@ -436,17 +434,19 @@ export function ethereumWallet(
         }),
         ...wrongNetworkTransitions<{ wallet: WalletInfo }, typeof wrongNetworkData>({
             chainChecked$,
+            expectedChain,
             carry: ({ wallet }) => ({ wallet }),
             wrongNetworkData,
         }),
         ...connectionTransitions<{ wallet: WalletInfo }>({
             probeChecked$,
             chainChecked$,
+            expectedChain,
             readFailed$: connectionProbe$.pipe(
                 switchMap((probe) => merge(transportFailureCheckStarted$(probe), probeFailedWhileOverwhelmed$(probe, state$)))
             ),
-            networkWentOffline$: network.state$.pipe(filter(atNode('offline'))),
-            networkCameOnline$: network.state$.pipe(filter(atNode('online'))),
+            networkWentOffline$: network.state$.pipe(filter(isNode('offline'))),
+            networkCameOnline$: network.state$.pipe(filter(isNode('online'))),
             close$,
             state$,
             timings,
@@ -503,8 +503,19 @@ export function ethereumWallet(
                 failedChecks: source.failedChecks,
             }),
         },
-        switchDeclined: { $: () => takingSwitch('switchDeclined'), next: (data) => data },
-        switchRequestFailed: { $: () => takingSwitch('switchRequestFailed'), next: (data) => data },
+        // The user declined to switch.
+        switchDeclined: {
+            $: () => switchResult$.pipe(filter(isSwitchDeclined)),
+            next: (_declined, _dest, source) => source,
+        },
+        // The switch request failed in any other way, with the wallet's error.
+        switchRequestFailed: {
+            $: () =>
+                switchResult$.pipe(
+                    filter((result): result is { failed: unknown } => 'failed' in result && !isSwitchDeclined(result))
+                ),
+            next: ({ failed }, _dest, source) => ({ ...source, lastSwitchError: messageOf(failed) }),
+        },
         // A switch request left unanswered goes back to `wrongNetwork`, from where the app may ask again.
         switchTimedOut: {
             $: () => timer(switchTimeoutMs),

@@ -1,8 +1,9 @@
 import { filter, map, type Observable, switchMap } from 'rxjs';
-import { type GraphState, requestOnEntry$ } from '../../utils/machines.js';
+import { type GraphState } from '../../utils/machines.js';
 import { chainChangesIn$, type ConnectionChain, onOtherChain } from './chain/chain.js';
 import { type ConnectionProbeMachine } from './probe/connectionProbe.impl.js';
 import { nextCheckEnded$, type ProbeCheckEnded } from './probe/connectionProbeOutcomes.js';
+import { runOnceOnEntry$ } from '@yaw-rx/ystate/selectors';
 
 /** What the transitions of a graph spreading `connectionReadyOutcomesEdges` react to. */
 export interface ConnectionReadyOutcomesTransitionsOptions<TCarried extends object, TWrongNetwork extends object = object> {
@@ -12,7 +13,7 @@ export interface ConnectionReadyOutcomesTransitionsOptions<TCarried extends obje
     chain$: ConnectionChain;
     /** The chain the connection should be on. */
     expectedChain: string;
-    /** The connection machine's states, from `stateOf$`. */
+    /** The connection machine's states, from `currentNode$`. */
     state$: Observable<GraphState>;
     /** The data every live node carries besides its own, from the node it leaves. */
     carry: (source: TCarried) => TCarried;
@@ -34,7 +35,7 @@ export function probeCheckWhileReady$(
     connectionProbe$: Observable<Pick<ConnectionProbeMachine, 'state$'>>,
     state$: Observable<GraphState>
 ): Observable<ProbeCheckEnded> {
-    return requestOnEntry$(state$, 'ready', () => connectionProbe$.pipe(switchMap(nextCheckEnded$)));
+    return runOnceOnEntry$(state$, 'ready', () => connectionProbe$.pipe(switchMap(nextCheckEnded$)));
 }
 
 /**

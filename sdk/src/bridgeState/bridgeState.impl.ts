@@ -8,18 +8,12 @@ import {
     unavailableRpcDependencies$,
 } from '../proofRequest/connectedRead.js';
 import { type ChainConnections } from '../rpc/connection/connections.js';
-import {
-    atNode,
-    dataOnEntry$,
-    heldAcrossMoves,
-    requestOnEntry$,
-    stateOf$,
-    type StartedMachine,
-    withOutcome,
-} from '../utils/machines.js';
+import { currentNode$, type StartedMachine } from '../utils/machines.js';
 import { beaconSlotOf } from './beaconSlot.js';
 import { BridgeStateGraph, type BridgeStateState } from './bridgeState.js';
 import { type createFinalizedBlockMachine } from './finalizedBlock.impl.js';
+import { isNode, nodeDataOnEntry$, runOnceOnEntry$ } from '@yaw-rx/ystate/selectors';
+import { heldAcrossTransitions } from '@yaw-rx/ystate/operators';
 
 /** The running machines the bridge state is read from. */
 export interface BridgeStateSources {
@@ -48,19 +42,6 @@ interface Finalized {
 }
 
 /**
- * Where the bridge is, for a head and a finalized block: `caughtUp` when the
- * finalized slot is not past `latest_head`, `finalityPastHead` when it is.
- *
- * @param head Solana's `latest_head` and `queue_cursor`.
- * @param finalized Ethereum's finalized block and its slot.
- * @returns The outcome, with the data of the node it leads to.
- */
-const positionOf = (head: Head, finalized: Finalized) =>
-    finalized.slot > head.latestHead
-        ? { outcome: 'finalityPastHead' as const, ...head, jobToBlock: finalized.blockNumber }
-        : { outcome: 'caughtUp' as const, ...head };
-
-/**
  * Starts the bridge state machine: where the bridge is, from the chains
  * alone. It classifies the Solana state account's `latest_head` against
  * Ethereum's finalized slot, both from running machines it is given, which
@@ -78,21 +59,21 @@ export function createBridgeStateMachine(
     ethereumNetwork: BeaconTiming = ETHEREUM_NETWORKS.sepolia
 ) {
     const started$ = new ReplaySubject<StartedMachine<BridgeStateState>>(1);
-    const state$ = stateOf$(started$);
+    const state$ = currentNode$(started$);
 
     // Solana's latest_head and queue_cursor, each time the state account's held value changes them.
     const head$ = sources.bridgeStateAccount.state$.pipe(
-        filter(atNode('current')),
+        filter(isNode('current')),
         map(({ data }) => data.bridgeState),
         filter((bridgeState): bridgeState is NoriSolTokenBridge => bridgeState !== undefined),
         map(({ latestHead, queueCursor }): Head => ({ latestHead, queueCursor })),
         distinctUntilChanged((a, b) => a.latestHead === b.latestHead && a.queueCursor === b.queueCursor),
-        heldAcrossMoves({ replayLatest: true })
+        heldAcrossTransitions({ replayLatest: true })
     );
 
     // Ethereum's finalized block and its slot, each time the held block changes.
     const finalized$ = sources.finalizedBlock.state$.pipe(
-        filter(atNode('current')),
+        filter(isNode('current')),
         map(
             ({ data }): Finalized => ({
                 blockNumber: BigInt(data.blockNumber),
@@ -100,38 +81,35 @@ export function createBridgeStateMachine(
             })
         ),
         distinctUntilChanged((a, b) => a.blockNumber === b.blockNumber),
-        heldAcrossMoves({ replayLatest: true })
+        heldAcrossTransitions({ replayLatest: true })
     );
 
     // `undetermined` decides once its RPC connections are usable and both sources hold a value.
-    const fromUndetermined$ = requestOnEntry$(state$, 'undetermined', () =>
-        bothReady$(connections).pipe(
-            switchMap(() => combineLatest([head$, finalized$]).pipe(take(1))),
-            map(([head, finalized]) => positionOf(head, finalized))
-        )
+    const fromUndetermined$ = runOnceOnEntry$(state$, 'undetermined', () =>
+        bothReady$(connections).pipe(switchMap(() => combineLatest([head$, finalized$]).pipe(take(1))))
     );
 
     // `updateLanded` decides on entry, against the finalized slot held then.
-    const fromUpdateLanded$ = requestOnEntry$(state$, 'updateLanded', (head) =>
+    const fromUpdateLanded$ = runOnceOnEntry$(state$, 'updateLanded', (head) =>
         finalized$.pipe(
             take(1),
-            map((finalized) => positionOf(head, finalized))
+            map((finalized): [Head, Finalized] => [head, finalized])
         )
     );
 
     // `awaitingFinality` waits for a finalized slot past latest_head.
-    const finalityArrived$ = dataOnEntry$(state$, 'awaitingFinality').pipe(
+    const finalityArrived$ = nodeDataOnEntry$(state$, 'awaitingFinality').pipe(
         switchMap((head) =>
             finalized$.pipe(
                 filter((finalized) => finalized.slot > head.latestHead),
                 take(1),
-                map((finalized) => positionOf(head, finalized))
+                map((finalized): [Head, Finalized] => [head, finalized])
             )
         )
     );
 
     // An update landed: latest_head moved away from the one the node holds.
-    const updateLanded$ = merge(dataOnEntry$(state$, 'awaitingFinality'), dataOnEntry$(state$, 'awaitingProof')).pipe(
+    const updateLanded$ = merge(nodeDataOnEntry$(state$, 'awaitingFinality'), nodeDataOnEntry$(state$, 'awaitingProof')).pipe(
         switchMap((held) =>
             head$.pipe(
                 filter((head) => head.latestHead !== held.latestHead),
@@ -141,18 +119,21 @@ export function createBridgeStateMachine(
     );
 
     const machine = BridgeStateGraph.implement({
+        // The finalized slot is not past latest_head.
         caughtUp: {
-            $: () => merge(withOutcome(fromUndetermined$, 'caughtUp'), withOutcome(fromUpdateLanded$, 'caughtUp')),
-            next: ({ latestHead, queueCursor }) => ({ latestHead, queueCursor }),
+            $: () =>
+                merge(fromUndetermined$, fromUpdateLanded$).pipe(
+                    filter(([head, finalized]) => finalized.slot <= head.latestHead)
+                ),
+            next: ([{ latestHead, queueCursor }]) => ({ latestHead, queueCursor }),
         },
+        // The finalized slot is past latest_head: the job runs to the finalized block.
         finalityPastHead: {
             $: () =>
-                merge(
-                    withOutcome(fromUndetermined$, 'finalityPastHead'),
-                    withOutcome(fromUpdateLanded$, 'finalityPastHead'),
-                    withOutcome(finalityArrived$, 'finalityPastHead')
+                merge(fromUndetermined$, fromUpdateLanded$, finalityArrived$).pipe(
+                    filter(([head, finalized]) => finalized.slot > head.latestHead)
                 ),
-            next: ({ latestHead, queueCursor, jobToBlock }) => ({ latestHead, queueCursor, jobToBlock }),
+            next: ([{ latestHead, queueCursor }, finalized]) => ({ latestHead, queueCursor, jobToBlock: finalized.blockNumber }),
         },
         updateLanded: {
             $: () => updateLanded$,
