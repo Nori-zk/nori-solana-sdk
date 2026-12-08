@@ -1,6 +1,6 @@
 import { define, type StateUnion } from '@yaw-rx/ystate';
-import { readThroughConnectionsOf } from '../rpc/connection/operations/readThroughConnections.js';
-import { type SolanaSignatureStatus } from '../rpc/solana/signatureStatus.js';
+import { type SolanaSignatureStatus } from '../../../solana/signatureStatus.js';
+import { readThroughConnectionsOf } from '../readThroughConnections.js';
 
 /**
  * A Solana transaction's status, read through the Solana connection

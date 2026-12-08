@@ -14,11 +14,11 @@ import {
 } from '../../proofRequest/getProofRequestStateSnapshot.js';
 import { ProofRequestState } from '../../proofRequest/types.js';
 import { type Connections } from '../../rpc/connection/connections.js';
+import { createSolanaSignerTransactionMachine } from '../../rpc/connection/operations/transactions/solanaTransaction.impl.js';
 import { proofQueueBatchAddress$, stateAddress$ } from '../../rpc/solana/programAddresses.js';
 import { mintCall$ } from '../../rpc/solana/tokenBridgeInstructions.js';
 import { createMintedSoFarMachine } from '../../tokenBridge/mintedSoFar.impl.js';
 import { createTokenBalanceMachine } from '../../tokenBridge/tokenBalance.impl.js';
-import { createSolanaSignerTransactionMachine } from '../../transaction/solanaSignerTransaction.impl.js';
 import { waitForNode, waitForState } from '../testUtils.js';
 import { airdrop, connectTo, landed, setAccount, validator, WAIT_MS, WS_URL } from './localValidator.js';
 
@@ -30,6 +30,19 @@ const BPF_LOADER_2 = address('BPFLoader2111111111111111111111111111111111');
 
 /** What the deposit locked on Ethereum, in the bridged token's units. */
 const LOCKED_SO_FAR = 1_000n;
+
+/**
+ * Sends a signer transaction once it is ready, and waits for its receipt to confirm it.
+ *
+ * @param transaction The transaction machine.
+ */
+async function sentAndConfirmed(transaction: ReturnType<typeof createSolanaSignerTransactionMachine>) {
+    await waitForNode(transaction, 'ready', WAIT_MS);
+    transaction.send();
+    await waitForNode(transaction, 'sent', WAIT_MS);
+    const receipt = await firstValueFrom(transaction.receipt$);
+    await waitForNode(receipt, 'confirmed', WAIT_MS);
+}
 
 /**
  * Makes sure the Nori program runs on the validator and its bridge is
@@ -63,9 +76,8 @@ async function bridgeOn(connections: Connections): Promise<string> {
             ],
             { commitment: 'confirmed' }
         );
-        await waitForNode(initialize, 'ready', WAIT_MS);
-        initialize.send();
-        await waitForNode(initialize, 'confirmed', WAIT_MS);
+        await sentAndConfirmed(initialize);
+        initialize.close();
     }
     const { value } = await validator.getAccountInfo(state, { encoding: 'base64' }).send();
     if (value === null) throw new Error('The bridge is initialized.');
@@ -74,7 +86,7 @@ async function bridgeOn(connections: Connections): Promise<string> {
 }
 
 describe('minting on a local validator', () => {
-    test('a recipient mints with its verified witness: the signer transaction is confirmed, and its minted-so-far and balance follow', async () => {
+    test('a recipient mints with its verified witness: the mint\'s receipt confirms it, and its minted-so-far and balance follow', async () => {
         const connections = await connectTo(WS_URL);
         const ethTokenBridgeAddress = await bridgeOn(connections);
         const recipient = await generateKeyPairSigner();
@@ -129,9 +141,7 @@ describe('minting on a local validator', () => {
             [await firstValueFrom(mintCall$(recipient, verifiedWitness, proofQueueBatchAddress))],
             { commitment: 'confirmed' }
         );
-        await waitForNode(mint, 'ready', WAIT_MS);
-        mint.send();
-        await waitForNode(mint, 'confirmed', WAIT_MS);
+        await sentAndConfirmed(mint);
         await waitForState(minted, (state) => state.node === 'current' && state.data.minted === LOCKED_SO_FAR, WAIT_MS);
         await waitForState(balance, (state) => state.node === 'current' && state.data.balance === LOCKED_SO_FAR, WAIT_MS);
 
@@ -151,6 +161,7 @@ describe('minting on a local validator', () => {
         );
         minted.close();
         balance.close();
+        mint.close();
         mintAgain.close();
         connections.close();
     });

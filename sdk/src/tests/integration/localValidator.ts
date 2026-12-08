@@ -1,11 +1,15 @@
 import { type Address, createSolanaRpc, generateKeyPairSigner, lamports, type Signature } from '@solana/kit';
 import { type Connections, createConnections } from '../../rpc/connection/connections.js';
-import { createSignatureStatusMachine } from '../../transaction/signatureStatus.impl.js';
+import { createSignatureStatusMachine } from '../../rpc/connection/operations/transactions/signatureStatus.impl.js';
 import { waitForState } from '../testUtils.js';
 
 /** A running local validator (`surfpool start`): its RPC and websocket. */
 export const RPC_URL = process.env.SOLANA_RPC_URL ?? 'http://127.0.0.1:8899';
 export const WS_URL = process.env.SOLANA_WS_URL ?? 'ws://127.0.0.1:8900';
+
+/** An address nothing listens on: Ethereum's endpoint and Nori's websocket point at it, so neither ever connects. */
+const CLOSED_PORT_HTTP = 'http://127.0.0.1:1';
+const CLOSED_PORT_WS = 'ws://127.0.0.1:1';
 
 /** What a test does to the validator directly: airdrops, planting accounts, and reading where it is. */
 export const validator = createSolanaRpc(RPC_URL);
@@ -15,7 +19,8 @@ export const WAIT_MS = 60_000;
 
 /**
  * The app's connections to the local validator alone: the network check
- * probes the validator, and Nori's websocket points at a closed port.
+ * probes the validator, and Ethereum's http and Nori's websocket point at a
+ * closed port.
  *
  * @param websocketUrl Solana's websocket.
  * @param walletEvents Where a Solana wallet registers itself, for connections with one.
@@ -24,14 +29,14 @@ export const WAIT_MS = 60_000;
 export async function connectTo(websocketUrl: string, walletEvents?: EventTarget) {
     const expectedGenesisHash = await validator.getGenesisHash().send();
     return createConnections({
-        ethereum: { expectedChainId: 1n },
+        ethereum: { expectedChainId: 1n, http: { rpcUrls: [CLOSED_PORT_HTTP] } },
         solana: {
             expectedGenesisHash,
             http: { rpcUrls: [RPC_URL] },
             websocket: [{ url: websocketUrl, genesisHash: expectedGenesisHash }],
             ...(walletEvents && { wallet: true as const }),
         },
-        nori: { websocket: { url: 'ws://127.0.0.1:1' } },
+        nori: { websocket: { url: CLOSED_PORT_WS } },
         network: { probeUrls: [RPC_URL] },
         healthChecks: { intervalMs: 500 },
         ...(walletEvents && { walletEvents }),

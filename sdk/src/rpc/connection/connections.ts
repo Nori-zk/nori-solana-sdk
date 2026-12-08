@@ -55,6 +55,7 @@ import {
     type RequestTransport,
     seatPriorityOf,
     type SubscriptionTransport,
+    TransportsNotProvidedError,
 } from './apiMethodTransportSupport.js';
 import { checkConnectionsOptions } from './connectionsOptionsChecks.js';
 import { SERVING_NODES } from './connection.js';
@@ -1007,13 +1008,16 @@ function openConnections(options: ConnectionsOptions) {
     const { expectedChainId } = options.ethereum;
     const { healthCheckIntervalMs } = resolveHealthCheckTimings(timings);
 
-    // Each chain's clock reads through the chains, so it is started once they exist, and passed in then, as the
-    // network probe's members are. Each chain's websocket and wallet pools measure their subscriptions' lag against
-    // the slot or block the chain's clock places it at, while the clock is `tracking`.
+    // Each chain's one clock, as a stream: it emits the running clock, errors with its factory's refusal when the
+    // chain cannot be sampled (`TransportsNotProvidedError`), and completes when the clock is closed. Each clock reads
+    // through the chains, so it is started once they exist. Each chain's websocket and wallet pools measure their
+    // subscriptions' lag against the slot or block the chain's clock places it at, while the clock is `tracking`; a
+    // chain whose clock was refused has no lag measured.
     const ethereumClock$ = new ReplaySubject<ChainClock>(1);
     const solanaClock$ = new ReplaySubject<ChainClock>(1);
     const trackedPositionOf$ = (clock$: Observable<ChainClock>): Observable<bigint> =>
         clock$.pipe(
+            catchError((refused: unknown) => (refused instanceof TransportsNotProvidedError ? NEVER : throwError(() => refused))),
             switchMap((clock) => chainPositionEstimateOf$(clock)),
             filter(({ trusted }) => trusted),
             map(({ position }) => BigInt(position))
@@ -1092,17 +1096,23 @@ function openConnections(options: ConnectionsOptions) {
     // The account the Ethereum wallet shares, kept on the wallet.
     const ethereumAccount = options.ethereum.wallet ? createWalletAccountMachine({ ethereum, solana }) : undefined;
 
-    // A clock for each chain with a websocket: its subscriptions are the ones whose lag the clock measures (spec 9.6).
-    // Each clock reads its tip independent of the websocket it measures: Solana's over http alone, so it needs http
-    // too; Ethereum's over http or the wallet, so it needs one of them, and with a wallet it also measures the wallet's
-    // subscriptions.
-    const ethereumClock =
-        (ethereumWs || ethereumWalletTransport) && (ethereumHttpTransport || ethereumWalletTransport)
-            ? createEthereumClockMachine({ ethereum, solana })
-            : undefined;
-    const solanaClock = solanaWs && solanaHttpTransport ? createSolanaClockMachine({ ethereum, solana }) : undefined;
-    if (ethereumClock !== undefined) ethereumClock$.next(ethereumClock);
-    if (solanaClock !== undefined) solanaClock$.next(solanaClock);
+    // Each chain's clock, started into its stream; its factory's refusal is the stream's error. Each start gives back
+    // what completes that stream, stopping the clock's sampling with it.
+    const startClock = (clock$: ReplaySubject<ChainClock>, start: () => ChainClock): (() => void) => {
+        try {
+            const clock = start();
+            clock$.next(clock);
+            return () => {
+                clock.close();
+                clock$.complete();
+            };
+        } catch (refused) {
+            clock$.error(refused);
+            return () => undefined;
+        }
+    };
+    const completeEthereumClock = startClock(ethereumClock$, () => createEthereumClockMachine({ ethereum, solana }));
+    const completeSolanaClock = startClock(solanaClock$, () => createSolanaClockMachine({ ethereum, solana }));
 
     const noriWs = noriWebsocket({ ...websocketSettings, url: options.nori?.websocket?.url }, network, networkConnectionProbe);
     // Everything read from Nori's websocket is started once here and shared:
@@ -1139,19 +1149,24 @@ function openConnections(options: ConnectionsOptions) {
         ethereum: Object.assign(ethereum, {
             wallet: Object.assign(ethereum.wallet, { account: ethereumAccount }),
             /**
-             * Ethereum's clock, when Ethereum has a websocket or a wallet, and http or a wallet to read its tip
-             * through: which block its head is at on our clock.
+             * Ethereum's one clock: which block its head is at on our clock. It emits the running clock, errors with
+             * its factory's refusal when Ethereum cannot be sampled (`createEthereumClockMachine`), and completes when
+             * the connections close.
              */
-            clock: ethereumClock,
+            clock$: ethereumClock$.asObservable(),
         }),
         solana: Object.assign(solana, {
-            /** Solana's clock, when Solana has a websocket and http: which finalized slot it is at on our clock. */
-            clock: solanaClock,
+            /**
+             * Solana's one clock: which finalized slot it is at on our clock. It emits the running clock, errors with
+             * its factory's refusal when Solana cannot be sampled (`createSolanaClockMachine`), and completes when
+             * the connections close.
+             */
+            clock$: solanaClock$.asObservable(),
         }),
         nori,
         close: () => {
-            ethereumClock?.close();
-            solanaClock?.close();
+            completeEthereumClock();
+            completeSolanaClock();
             ethereumAccount?.close();
             ethereum.http.close();
             ethereum.websocket.close();

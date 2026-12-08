@@ -1,8 +1,8 @@
 import { type EthereumProvider } from '@nori-zk/ethereum-solana-bridge/iso-provider';
 import { forkJoin, map, type Observable, of, switchMap } from 'rxjs';
-import { blockNumber$ } from '../rpc/eth/blockNumber.js';
-import { ethRpcRead$ } from '../rpc/eth/ethRpcRead.js';
-import { type EthereumTransactionReceipt, transactionReceipt$ } from '../rpc/eth/transactionReceipt.js';
+import { blockNumber$ } from './blockNumber.js';
+import { ethRpcRead$ } from './ethRpcRead.js';
+import { type EthereumTransactionReceipt, transactionReceipt$ } from './transactionReceipt.js';
 
 /**
  * A transaction followed on Ethereum by its hash, as the last read found

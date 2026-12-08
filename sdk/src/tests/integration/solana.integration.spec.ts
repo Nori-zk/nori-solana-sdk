@@ -17,13 +17,17 @@ import {
     signature as signatureOf,
     type TransactionSigner,
 } from '@solana/kit';
+import { filter, firstValueFrom } from 'rxjs';
 import { airdrop, connectTo, freshAddress, landed, validator, WAIT_MS, WS_URL } from './localValidator.js';
-import { createSolanaSignerTransactionMachine } from '../../transaction/solanaSignerTransaction.impl.js';
-import { createSolanaWalletTransactionMachine } from '../../transaction/solanaWalletTransaction.impl.js';
+import {
+    createSolanaSignerTransactionMachine,
+    createSolanaWalletTransactionMachine,
+} from '../../rpc/connection/operations/transactions/solanaTransaction.impl.js';
+import { createSolanaTransactionReceiptMachine } from '../../rpc/connection/operations/transactions/solanaTransactionReceipt.impl.js';
+import { createSignatureStatusMachine } from '../../rpc/connection/operations/transactions/signatureStatus.impl.js';
 import { createSolanaChangesMachine } from '../../rpc/solana/solanaChanges.impl.js';
 import { createSolanaAccountMachine } from '../../solana/account.impl.js';
 import { createTransactionLogsMachine } from '../../solana/transactionLogs.impl.js';
-import { createSignatureStatusMachine } from '../../transaction/signatureStatus.impl.js';
 import { nodesUntil, statesDuring, waitForNode, waitForState } from '../testUtils.js';
 
 const SYSTEM_PROGRAM_ADDRESS = address('11111111111111111111111111111111');
@@ -106,7 +110,7 @@ function registerWallet(walletEvents: EventTarget, keyPair: KeyPairSigner, decli
 }
 
 describe('the Solana changes machine, on a local validator', () => {
-    test('subscribes for new roots: the node acknowledges, and each root is a change', async () => {
+    test('subscribes for new roots once the pool seats it and the node acknowledges, and each root is a change', async () => {
         const connections = await connectTo(WS_URL);
         const changes = createSolanaChangesMachine(connections.solana);
         await waitForState(changes, (state) => state.node === 'subscribed' && state.data.acknowledged, WAIT_MS);
@@ -165,13 +169,15 @@ describe('the Solana value machines, on a local validator', () => {
         connections.close();
     });
 
-    test('a transaction the cluster never sees ends expired once the block height passes its last valid one', async () => {
+    test('a transaction the cluster never sees: its receipt ends expired once the block height passes its last valid one', async () => {
         const connections = await connectTo(WS_URL);
         const neverSent = signatureOf(getBase58Decoder().decode(crypto.getRandomValues(new Uint8Array(64))));
         const lastValidBlockHeight = Number(await validator.getBlockHeight({ commitment: 'finalized' }).send());
-        const status = createSignatureStatusMachine(connections, neverSent, 'finalized', lastValidBlockHeight);
-        const expired = await waitForNode(status, 'expired', WAIT_MS);
+        const receipt = createSolanaTransactionReceiptMachine(connections, neverSent, lastValidBlockHeight);
+        const expired = await waitForNode(receipt, 'expired', WAIT_MS);
+        expect(expired.data.lastValidBlockHeight).toBe(lastValidBlockHeight);
         expect(expired.data.blockHeight).toBeGreaterThan(lastValidBlockHeight);
+        receipt.close();
         connections.close();
     });
 
@@ -188,16 +194,12 @@ describe('the Solana value machines, on a local validator', () => {
         expect(first.node === 'current' && first.data.account?.owner).toBe('11111111111111111111111111111111');
 
         await airdrop(address, 2n);
-        await waitForState(
-            account,
-            (state) => state.node === 'current' && state.data.account?.lamports === 3_000_000_000n,
-            WAIT_MS
-        );
+        await waitForState(account, (state) => state.node === 'current' && state.data.account?.lamports === 3_000_000_000n, WAIT_MS);
         account.close();
         connections.close();
     });
 
-    test('the signer transaction machine sends a transfer and follows it until it is finalized', async () => {
+    test('the signer transaction machine sends a transfer, and its receipt follows it until it is finalized', async () => {
         const connections = await connectTo(WS_URL);
         const payer = await generateKeyPairSigner();
         await landed(connections, await airdrop(payer.address));
@@ -206,9 +208,15 @@ describe('the Solana value machines, on a local validator', () => {
         ]);
         await waitForNode(transfer, 'ready', WAIT_MS);
         transfer.send();
-        const confirmed = await waitForNode(transfer, 'confirmed', WAIT_MS);
+        const sent = await waitForNode(transfer, 'sent', WAIT_MS);
+        expect(sent.data.lastValidBlockHeight).toBeGreaterThan(0);
+
+        const receipt = await firstValueFrom(transfer.receipt$);
+        const confirmed = await waitForNode(receipt, 'confirmed', WAIT_MS);
+        expect(confirmed.data.signature).toBe(sent.data.signature);
         expect(confirmed.data.status.err).toBeNull();
         expect(confirmed.data.status.confirmationStatus).toBe('finalized');
+        transfer.close();
         connections.close();
     });
 
@@ -231,7 +239,7 @@ describe('the Solana value machines, on a local validator', () => {
         connections.close();
     });
 
-    test('the wallet transaction machine waits for the wallet, which the user connects, then sends and follows a transfer', async () => {
+    test('the wallet transaction machine waits for the wallet, which the user connects, then sends a transfer its receipt follows', async () => {
         const walletEvents = new EventTarget();
         const owner = await generateKeyPairSigner();
         registerWallet(walletEvents, owner);
@@ -253,8 +261,11 @@ describe('the Solana value machines, on a local validator', () => {
         expect(ready.data.account).toBe(owner.address);
         await waitForNode(transfer, 'ready', WAIT_MS);
         transfer.send();
-        const confirmed = await waitForNode(transfer, 'confirmed', WAIT_MS);
+        await waitForNode(transfer, 'sent', WAIT_MS);
+        const receipt = await firstValueFrom(transfer.receipt$);
+        const confirmed = await waitForNode(receipt, 'confirmed', WAIT_MS);
         expect(confirmed.data.status.err).toBeNull();
+        transfer.close();
         connections.close();
     });
 
@@ -274,10 +285,10 @@ describe('the Solana value machines, on a local validator', () => {
         ]);
         const declined = nodesUntil(transfer, 'declined', WAIT_MS);
         transfer.send();
-        expect(await declined).toEqual(['askingToSign', 'declined']);
+        expect(await declined).toEqual(['sending', 'declined']);
         const declinedAgain = nodesUntil(transfer, 'declined', WAIT_MS);
         transfer.send();
-        expect(await declinedAgain).toEqual(['askingToSign', 'declined']);
+        expect(await declinedAgain).toEqual(['sending', 'declined']);
         transfer.close();
         connections.close();
     });
@@ -306,15 +317,31 @@ describe('the Solana value machines, on a local validator', () => {
 });
 
 describe('the Solana websocket on the local validator', () => {
-    test('checks itself with a subscription the node acknowledges, and a quiet socket stays ready across heartbeats: the node answers the ping', async () => {
+    test('is ready once its socket opens and its probe passes, and a quiet socket stays ready across heartbeats: the node answers the ping', async () => {
         const connections = await connectTo(WS_URL);
         const websocket = connections.solana.websocket.connection;
+        if (websocket === undefined) throw new Error('The connections have a Solana websocket.');
         await waitForNode(websocket, 'ready', WAIT_MS);
 
         // With checks every 500 ms, a socket is pinged after 500 ms of quiet and dropped after 1000 ms without a reply.
         const quiet = await statesDuring(websocket, 4_000);
 
         expect(new Set(quiet.map(({ node }) => node))).toEqual(new Set(['ready']));
+        connections.close();
+    }, WAIT_MS);
+
+    test('a subscription on it has a seat in its pool, and the pool counts it open on the session', async () => {
+        const connections = await connectTo(WS_URL);
+        const websocket = connections.solana.websocket.connection;
+        const metrics$ = connections.solana.websocket.metrics$;
+        if (websocket === undefined || metrics$ === undefined) throw new Error('The connections have a Solana websocket.');
+        await waitForNode(websocket, 'ready', WAIT_MS);
+        const changes = createSolanaChangesMachine(connections.solana);
+        await waitForState(changes, (state) => state.node === 'subscribed' && state.data.changes >= 2, WAIT_MS);
+
+        const metrics = await firstValueFrom(metrics$.pipe(filter(({ pushesPerSecond }) => pushesPerSecond > 0)));
+        expect(metrics).toEqual(expect.objectContaining({ seatRequests: 1, subscriptionsWithASeat: 1, sessionSubscriptions: 1 }));
+        changes.close();
         connections.close();
     }, WAIT_MS);
 });

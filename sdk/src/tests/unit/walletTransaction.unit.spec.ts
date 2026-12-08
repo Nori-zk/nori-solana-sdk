@@ -1,5 +1,6 @@
 import { type TransactionRequest } from 'ethers';
-import { createWalletTransactionMachine } from '../../rpc/connection/operations/transactions/walletTransaction.impl.js';
+import { firstValueFrom } from 'rxjs';
+import { createWalletTransactionMachine } from '../../rpc/connection/operations/transactions/transaction.impl.js';
 import {
     createFakeEthereumProvider,
     createFakeSolanaRpc,
@@ -8,9 +9,9 @@ import {
     type FakeSentTransaction,
     QUEUE_ADDRESS,
     statesDuring,
-    waitForNode,
     TARGET_A,
     transactionHashOf,
+    waitForNode,
 } from '../testUtils.js';
 
 /** A transaction the fake Ethereum node has mined, at block 100. */
@@ -49,7 +50,7 @@ async function setUp(walletNode: string, ...answers: (() => Promise<FakeSentTran
     });
     const solana = await createFakeSolanaRpc([]);
     const test = createTestConnections(ethereum.provider, solana.rpc, fake.wallet);
-    await waitForNode(test.connections.ethereum.http.connection, 'ready');
+    await waitForNode(test.ethereumConnection, 'ready');
     return { ...fake, ...test, asked };
 }
 
@@ -57,19 +58,23 @@ async function setUp(walletNode: string, ...answers: (() => Promise<FakeSentTran
 const nodesDuring = async (machine: Parameters<typeof statesDuring>[0]) =>
     new Set((await statesDuring(machine, 50)).map((state) => (state as { node: string }).node));
 
-describe('Ethereum wallet transaction machine', () => {
-    test('waits in ready for a send request, then asks the wallet and follows the transaction until it is confirmed', async () => {
+describe('Ethereum transaction through the user\'s wallet', () => {
+    test('waits in ready for a send request, then asks the wallet and ends sent; its receipt machine follows it until it is confirmed', async () => {
         const { connections, asked, close } = await setUp('ready', sentAs(MINED));
         const transaction = createWalletTransactionMachine(connections, CALL);
 
         expect(await nodesDuring(transaction)).toEqual(new Set(['ready']));
         expect(asked).toEqual([]);
         transaction.send();
-        const confirmed = await waitForNode(transaction, 'confirmed');
+        const sent = await waitForNode(transaction, 'sent');
+        expect(sent.data).toEqual({ transaction: { ...CALL, nonce: 0 }, transactionHash: MINED, from: TARGET_A });
+        expect(asked).toEqual([expect.objectContaining(CALL)]);
+
+        const receipt = await firstValueFrom(transaction.receipt$);
+        const confirmed = await waitForNode(receipt, 'confirmed');
         expect(confirmed.data).toEqual(
             expect.objectContaining({ transactionHash: MINED, receipt: expect.objectContaining({ status: 1 }) })
         );
-        expect(asked).toEqual([expect.objectContaining(CALL)]);
         transaction.close();
         close();
     });
@@ -98,13 +103,13 @@ describe('Ethereum wallet transaction machine', () => {
         expect(await nodesDuring(transaction)).toEqual(new Set(['declined']));
         expect(asked).toHaveLength(1);
         transaction.send();
-        await waitForNode(transaction, 'confirmed');
+        await waitForNode(transaction, 'sent');
         expect(asked).toHaveLength(2);
         transaction.close();
         close();
     });
 
-    test('a request the contract reverts holds the revert name; one the wallet refuses holds its error', async () => {
+    test('a request the contract reverts holds the revert\'s name; one the wallet fails holds its error', async () => {
         const refusedByContract = await setUp('ready', () => Promise.reject(reverted('QueueFull')));
         const refusing = createWalletTransactionMachine(refusedByContract.connections, CALL);
         refusing.send();
@@ -125,7 +130,7 @@ describe('Ethereum wallet transaction machine', () => {
         refusedByWallet.close();
     });
 
-    test('the wallet dropping while asking fails the request, which is not sent again by itself', async () => {
+    test('the wallet dropping while it asks fails the send, which is not sent again by itself', async () => {
         const { connections, state$, asked, close } = await setUp(
             'ready',
             () => new Promise<FakeSentTransaction>(() => undefined)
@@ -133,7 +138,7 @@ describe('Ethereum wallet transaction machine', () => {
         const transaction = createWalletTransactionMachine(connections, CALL);
 
         transaction.send();
-        await waitForNode(transaction, 'askingToSign');
+        await waitForNode(transaction, 'sending');
         state$.next({ node: 'waitingToRetry', data: {} });
         const failed = await waitForNode(transaction, 'sendFailed');
         expect(failed.data).toEqual({

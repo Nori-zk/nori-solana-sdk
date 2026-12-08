@@ -1,6 +1,6 @@
 import { define, type StateUnion } from '@yaw-rx/ystate';
 import { readThroughConnectionsOf } from '../rpc/connection/operations/readThroughConnections.js';
-import { transactionFollowOf } from '../transaction/transactionFollow.js';
+import { transactionFollowOf } from '../rpc/eth/transactionFollow.js';
 import type {
     ProofAvailableProofRequestSnapshot,
     UndeterminedProofRequestSnapshot,

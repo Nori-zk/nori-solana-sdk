@@ -1,5 +1,7 @@
 import {
     combineLatest,
+    concat,
+    concatMap,
     filter,
     map,
     merge,
@@ -15,6 +17,7 @@ import {
     take,
     takeUntil,
     timer,
+    toArray,
 } from 'rxjs';
 import { type ApiMethodTransportSupport } from '../apiMethodTransportSupport.js';
 import {
@@ -47,7 +50,7 @@ import {
     withOutcome,
 } from '../../../utils/machines.js';
 import { type HealthCheckTimings, resolveHealthCheckTimings, retryDelayMs } from '../healthCheckTimings.js';
-import { type ReadThroughConnectionsState } from './readThroughConnections.js';
+import { ReadThroughConnectionsGraph, type ReadThroughConnectionsState } from './readThroughConnections.js';
 
 /** How long a failed read waits before reading again. */
 export type ReadRetryBackoff = Pick<HealthCheckTimings, 'retryBackoff'>;
@@ -107,13 +110,9 @@ function pushedValueOf<TPush, TPrevious, TData>(
 
 /**
  * How one read ended, with the data it was read from and the node that read
- * it. A read that brought a value ends `succeeded`, bound for `current`, or
- * in one of the graph's own outcomes (`TOutcome`), as `outcomeOf` names it.
+ * it. A read that brought a value ends `succeeded`, bound for `current`.
  */
-export type ReadThroughConnectionsRead<TData, TPrevious = TData, TOutcome extends string = never> = (
-    | Exclude<ConnectedRead<TData>, { outcome: 'succeeded' }>
-    | { [TArrived in 'succeeded' | TOutcome]: { outcome: TArrived; value: TData } }['succeeded' | TOutcome]
-) & {
+export type ReadThroughConnectionsRead<TData, TPrevious = TData> = ConnectedRead<TData> & {
     previous: TPrevious;
     node: 'loading' | 'refreshing';
 };
@@ -122,15 +121,9 @@ export type ReadThroughConnectionsRead<TData, TPrevious = TData, TOutcome extend
  * What a graph built with `readThroughConnectionsOf` reads, and when it
  * reads again: `TData` is what a read returns, `TPrevious` the data it reads
  * from, the shape of the graph's `current` node, `TPush` what each push of
- * `pushedBy` carries, and `TOutcome` the graph's own outcomes a read can end
- * in.
+ * `pushedBy` carries.
  */
-export interface ReadThroughConnectionsOptions<
-    TData extends object,
-    TPrevious extends object = TData,
-    TPush = never,
-    TOutcome extends string = never,
-> {
+export interface ReadThroughConnectionsOptions<TData extends object, TPrevious extends object = TData, TPush = never> {
     /** The two chains, with their running connectivity machines. */
     connections: ProofRequestConnections;
     /** The machine's states, from `stateOf$`. */
@@ -163,14 +156,6 @@ export interface ReadThroughConnectionsOptions<
         pushes: () => Observable<TPush>;
         value: (pushed: TPush, previous: TPrevious) => TData;
     };
-    /**
-     * The outcome a read that brought a value ends in: `succeeded`, which
-     * `valueArrived` takes to `current`, or one of the graph's own outcomes,
-     * which its own transition of the same name takes from the shared read
-     * (`withOutcome(read$, outcome)`), e.g. `blockhashExpired` for a
-     * transaction that can no longer land (default: always `succeeded`).
-     */
-    outcomeOf?: (value: TData, previous: TPrevious, node: 'loading' | 'refreshing') => 'succeeded' | TOutcome;
     /** Whether Ethereum's calls or logs order applies (default: calls). */
     kind?: 'calls' | 'logs';
     /** The chains the read goes through, or the one transport it needs (default: both chains). */
@@ -203,19 +188,15 @@ export interface ReadThroughConnectionsOptions<
  *   - `transitions`: the transitions, by name.
  *   - `read$`: the shared read's outcomes, for a graph's own transitions on them.
  */
-export function readThroughConnectionsTransitions<
-    TData extends object,
-    TPrevious extends object = TData,
-    TPush = never,
-    TOutcome extends string = never,
->(options: ReadThroughConnectionsOptions<TData, TPrevious, TPush, TOutcome>) {
+export function readThroughConnectionsTransitions<TData extends object, TPrevious extends object = TData, TPush = never>(
+    options: ReadThroughConnectionsOptions<TData, TPrevious, TPush>
+) {
     const {
         connections,
         state$,
         read,
         refreshOn,
         pushedBy,
-        outcomeOf = (): 'succeeded' | TOutcome => 'succeeded',
         kind = 'calls',
         needs,
         transportSupport = 'any',
@@ -260,9 +241,8 @@ export function readThroughConnectionsTransitions<
 
     // The outcome edges of `loading` and `refreshing` share one read per entry
     // into either, started once `refreshOn` is following. Until then, needs
-    // that cannot serve the read move it to wait for them. A read that brought
-    // a value ends in the outcome `outcomeOf` names for it.
-    const read$: Observable<ReadThroughConnectionsRead<TData, TPrevious, TOutcome>> = state$.pipe(
+    // that cannot serve the read move it to wait for them.
+    const read$: Observable<ReadThroughConnectionsRead<TData, TPrevious>> = state$.pipe(
         filter(({ node }) => node === 'loading' || node === 'refreshing'),
         switchMap(({ node, data }) => {
             const previous = ownDataOf<TPrevious>(data);
@@ -291,12 +271,7 @@ export function readThroughConnectionsTransitions<
                 )
             ).pipe(
                 take(1),
-                map(
-                    (ended): ReadThroughConnectionsRead<TData, TPrevious, TOutcome> =>
-                        ended.outcome === 'succeeded'
-                            ? { outcome: outcomeOf(ended.value, previous, at), value: ended.value, previous, node: at }
-                            : { ...ended, previous, node: at }
-                )
+                map((ended): ReadThroughConnectionsRead<TData, TPrevious> => ({ ...ended, previous, node: at }))
             );
         }),
         share()
@@ -447,6 +422,23 @@ export function readMachineValue$<TState extends GraphState>(
 }
 
 /**
+ * Each value a machine built with `readThroughConnectionsOf` holds, as it
+ * reads it: its data each time it is `current`. While it loads, refreshes,
+ * waits for a connection or fails, nothing: its own state shows why.
+ *
+ * @param machine The running machine read from.
+ * @returns Its `current` data, each time it is `current`.
+ */
+export function readMachineValues$<TState extends GraphState>(
+    machine: StartedMachine<TState>
+): Observable<Extract<TState, { node: 'current' }>['data']> {
+    return machine.state$.pipe(
+        filter((state) => state.node === 'current'),
+        map((state) => state.data as Extract<TState, { node: 'current' }>['data'])
+    );
+}
+
+/**
  * The states of a machine built with `readThroughConnectionsOf` that
  * another machine reading its value refreshes on: each `current` value
  * `changed` says differs from what it read, each wait for a connection and
@@ -469,17 +461,191 @@ export function readMachineChanged$<TState extends GraphState>(
     );
 }
 
+/** An edge of `readThroughConnectionsOf`. */
+type ReadThroughEdge = keyof typeof ReadThroughConnectionsGraph.edges;
+
+/** One move of a machine built with `readThroughConnectionsOf`: the edge it moved on, the state it left, and the state it entered. */
+export type ReadMachineMove<TState extends GraphState> = { edge: ReadThroughEdge; left: TState; state: TState };
+
+/**
+ * Whether an edge a read machine moved on is an edge of `readThroughConnectionsOf`.
+ *
+ * FIXME: ystate's contract erases this for no reason. A running machine's `event$` is typed
+ * `{ edge: string; from: string; to: string }` (`RunningNamespace` in ystate's `runtime.ts`), while `state$` is
+ * typed by the graph (`SupergraphStateUnion`). Once ystate types `event$` by the graph's edge and node names, this
+ * guard goes.
+ *
+ * @param edge The edge's name, as `event$` emits it.
+ * @returns Whether it is an edge of `readThroughConnectionsOf`.
+ */
+const isReadThroughEdge = (edge: string): edge is ReadThroughEdge => edge in ReadThroughConnectionsGraph.edges;
+
+/**
+ * Whether a read machine's move was on `transition`.
+ *
+ * @param move The move.
+ * @param transition A transition of `readThroughConnectionsOf`.
+ * @returns Whether the move's edge moves on it.
+ */
+export const movedOn = (
+    move: ReadMachineMove<GraphState>,
+    transition: TransitionNames<typeof ReadThroughConnectionsGraph.edges>
+): boolean => ReadThroughConnectionsGraph.edges[move.edge].on === `${transition}.next`;
+
+/**
+ * Each move of a machine built with `readThroughConnectionsOf`, for a machine
+ * that owns it as its read, as the clock owns its sample: the edge it moved
+ * on, the state it left, and the state it entered. ystate emits the edge a
+ * machine moves on while `state$` still replays the state it leaves, and
+ * then the state it enters, so each edge is paired with both. A read machine
+ * can move while it starts (a connection already lost), before anything
+ * follows it, so where it is when followed is the first move, on the edge
+ * from the state it started in, unless it is still there.
+ *
+ * @param machine The running read machine.
+ * @param started The state it started in: its starting node and data.
+ * @returns Its moves.
+ */
+export function readMachineMoves$<TState extends GraphState>(
+    machine: StartedMachine<TState> & { event$: Observable<{ edge: string }> },
+    started: TState
+): Observable<ReadMachineMove<TState>> {
+    const movedWhileStarting$ = machine.state$.pipe(
+        take(1),
+        filter((state) => state.node !== started.node),
+        map((state) => {
+            const [edge] =
+                Object.entries(ReadThroughConnectionsGraph.edges).find(([, { from, to }]) => from === started.node && to === state.node) ??
+                [];
+            if (edge === undefined || !isReadThroughEdge(edge)) throw new Error(`No edge from ${started.node} to ${state.node}.`);
+            return { edge, left: started, state };
+        })
+    );
+    const moved$ = machine.event$.pipe(
+        map(({ edge }) => edge),
+        filter(isReadThroughEdge),
+        concatMap((edge) =>
+            machine.state$.pipe(
+                // The state replayed while the edge is emitted is the one it leaves; the next is the one it enters.
+                take(2),
+                toArray(),
+                map(([left, state]) => ({ edge, left, state }))
+            )
+        )
+    );
+    return concat(movedWhileStarting$, moved$);
+}
+
+/** The data of a node a read machine entered that waits for a connection, naming what it waits on. */
+const waitsOn = <TEntered extends NodeData>(entered: TEntered): entered is TEntered & { waitingOn: RpcConnection[] } =>
+    'waitingOn' in entered;
+
+/** The data of a node a read machine entered that failed, with what it failed with. */
+const failedWith = <TEntered extends NodeData>(entered: TEntered): entered is TEntered & { error: string } =>
+    'error' in entered;
+
+/**
+ * The transitions of a graph built with `readThroughConnectionsOf` whose read
+ * is a read machine it owns, as the clock owns its sample: each moves as the
+ * read machine moves on the transition of the same name. As in
+ * `readThroughConnectionsTransitions`, each builds the node's data from the
+ * data the graph holds (`source`), with what the read machine's move carries:
+ * the connections it waits on, or what it failed with. `valueArrived` is left
+ * to the graph, as a value read can end in another of its nodes.
+ *
+ * @param moves$ The read machine's moves (`readMachineMoves$`).
+ * @returns The transitions, by name.
+ */
+export function readMachineTransitions<TData extends object>(moves$: Observable<ReadMachineMove<GraphState>>) {
+    type Source = { failedReads: number };
+    /**
+     * The data of the node the read machine entered, on each of its moves on `transition`.
+     *
+     * @param transition The transition it moved on.
+     * @returns The entered node's data.
+     */
+    const entered$ = (transition: TransitionNames<typeof ReadThroughConnectionsGraph.edges>): Observable<NodeData> =>
+        moves$.pipe(
+            filter((move) => movedOn(move, transition)),
+            map(({ state }) => state.data)
+        );
+    return {
+        refreshDue: {
+            $: () => entered$('refreshDue'),
+            next: (_entered: unknown, _dest: unknown, source: object) => ({ ...ownDataOf<TData>(source), failedReads: 0 }),
+        },
+        // A push is the new value, as the read machine holds it.
+        valuePushed: {
+            $: () => entered$('valuePushed'),
+            next: (entered: NodeData) => ownDataOf<TData>(entered),
+        },
+        connectionLost: {
+            $: () => entered$('connectionLost').pipe(filter(waitsOn)),
+            next: ({ waitingOn }: { waitingOn: RpcConnection[] }, _dest: unknown, source: Source) => ({
+                ...ownDataOf<TData>(source),
+                failedReads: source.failedReads,
+                waitingOn,
+            }),
+        },
+        connectionsChanged: {
+            $: () => entered$('connectionsChanged').pipe(filter(waitsOn)),
+            next: ({ waitingOn }: { waitingOn: RpcConnection[] }, _dest: unknown, source: Source) => ({
+                ...ownDataOf<TData>(source),
+                failedReads: source.failedReads,
+                waitingOn,
+            }),
+        },
+        connectionRestored: {
+            $: () => entered$('connectionRestored'),
+            next: (_entered: unknown, _dest: unknown, source: Source) => ({
+                ...ownDataOf<TData>(source),
+                failedReads: source.failedReads,
+            }),
+        },
+        readFailedOnHealthyConnection: {
+            $: () => entered$('readFailedOnHealthyConnection').pipe(filter(failedWith)),
+            next: ({ error }: { error: string }, _dest: unknown, source: Source) => ({
+                ...ownDataOf<TData>(source),
+                failedReads: source.failedReads + 1,
+                error,
+            }),
+        },
+        readFailed: {
+            $: () => entered$('readFailed').pipe(filter(failedWith)),
+            next: ({ error }: { error: string }, _dest: unknown, source: Source) => ({
+                ...ownDataOf<TData>(source),
+                failedReads: source.failedReads + 1,
+                error,
+            }),
+        },
+        retryDue: {
+            $: () => entered$('retryDue'),
+            next: (_entered: unknown, _dest: unknown, source: Source) => ({
+                ...ownDataOf<TData>(source),
+                failedReads: source.failedReads,
+            }),
+        },
+        retry: {
+            $: () => entered$('retry'),
+            next: (_entered: unknown, _dest: unknown, source: Source) => ({
+                ...ownDataOf<TData>(source),
+                failedReads: source.failedReads,
+            }),
+        },
+        close: {
+            $: () => entered$('close'),
+            next: () => ({}),
+        },
+    };
+}
+
 /** What a machine on `readThroughConnectionsOf` reads, through which chains, and when it reads again. */
 export type ReadThroughConnectionsMachineOptions<
     TData extends object,
     TNodes extends Record<string, NodeData> = Record<string, NodeData>,
     TEdges extends Record<string, EdgeDef<TNodes>> = Record<string, EdgeDef<TNodes>>,
     TPush = never,
-    TOutcome extends TransitionNames<TEdges> & string = never,
-> = Omit<
-    ReadThroughConnectionsOptions<TData, TNodes['current'], TPush, TOutcome>,
-    'state$' | 'started$' | 'retry$' | 'close$'
-> & {
+> = Omit<ReadThroughConnectionsOptions<TData, TNodes['current'], TPush>, 'state$' | 'started$' | 'retry$' | 'close$'> & {
     /**
      * The graph's own transitions beside the shared ones, given the shared
      * read's outcomes, the machine's states, typed by the graph, and the
@@ -487,7 +653,7 @@ export type ReadThroughConnectionsMachineOptions<
      * turns as; each named by a transition the graph's edges move on.
      */
     ownTransitions?: (
-        read$: Observable<ReadThroughConnectionsRead<TData, TNodes['current'], TOutcome>>,
+        read$: Observable<ReadThroughConnectionsRead<TData, TNodes['current']>>,
         state$: Observable<StateUnion<TNodes>>,
         started$: Observable<RunningMachine>
     ) => Partial<Record<TransitionNames<TEdges>, TransitionDef>>;
@@ -503,10 +669,9 @@ export type ReadThroughConnectionsMachineOptions<
  * transitions), closed and started in `loading`.
  *
  * A read returns the graph's `current` data (`TData`'s default), checked
- * against the graph: it is never inferred from the read. A graph whose read
- * can end in one of its own outcomes (`outcomeOf`) names the wider type it
- * returns as `TData`. Each own outcome is one of the graph's own
- * transitions, which takes it from the shared read.
+ * against the graph: it is never inferred from the read. A machine whose
+ * reads can take it to nodes of its own owns a machine like this as its read,
+ * and moves as it moves (`readMachineMoves$`, `readMachineTransitions`).
  *
  * @param graph The graph.
  * @param options What it reads, through which chains, and when it reads again.
@@ -519,10 +684,9 @@ export function startReadThroughConnectionsMachine<
     TEdges extends Record<string, EdgeDef<TNodes>>,
     TData extends object = TNodes['current'],
     TPush = never,
-    TOutcome extends TransitionNames<TEdges> & string = never,
 >(
     graph: IncidenceGraphSetMixin<TNodes, TEdges>,
-    options: ReadThroughConnectionsMachineOptions<NoInfer<TData>, TNodes, TEdges, TPush, TOutcome>
+    options: ReadThroughConnectionsMachineOptions<NoInfer<TData>, TNodes, TEdges, TPush>
 ) {
     const retry$ = new Subject<void>();
     const close$ = new Subject<void>();
@@ -532,7 +696,7 @@ export function startReadThroughConnectionsMachine<
     // A support the configuration cannot serve is refused here; the machines this one owns were made for it, and close.
     const made = (() => {
         try {
-            return readThroughConnectionsTransitions<TData, TNodes['current'], TPush, TOutcome>({
+            return readThroughConnectionsTransitions<TData, TNodes['current'], TPush>({
                 ...options,
                 state$,
                 started$: running$,

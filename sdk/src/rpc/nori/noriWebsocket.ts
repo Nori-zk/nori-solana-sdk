@@ -1,5 +1,5 @@
 import { type WebSocketServiceTopicSubscriptionMessage } from '@nori-zk/pts-types';
-import { defer, filter, finalize, map, merge, type Observable } from 'rxjs';
+import { defer, filter, finalize, map, merge, type Observable, of } from 'rxjs';
 import { type ConnectionProbeMachine } from '../connection/probe/connectionProbe.impl.js';
 import { type NetworkMachine } from '../connection/network.impl.js';
 import { type ReconnectingWebSocketConfig, type ReconnectingWebSocketSubject } from '../connection/transport/websocket/websocket.js';

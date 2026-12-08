@@ -1,5 +1,5 @@
 import { type Address } from '@solana/kit';
-import { catchError, EMPTY, filter, map, merge, type Observable, of, switchMap, throwError, timer } from 'rxjs';
+import { catchError, EMPTY, filter, finalize, map, merge, NEVER, type Observable, of, switchMap, throwError, timer } from 'rxjs';
 import { proofRequestSnapshots$ } from './proofRequestSnapshots.js';
 import { type ConnectedReadClients, type ProofRequestConnections } from './connectedRead.js';
 import {
@@ -11,21 +11,24 @@ import {
 import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
 import { ProofRequestTransactionNotMinedError } from '../rpc/eth/errors.js';
 import {
-    type ReadRetryBackoff,
-    startReadThroughConnectionsMachine,
     dueOn,
+    movedOn,
+    type ReadRetryBackoff,
+    readMachineMoves$,
+    readMachineTransitions,
+    startReadThroughConnectionsMachine,
 } from '../rpc/connection/operations/readThroughConnections.impl.js';
 import {
     DROPPED_AFTER_BLOCKS,
     dropped,
     replaced,
-    type TransactionFollow,
     transactionFollow$,
     transactionFollowOf,
-} from '../transaction/transactionFollow.js';
-import { withOutcome } from '../utils/machines.js';
+} from '../rpc/eth/transactionFollow.js';
+import { atNode, heldAcrossMoves, withOutcome } from '../utils/machines.js';
 import { ProofRequestState } from './types.js';
 import { ProofRequestStateGraph, type ProofRequestStateNodeUnion } from './proofRequest.js';
+import { ProofRequestSnapshotGraph, type ProofRequestSnapshotState } from './proofRequestSnapshot.js';
 
 /** The proof request to follow: the transaction that enqueued it, and where. */
 export interface FollowedProofRequest {
@@ -38,18 +41,26 @@ export interface FollowedProofRequest {
 }
 
 /**
- * A followed proof request: the transaction that enqueued it, that
- * transaction as last read, and where the request is, still followed
- * (`current`) or proven (`proofAvailable`).
+ * A followed proof request, as its snapshot read finds it: the transaction
+ * that enqueued it, that transaction as last read, and where the request is.
  */
-type FollowedSnapshot = {
-    proofRequestTxHash: string;
-    transaction: TransactionFollow;
-    snapshot: Extract<ProofRequestStateNodeUnion, { node: 'current' | 'proofAvailable' }>['data']['snapshot'];
-};
+type FollowedSnapshot = Extract<ProofRequestSnapshotState, { node: 'current' }>['data'];
 
-/** A committed batch covers the request: it is proven, and not read again. */
-const proven = ({ snapshot }: FollowedSnapshot) => snapshot.state === ProofRequestState.ProofAvailable;
+/** The data a proof request machine's node holds. */
+type ProofRequestNodeData<TNode extends ProofRequestStateNodeUnion['node']> = Extract<
+    ProofRequestStateNodeUnion,
+    { node: TNode }
+>['data'];
+
+/**
+ * Where a snapshot read takes the proof request: the transition it moves on,
+ * with the data of the node it leads to.
+ */
+type Arrival =
+    | { outcome: 'valueArrived'; data: ProofRequestNodeData<'current'> }
+    | { outcome: 'proven'; data: ProofRequestNodeData<'proofAvailable'> }
+    | { outcome: 'transactionReplaced'; data: ProofRequestNodeData<'transactionReplaced'> }
+    | { outcome: 'transactionDropped'; data: ProofRequestNodeData<'transactionDropped'> };
 
 const UNDETERMINED: UndeterminedProofRequestSnapshot = { state: ProofRequestState.Undetermined };
 
@@ -62,6 +73,10 @@ const UNDETERMINED: UndeterminedProofRequestSnapshot = { state: ProofRequestStat
  * transaction, and it ends `transactionReplaced` or `transactionDropped`
  * when the transaction never will be.
  *
+ * The reads are a read machine it owns (`ProofRequestSnapshotGraph`), as the
+ * clock owns its sample: the proof request moves as its read machine moves,
+ * and decides itself where each snapshot read takes it (`arrivalOf`).
+ *
  * @param connections The Ethereum and Solana chains, with their running connectivity machines.
  * @param request The transaction that enqueued the request (its starting data), and the addresses.
  * @param knownSnapshot Where the request is already known to be, to resume
@@ -73,9 +88,10 @@ const UNDETERMINED: UndeterminedProofRequestSnapshot = { state: ProofRequestStat
  * @param droppedAfterBlocks Blocks the node may not know the enqueuing transaction before it counts as dropped (default: 12).
  * @param transportSupport Which transports its reads may go through, and which first (default: any transport in
  *   the configurer's order).
- * @returns The running machine; its states carry the snapshot. Its controls:
+ * @returns The running machine; its states carry the snapshot. Its members and controls:
+ *   - `readMachine`: the snapshot read machine it owns.
  *   - `retry()`: reads again now, without waiting, while failed.
- *   - `close()`: moves the machine to `closed`.
+ *   - `close()`: closes the read machine, which moves the machine to `closed`.
  * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
 export function createProofRequestStateMachine(
@@ -139,70 +155,111 @@ export function createProofRequestStateMachine(
                 )
             );
 
-    // A read can arrive at `proofAvailable`, so it returns the wider followed snapshot, not `current`'s.
-    return startReadThroughConnectionsMachine<
-        (typeof ProofRequestStateGraph)['nodes'],
-        (typeof ProofRequestStateGraph)['edges'],
-        FollowedSnapshot
-    >(ProofRequestStateGraph, {
+    /**
+     * Where a snapshot read takes the proof request: proven once a committed
+     * batch covers it; replaced or dropped while its transaction is not mined
+     * and never will be; otherwise the snapshot it holds.
+     *
+     * @param followed The request as the read found it.
+     * @returns The transition, and the data of the node it leads to.
+     */
+    const arrivalOf = ({ proofRequestTxHash: txHash, transaction, snapshot }: FollowedSnapshot): Arrival => {
+        if (snapshot.state === ProofRequestState.ProofAvailable) {
+            return { outcome: 'proven', data: { proofRequestTxHash: txHash, snapshot } };
+        }
+        if (snapshot.state === ProofRequestState.Undetermined && replaced(transaction)) {
+            return { outcome: 'transactionReplaced', data: { proofRequestTxHash: txHash, transaction } };
+        }
+        if (snapshot.state === ProofRequestState.Undetermined && dropped(transaction, droppedAfterBlocks)) {
+            return { outcome: 'transactionDropped', data: { proofRequestTxHash: txHash, transaction } };
+        }
+        return { outcome: 'valueArrived', data: { proofRequestTxHash: txHash, transaction, snapshot } };
+    };
+
+    // Looking the request up from the transaction that enqueued it: its starting data.
+    const lookingUp = {
+        proofRequestTxHash,
+        transaction: transactionFollowOf(proofRequestTxHash),
+        snapshot: UNDETERMINED,
+        failedReads: 0,
+    };
+    // The read machine starts where the proof request does: looking it up, or holding a known snapshot.
+    const readStart =
+        knownSnapshot === undefined
+            ? ({ node: 'loading', data: lookingUp } as const)
+            : ({
+                  node: 'current',
+                  data: { proofRequestTxHash, transaction: transactionFollowOf(proofRequestTxHash), snapshot: knownSnapshot },
+              } as const);
+
+    const readMachine = startReadThroughConnectionsMachine(ProofRequestSnapshotGraph, {
         connections,
-        read: (clients, followed: FollowedSnapshot) =>
+        read: (clients, followed) =>
             followed.snapshot.state === ProofRequestState.Unprocessed
                 ? readAgain$(clients, followed.snapshot).pipe(map((snapshot) => ({ ...followed, snapshot })))
                 : determine$(clients, followed),
-        refreshOn: () => dueOn(merge(timer(pollIntervalMs), recheckTrigger$)),
-        // A read that finds the request proven, or its transaction replaced or dropped, ends there, not in `current`.
-        outcomeOf: (followed) =>
-            proven(followed)
-                ? 'proven'
-                : followed.snapshot.state !== ProofRequestState.Undetermined
-                  ? 'succeeded'
-                  : replaced(followed.transaction)
-                    ? 'transactionReplaced'
-                    : dropped(followed.transaction, droppedAfterBlocks)
-                      ? 'transactionDropped'
-                      : 'succeeded',
+        // A read that ended the proof request is not read again.
+        refreshOn: (followed) =>
+            arrivalOf(followed).outcome === 'valueArrived' ? dueOn(merge(timer(pollIntervalMs), recheckTrigger$)) : dueOn(NEVER),
         transportSupport,
         backoff,
-        ownTransitions: (read$) => {
-            const ended = ({ value: { proofRequestTxHash: txHash, transaction } }: { value: FollowedSnapshot }) => ({
-                proofRequestTxHash: txHash,
-                transaction,
-            });
-            return {
-                proven: {
-                    $: () => withOutcome(read$, 'proven'),
-                    next: ({ value: { proofRequestTxHash: txHash, snapshot } }: { value: FollowedSnapshot }) => ({
-                        proofRequestTxHash: txHash,
-                        snapshot,
-                    }),
-                },
-                transactionReplaced: { $: () => withOutcome(read$, 'transactionReplaced'), next: ended },
-                transactionDropped: { $: () => withOutcome(read$, 'transactionDropped'), next: ended },
-            };
+        start: readStart,
+    });
+
+    // The read machine's moves, kept while the proof request moves on them, and the read machine closed once
+    // the proof request stops following it.
+    const moves$ = readMachineMoves$(readMachine, readStart).pipe(
+        finalize(() => readMachine.close()),
+        heldAcrossMoves()
+    );
+    // Where each snapshot read takes the proof request.
+    const arrived$ = moves$.pipe(
+        filter((move) => movedOn(move, 'valueArrived')),
+        map(({ state }) => state),
+        filter(atNode('current')),
+        map(({ data }) => arrivalOf(data))
+    );
+
+    const implemented = ProofRequestStateGraph.implement({
+        ...readMachineTransitions<ProofRequestNodeData<'current'>>(moves$),
+        valueArrived: {
+            $: () => withOutcome(arrived$, 'valueArrived'),
+            next: ({ data }) => data,
         },
-        // The transaction that enqueued the request is its starting data. A known
-        // snapshot resumes from there instead of looking the request up; a proven one is done.
-        start:
-            knownSnapshot === undefined
-                ? {
-                      node: 'loading',
-                      data: {
-                          proofRequestTxHash,
-                          transaction: transactionFollowOf(proofRequestTxHash),
-                          snapshot: UNDETERMINED,
-                          failedReads: 0,
-                      },
-                  }
-                : knownSnapshot.state === ProofRequestState.ProofAvailable
-                  ? { node: 'proofAvailable', data: { proofRequestTxHash, snapshot: knownSnapshot } }
-                  : {
-                        node: 'current',
-                        data: {
-                            proofRequestTxHash,
-                            transaction: transactionFollowOf(proofRequestTxHash),
-                            snapshot: knownSnapshot,
-                        },
+        proven: {
+            $: () => withOutcome(arrived$, 'proven'),
+            next: ({ data }) => data,
+        },
+        transactionReplaced: {
+            $: () => withOutcome(arrived$, 'transactionReplaced'),
+            next: ({ data }) => data,
+        },
+        transactionDropped: {
+            $: () => withOutcome(arrived$, 'transactionDropped'),
+            next: ({ data }) => data,
+        },
+    }).close();
+
+    // The transaction that enqueued the request is its starting data. A known
+    // snapshot resumes from there instead of looking the request up; a proven one is done.
+    const machine =
+        knownSnapshot === undefined
+            ? implemented.start('loading', undefined, { loading: lookingUp })
+            : knownSnapshot.state === ProofRequestState.ProofAvailable
+              ? implemented.start('proofAvailable', undefined, {
+                    proofAvailable: { proofRequestTxHash, snapshot: knownSnapshot },
+                })
+              : implemented.start('current', undefined, {
+                    current: {
+                        proofRequestTxHash,
+                        transaction: transactionFollowOf(proofRequestTxHash),
+                        snapshot: knownSnapshot,
                     },
+                });
+
+    return Object.assign(machine, {
+        readMachine,
+        retry: () => readMachine.retry(),
+        close: () => readMachine.close(),
     });
 }

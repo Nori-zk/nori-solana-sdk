@@ -29,6 +29,19 @@ export {
     createProofRequestStateMachine,
     type FollowedProofRequest,
 } from '../proofRequest/proofRequest.impl.js';
+// The read machines the proof request, its history and the latest requests own (`readMachine`).
+export {
+    ProofRequestSnapshotGraph,
+    type ProofRequestSnapshotState,
+} from '../proofRequest/proofRequestSnapshot.js';
+export {
+    ProofRequestHistoryPagesGraph,
+    type ProofRequestHistoryPagesState,
+} from '../proofRequest/proofRequestHistoryPages.js';
+export {
+    NewestProofRequestsGraph,
+    type NewestProofRequestsState,
+} from '../proofRequest/newestProofRequests.js';
 export {
     ProofRequestHistoryGraph,
     type ProofRequestHistoryState,

@@ -229,6 +229,26 @@ const withinOnePosition = (estimate: ChainClockEstimate, now: number): boolean =
     (bandAt(estimate, now) ?? Infinity) <= ONE_POSITION;
 
 /**
+ * The newest slot or block the chain's node is known to have at `now`, for a
+ * read that must not ask past it: while the estimate says where the chain is
+ * within one slot or block, its position less how far off it may be, rounded
+ * down; before then, the newest sample's position, which the node answered
+ * with.
+ *
+ * @param estimate The estimate.
+ * @param now The moment on our clock.
+ * @returns The slot or block, or `undefined` before the first sample lands.
+ */
+export function positionReachedAt(estimate: ChainClockEstimate, now: number): number | undefined {
+    const newest = estimate.samples.at(-1);
+    if (newest === undefined) return undefined;
+    const position = positionAt(estimate, now);
+    const band = bandAt(estimate, now);
+    if (position === undefined || band === undefined || !withinOnePosition(estimate, now)) return newest.position;
+    return Math.max(newest.position, Math.floor(position - band));
+}
+
+/**
  * How long from `now` until the estimate stops saying where the chain is
  * within one slot or block: what takes `tracking` to `stale`.
  *

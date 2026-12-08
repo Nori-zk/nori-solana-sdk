@@ -1,195 +1,119 @@
-import {
-    BehaviorSubject,
-    concatMap,
-    filter,
-    firstValueFrom,
-    forkJoin,
-    interval,
-    lastValueFrom,
-    take,
-    toArray,
-} from 'rxjs';
-import { LIMIT_EXCEEDED } from '../../rpc/eth/eip1193.js';
-import { type NetworkMachine } from '../../rpc/connection/network.impl.js';
+import { concatMap, filter, firstValueFrom, interval, lastValueFrom, NEVER, take, toArray } from 'rxjs';
 import { ethereumWebsocket } from '../../rpc/eth/transport/websocket.js';
 import { solanaWebsocket } from '../../rpc/solana/transport/websocket.js';
-import { EXPECTED_CHAIN_ID, FAST_TIMINGS, statesDuring, testSubscriber, waitForNode } from '../testUtils.js';
-
-/** A JSON-RPC request as the server receives it. */
-interface JsonRpcRequest {
-    id: string;
-    method: string;
-    params: unknown[];
-}
-
-/**
- * How the server answers one request: a result, an error, "method not found"
- * (`undefined`, as a node answers what it does not serve), or no reply at all.
- */
-type Reply = { result: unknown } | { error: { code: number; message: string } } | 'noReply' | undefined;
-
-/**
- * A websocket server answering JSON-RPC requests with `answer`, behind the
- * `WebSocketCtor` the connection opens its sockets with. A request `answer`
- * leaves unanswered gets "method not found", as a node replies to any
- * request carrying an id; `silent.on` stops every reply, as a socket whose
- * other end went away.
- *
- * @param answer How it answers each request.
- * @returns The socket constructor, every socket opened, every request received, and `silent`.
- */
-function websocketServer(answer: (request: JsonRpcRequest) => Reply) {
-    const sockets: { drop(): void }[] = [];
-    const received: (JsonRpcRequest & { socket: number })[] = [];
-    const silent = { on: false };
-    class ServerSocket {
-        /** Which socket this is, in the order they opened. */
-        readonly index = sockets.length;
-        readyState = 0;
-        binaryType = 'blob';
-        onopen: ((event: unknown) => void) | null = null;
-        onclose: ((event: { code: number; reason: string; wasClean: boolean }) => void) | null = null;
-        onerror: ((event: unknown) => void) | null = null;
-        onmessage: ((event: { data: string }) => void) | null = null;
-
-        constructor(readonly url: string) {
-            sockets.push(this);
-            setTimeout(() => {
-                this.readyState = 1;
-                this.onopen?.({});
-            }, 0);
-        }
-
-        send(data: string) {
-            const request = JSON.parse(data) as JsonRpcRequest;
-            received.push({ ...request, socket: this.index });
-            if (silent.on) return;
-            const answered = answer(request);
-            if (answered === 'noReply') return;
-            const reply = answered ?? { error: { code: -32601, message: 'Method not found' } };
-            setTimeout(
-                () => this.onmessage?.({ data: JSON.stringify({ jsonrpc: '2.0', id: request.id, ...reply }) }),
-                0
-            );
-        }
-
-        close() {
-            if (this.readyState === 3) return;
-            this.readyState = 3;
-            setTimeout(() => this.onclose?.({ code: 1000, reason: '', wasClean: true }), 0);
-        }
-
-        /** The server drops the socket. */
-        drop() {
-            this.readyState = 3;
-            this.onclose?.({ code: 1006, reason: 'dropped', wasClean: false });
-        }
-    }
-    return { WebSocketCtor: ServerSocket as unknown as new (url: string) => WebSocket, sockets, received, silent };
-}
-
-/** A network that stays online. */
-const online = { state$: new BehaviorSubject({ node: 'online', data: {} }) } as unknown as NetworkMachine;
+import { type JsonRpcSubscription } from '../../rpc/connection/transport/websocket/jsonRpc.js';
+import {
+    EXPECTED_CHAIN_ID,
+    EXPECTED_GENESIS_HASH,
+    FAST_TIMINGS,
+    statesDuring,
+    testSubscriber,
+    valuesDuring,
+    waitForNode,
+} from '../testUtils.js';
+import { networkProbe, online, type Reply, subscriptionIds, websocketServer } from '../websocketServer.js';
 
 /** The expected chain's id, as a node answers `eth_chainId`. */
 const EXPECTED_CHAIN_HEX = `0x${EXPECTED_CHAIN_ID.toString(16)}`;
 
+const ETHEREUM_URL = 'wss://ethereum.test';
+const SOLANA_URL = 'wss://solana.test';
+
+/** Ethereum's new heads, as an API method subscribes to them. */
+const NEW_HEADS: JsonRpcSubscription = { subscribeMethod: 'eth_subscribe', params: ['newHeads'], unsubscribeMethod: 'eth_unsubscribe' };
+
+/** How an Ethereum node on the expected chain answers: its chain, and whatever else `more` answers. */
+const onExpectedChain =
+    (more: (method: string) => Reply = () => undefined) =>
+    ({ method }: { method: string }): Reply =>
+        method === 'eth_chainId' ? { result: EXPECTED_CHAIN_HEX } : more(method);
+
+/**
+ * An Ethereum websocket over the server, on the expected chain, with the internet up and no clock.
+ *
+ * @param server The server.
+ * @param settings The URLs and the attempts allowed, besides the fast timings.
+ * @returns The running websocket.
+ */
+function ethereumOver(
+    server: ReturnType<typeof websocketServer>,
+    settings: { url?: string; urls?: string[]; maxFailedAttempts?: number } = {}
+) {
+    return ethereumWebsocket(
+        { url: settings.urls?.[0] ?? settings.url ?? ETHEREUM_URL, ...settings, WebSocketCtor: server.WebSocketCtor, ...FAST_TIMINGS },
+        online,
+        networkProbe().probe,
+        EXPECTED_CHAIN_ID,
+        NEVER
+    );
+}
+
 describe('websocket connection', () => {
     test('an Ethereum websocket on another chain is wrongNetwork, says which, and rechecks on a fresh socket until it is right', async () => {
         let chainId = '0x1';
-        const server = websocketServer(({ method }) =>
-            method === 'eth_chainId' ? { result: chainId } : method === 'eth_blockNumber' ? { result: '0x10' } : undefined
-        );
-        const websocket = ethereumWebsocket(
-            { url: 'wss://ethereum.test', WebSocketCtor: server.WebSocketCtor, ...FAST_TIMINGS },
-            online,
-            EXPECTED_CHAIN_ID
-        );
+        const server = websocketServer(({ method }) => (method === 'eth_chainId' ? { result: chainId } : undefined));
+        const websocket = ethereumOver(server);
 
-        const wrong = await waitForNode(websocket.connection, 'wrongNetwork');
+        const wrong = await waitForNode(websocket, 'wrongNetwork');
         expect(wrong.data).toEqual(
-            expect.objectContaining({ url: 'wss://ethereum.test', found: '1', expected: EXPECTED_CHAIN_ID.toString() })
+            expect.objectContaining({ url: ETHEREUM_URL, found: '1', expected: EXPECTED_CHAIN_ID.toString() })
         );
         chainId = EXPECTED_CHAIN_HEX;
-        const ready = await waitForNode(websocket.connection, 'ready');
-        expect(ready.data).toEqual(expect.objectContaining({ health: { blockNumber: 16 } }));
+        const ready = await waitForNode(websocket, 'ready');
+        expect(ready.data).toEqual(expect.objectContaining({ url: ETHEREUM_URL }));
         expect(server.sockets.length).toBeGreaterThan(1);
-        websocket.close();
-    });
-
-    test('a Solana websocket is ready once the node acknowledges a subscription, which it then unsubscribes', async () => {
-        const server = websocketServer(({ method }) =>
-            method === 'slotSubscribe'
-                ? { result: 7 }
-                : method === 'slotUnsubscribe'
-                  ? { result: true }
-                  : { error: { code: -32601, message: 'Method not found' } }
-        );
-        const websocket = solanaWebsocket(
-            { url: 'wss://solana.test', WebSocketCtor: server.WebSocketCtor, ...FAST_TIMINGS },
-            online
-        );
-
-        await waitForNode(websocket.connection, 'ready');
-        const checked = server.received.map(({ method }) => method).filter((method) => method !== 'ping');
-        expect(checked).toEqual(['slotSubscribe', 'slotUnsubscribe']);
         websocket.socket.complete();
     });
 
-    test('a node refusing the subscription waits to retry, gives up once the attempts allowed run out, and retry connects again', async () => {
-        let refuses = true;
-        const server = websocketServer(({ method }) =>
-            refuses
-                ? { error: { code: -32601, message: 'Method not found' } }
-                : method === 'slotSubscribe'
-                  ? { result: 7 }
-                  : { result: true }
-        );
+    test('a Solana websocket, whose chain the configuration gives, is ready once its socket opens and its probe passes, with no subscription made to check it', async () => {
+        const server = websocketServer(() => undefined);
         const websocket = solanaWebsocket(
-            { url: 'wss://solana.test', WebSocketCtor: server.WebSocketCtor, ...FAST_TIMINGS, maxFailedAttempts: 2 },
-            online
-        );
-
-        await waitForNode(websocket.connection, 'waitingToRetry');
-        await waitForNode(websocket.connection, 'gaveUp');
-        refuses = false;
-        websocket.socket.retry();
-        await waitForNode(websocket.connection, 'ready');
-        websocket.socket.complete();
-    });
-
-    test('a quiet socket pings once nothing has been received for an interval, stays ready while the node replies, and is dropped once it stops replying', async () => {
-        const server = websocketServer(({ method }) =>
-            method === 'eth_chainId' ? { result: EXPECTED_CHAIN_HEX } : method === 'eth_blockNumber' ? { result: '0x10' } : undefined
-        );
-        const websocket = ethereumWebsocket(
-            { url: 'wss://ethereum.test', WebSocketCtor: server.WebSocketCtor, ...FAST_TIMINGS },
+            { url: SOLANA_URL, WebSocketCtor: server.WebSocketCtor, ...FAST_TIMINGS },
             online,
-            EXPECTED_CHAIN_ID
+            networkProbe().probe,
+            EXPECTED_GENESIS_HASH,
+            NEVER
         );
 
-        await waitForNode(websocket.connection, 'ready');
-        const quiet = await statesDuring(websocket.connection, 500);
+        await waitForNode(websocket, 'ready');
+        const asked = server.received.map(({ method }) => method).filter((method) => method !== 'ping');
+        expect(asked).toEqual([]);
+        websocket.socket.complete();
+    });
+
+    test('a node that never replies waits to retry, gives up once the attempts allowed run out, and retry connects again', async () => {
+        const server = websocketServer(onExpectedChain());
+        server.silent.on = true;
+        const websocket = ethereumOver(server, { maxFailedAttempts: 2 });
+
+        await waitForNode(websocket, 'waitingToRetry');
+        await waitForNode(websocket, 'gaveUp');
+        server.silent.on = false;
+        websocket.socket.retry();
+        await waitForNode(websocket, 'ready');
+        websocket.socket.complete();
+    });
+
+    test('a quiet socket pings once nothing has been received for an interval, stays ready while the node replies, and waits to retry once it stops replying', async () => {
+        const server = websocketServer(onExpectedChain());
+        const websocket = ethereumOver(server);
+
+        await waitForNode(websocket, 'ready');
+        const quiet = await statesDuring(websocket, 500);
         expect(new Set(quiet.map(({ node }) => node))).toEqual(new Set(['ready']));
         expect(server.received.some(({ method }) => method === 'ping')).toBe(true);
 
-        const dropped = waitForNode(websocket.connection, 'waitingToRetry');
+        const dropped = waitForNode(websocket, 'waitingToRetry');
         server.silent.on = true;
         await dropped;
-        websocket.close();
+        websocket.socket.complete();
     });
 
     test('a socket receiving traffic sends no pings: what it receives proves it alive', async () => {
-        const server = websocketServer(({ method }) =>
-            method === 'eth_chainId' ? { result: EXPECTED_CHAIN_HEX } : method === 'eth_blockNumber' ? { result: '0x10' } : undefined
-        );
-        const websocket = ethereumWebsocket(
-            { url: 'wss://ethereum.test', WebSocketCtor: server.WebSocketCtor, ...FAST_TIMINGS },
-            online,
-            EXPECTED_CHAIN_ID
-        );
-        await waitForNode(websocket.connection, 'ready');
-        const client = websocket.clientOf(testSubscriber());
+        const server = websocketServer(onExpectedChain((method) => (method === 'eth_blockNumber' ? { result: '0x10' } : undefined)));
+        const websocket = ethereumOver(server);
+        await waitForNode(websocket, 'ready');
+        const client = websocket.clientOf(ETHEREUM_URL, testSubscriber());
         const before = server.received.length;
 
         // A reply every 40 ms, more often than the 100 ms heartbeat interval.
@@ -201,28 +125,44 @@ describe('websocket connection', () => {
         );
 
         expect(server.received.slice(before).map(({ method }) => method)).not.toContain('ping');
-        websocket.close();
+        websocket.socket.complete();
+    });
+
+    test('a subscription asks the pool for a seat, gets one, and is made on the socket', async () => {
+        const subscriptions = subscriptionIds();
+        const server = websocketServer((request, socket) =>
+            request.method === 'eth_chainId'
+                ? { result: EXPECTED_CHAIN_HEX }
+                : request.method === 'eth_subscribe'
+                  ? subscriptions.subscribe(socket)
+                  : undefined
+        );
+        const websocket = ethereumOver(server);
+        await waitForNode(websocket, 'ready');
+
+        const events = firstValueFrom(
+            websocket.clientOf(ETHEREUM_URL, testSubscriber()).subscription$(NEW_HEADS, 'any').pipe(take(2), toArray())
+        );
+
+        expect(await events).toEqual([{ kind: 'hasSeat' }, { kind: 'acknowledged' }]);
+        expect(subscriptions.ids).toEqual([{ id: '0x1', socket: 0 }]);
+        websocket.socket.complete();
     });
 
     test('a reconnect makes the subscription again on the new socket, and sends no unsubscribe there for the old one', async () => {
-        const server = websocketServer(({ method }) =>
-            method === 'eth_chainId'
+        const subscriptions = subscriptionIds();
+        const server = websocketServer((request, socket) =>
+            request.method === 'eth_chainId'
                 ? { result: EXPECTED_CHAIN_HEX }
-                : method === 'eth_subscribe'
-                  ? { result: '0x1' }
-                  : method === 'eth_blockNumber'
-                    ? { result: '0x10' }
-                    : undefined
+                : request.method === 'eth_subscribe'
+                  ? subscriptions.subscribe(socket)
+                  : undefined
         );
-        const websocket = ethereumWebsocket(
-            { url: 'wss://ethereum.test', WebSocketCtor: server.WebSocketCtor, ...FAST_TIMINGS },
-            online,
-            EXPECTED_CHAIN_ID
-        );
-        await waitForNode(websocket.connection, 'ready');
+        const websocket = ethereumOver(server);
+        await waitForNode(websocket, 'ready');
         const acknowledged$ = websocket
-            .clientOf(testSubscriber())
-            .subscription$('eth_subscribe', ['newHeads'], 'eth_unsubscribe')
+            .clientOf(ETHEREUM_URL, testSubscriber())
+            .subscription$(NEW_HEADS, 'any')
             .pipe(filter(({ kind }) => kind === 'acknowledged'));
 
         // Someone keeps listening throughout, so the subscription on the new socket stays wanted.
@@ -234,95 +174,174 @@ describe('websocket connection', () => {
 
         // Ids are each socket's own: the old subscription's id on the new socket would be someone else's.
         expect(server.received.filter(({ socket, method }) => socket === 1 && method === 'eth_unsubscribe')).toEqual([]);
-        expect(server.received.filter(({ method }) => method === 'eth_subscribe').map(({ socket }) => socket)).toEqual([
-            0, 1,
-        ]);
+        expect(server.received.filter(({ method }) => method === 'eth_subscribe').map(({ socket }) => socket)).toEqual([0, 1]);
         listening.unsubscribe();
-        websocket.close();
+        websocket.socket.complete();
     });
 
-    test('a subscribe that gets no reply makes the connection check its socket again, and the subscription is made again once it serves', async () => {
+    test('a subscribe that gets no reply is not accepted, and is made again on the same socket until the node accepts it', async () => {
         let subscribes = 0;
-        const server = websocketServer(({ method }) =>
-            method === 'eth_chainId'
-                ? { result: EXPECTED_CHAIN_HEX }
-                : method === 'eth_blockNumber'
-                  ? { result: '0x10' }
-                  : method === 'eth_subscribe'
-                    ? subscribes++ === 0
-                        ? 'noReply'
-                        : { result: '0x1' }
-                    : undefined
+        const server = websocketServer(
+            onExpectedChain((method) => (method === 'eth_subscribe' ? (subscribes++ === 0 ? 'noReply' : { result: '0x1' }) : undefined))
         );
-        const websocket = ethereumWebsocket(
-            { url: 'wss://ethereum.test', WebSocketCtor: server.WebSocketCtor, ...FAST_TIMINGS },
-            online,
-            EXPECTED_CHAIN_ID
-        );
-        await waitForNode(websocket.connection, 'ready');
+        const websocket = ethereumOver(server);
+        await waitForNode(websocket, 'ready');
 
-        const acknowledged = await firstValueFrom(
+        const events = await firstValueFrom(
             websocket
-                .clientOf(testSubscriber())
-                .subscription$('eth_subscribe', ['newHeads'], 'eth_unsubscribe')
-                .pipe(filter(({ kind }) => kind === 'acknowledged'))
+                .clientOf(ETHEREUM_URL, testSubscriber())
+                .subscription$(NEW_HEADS, 'any')
+                .pipe(
+                    filter(({ kind }) => kind !== 'hasSeat'),
+                    take(2),
+                    toArray()
+                )
         );
 
-        expect(acknowledged).toEqual({ kind: 'acknowledged' });
+        expect(events).toEqual([{ kind: 'unacknowledged' }, { kind: 'acknowledged' }]);
         expect(subscribes).toBe(2);
-        websocket.close();
-    });
+        expect(new Set(server.received.filter(({ method }) => method === 'eth_subscribe').map(({ socket }) => socket))).toEqual(
+            new Set([0])
+        );
+        websocket.socket.complete();
+    }, 15_000);
 
     test('a dropped socket waits to retry, then connects again on a fresh socket', async () => {
-        const server = websocketServer(({ method }) =>
-            method === 'eth_chainId' ? { result: EXPECTED_CHAIN_HEX } : { result: '0x10' }
-        );
-        const websocket = ethereumWebsocket(
-            { url: 'wss://ethereum.test', WebSocketCtor: server.WebSocketCtor, ...FAST_TIMINGS },
-            online,
-            EXPECTED_CHAIN_ID
-        );
+        const server = websocketServer(onExpectedChain());
+        const websocket = ethereumOver(server);
 
-        await waitForNode(websocket.connection, 'ready');
-        const reconnected = waitForNode(websocket.connection, 'waitingToRetry');
+        await waitForNode(websocket, 'ready');
+        const reconnected = waitForNode(websocket, 'waitingToRetry');
         server.sockets[server.sockets.length - 1].drop();
         await reconnected;
-        await waitForNode(websocket.connection, 'ready');
+        await waitForNode(websocket, 'ready');
         expect(server.sockets.length).toBe(2);
-        websocket.close();
+        websocket.socket.complete();
     });
 
-    test('requests the node turns away for too many are sent again on their turn, so every one is answered; it is overwhelmed while limited', async () => {
-        const answeredAt: number[] = [];
-        const server = websocketServer(({ method }) => {
-            if (method === 'eth_chainId') return { result: EXPECTED_CHAIN_HEX };
-            if (method !== 'eth_blockNumber') return undefined;
-            const now = Date.now();
-            while (answeredAt.length > 0 && now - answeredAt[0] >= 1000) answeredAt.shift();
-            if (answeredAt.length >= 5) return { error: { code: LIMIT_EXCEEDED, message: 'Limit exceeded' } };
-            answeredAt.push(now);
-            return { result: '0x10' };
-        });
-        const websocket = ethereumWebsocket(
-            {
-                url: 'wss://ethereum.test',
-                WebSocketCtor: server.WebSocketCtor,
-                ...FAST_TIMINGS,
-                healthCheckTimeoutMs: 5_000,
-            },
-            online,
-            EXPECTED_CHAIN_ID
+    test('each second counts the messages in and out of the socket by kind: pushes, replies and pongs in, requests, subscribes, unsubscribes and pings out', async () => {
+        const subscriptions = subscriptionIds();
+        const server = websocketServer((request, socket) =>
+            request.method === 'eth_chainId'
+                ? { result: EXPECTED_CHAIN_HEX }
+                : request.method === 'eth_subscribe'
+                  ? subscriptions.subscribe(socket)
+                  : request.method === 'eth_blockNumber'
+                    ? { result: '0x10' }
+                    : undefined
         );
-        await waitForNode(websocket.connection, 'ready');
-        const client = websocket.clientOf(testSubscriber());
-        const overwhelmed = waitForNode(websocket.connection, 'overwhelmed', 10_000);
+        const websocket = ethereumOver(server);
+        await waitForNode(websocket, 'ready');
+        const seconds = valuesDuring(websocket.messagesPerSecond$, 2_500);
 
-        const answers = await firstValueFrom(
-            forkJoin(Array.from({ length: 15 }, () => client.request$('eth_blockNumber', [])))
+        const client = websocket.clientOf(ETHEREUM_URL, testSubscriber());
+        const acknowledged = firstValueFrom(client.subscription$(NEW_HEADS, 'any').pipe(filter(({ kind }) => kind === 'acknowledged')));
+        const listening = client.subscription$(NEW_HEADS, 'any').subscribe();
+        await acknowledged;
+        await firstValueFrom(client.request$('eth_blockNumber', []));
+        server.notify('0x1', { number: '0x10' });
+        server.notify('0x1', { number: '0x11' });
+
+        const total = (await seconds).reduce(
+            (sum, second) => ({
+                pushes: sum.pushes + second.received.pushes,
+                replies: sum.replies + second.received.replies,
+                requests: sum.requests + second.sent.requests,
+                subscribes: sum.subscribes + second.sent.subscribes,
+            }),
+            { pushes: 0, replies: 0, requests: 0, subscribes: 0 }
+        );
+        expect(total.pushes).toBe(2);
+        expect(total.subscribes).toBe(1);
+        expect(total.requests).toBeGreaterThanOrEqual(1);
+        expect(total.replies).toBeGreaterThanOrEqual(2);
+        listening.unsubscribe();
+        websocket.socket.complete();
+    });
+});
+
+describe('websocket fallback providers', () => {
+    const FIRST = 'wss://first.test';
+    const SECOND = 'wss://second.test';
+
+    test('an endpoint that is down is left for the next one in the list, and the socket follows it', async () => {
+        const server = websocketServer(onExpectedChain());
+        server.downUrls.add(FIRST);
+        const websocket = ethereumOver(server, { urls: [FIRST, SECOND] });
+
+        const ready = await waitForNode(websocket, 'ready');
+
+        expect(ready.data).toEqual(expect.objectContaining({ url: SECOND }));
+        expect(server.sockets.map(({ url }) => url).slice(0, 2)).toEqual([FIRST, SECOND]);
+        expect(await firstValueFrom(websocket.socket.url$)).toBe(SECOND);
+        websocket.socket.complete();
+    });
+
+    test('moving on to the next endpoint is not a failure of its own: the first attempt there connects', async () => {
+        const server = websocketServer(onExpectedChain());
+        server.downUrls.add(FIRST);
+        const websocket = ethereumOver(server, { urls: [FIRST, SECOND] });
+
+        await waitForNode(websocket, 'ready');
+
+        // One lost socket at the first endpoint, then one socket at the second that serves.
+        expect(server.sockets.map(({ url }) => url)).toEqual([FIRST, SECOND]);
+        websocket.socket.complete();
+    });
+
+    test('the attempts allowed apply to each endpoint: with every endpoint down, it gives up once each has had them', async () => {
+        const server = websocketServer(onExpectedChain());
+        server.downUrls.add(FIRST);
+        server.downUrls.add(SECOND);
+        const websocket = ethereumOver(server, { urls: [FIRST, SECOND], maxFailedAttempts: 2 });
+
+        await waitForNode(websocket, 'gaveUp');
+
+        expect(server.sockets.map(({ url }) => url)).toEqual([FIRST, SECOND, FIRST, SECOND]);
+        websocket.socket.complete();
+    });
+
+    test('after giving up, retry starts again from the first endpoint', async () => {
+        const server = websocketServer(onExpectedChain());
+        server.downUrls.add(FIRST);
+        server.downUrls.add(SECOND);
+        const websocket = ethereumOver(server, { urls: [FIRST, SECOND], maxFailedAttempts: 1 });
+        await waitForNode(websocket, 'gaveUp');
+
+        server.downUrls.clear();
+        websocket.socket.retry();
+        const ready = await waitForNode(websocket, 'ready');
+
+        expect(ready.data).toEqual(expect.objectContaining({ url: FIRST }));
+        websocket.socket.complete();
+    });
+
+    test('a subscription follows the socket to the next endpoint and is made there', async () => {
+        const subscriptions = subscriptionIds();
+        const server = websocketServer((request, socket) =>
+            request.method === 'eth_chainId'
+                ? { result: EXPECTED_CHAIN_HEX }
+                : request.method === 'eth_subscribe'
+                  ? subscriptions.subscribe(socket)
+                  : undefined
+        );
+        const websocket = ethereumOver(server, { urls: [FIRST, SECOND] });
+        await waitForNode(websocket, 'ready');
+        const machine = testSubscriber();
+        const madeAtFirst = firstValueFrom(
+            websocket.clientOf(FIRST, machine).subscription$(NEW_HEADS, 'any').pipe(filter(({ kind }) => kind === 'acknowledged'))
+        );
+        await madeAtFirst;
+
+        // The first endpoint goes down: its socket is lost, and every new one to it too.
+        server.downUrls.add(FIRST);
+        server.sockets[0].drop();
+        await waitForNode(websocket, 'ready');
+        await firstValueFrom(
+            websocket.clientOf(SECOND, machine).subscription$(NEW_HEADS, 'any').pipe(filter(({ kind }) => kind === 'acknowledged'))
         );
 
-        expect(answers).toEqual(Array.from({ length: 15 }, () => '0x10'));
-        expect((await overwhelmed).data).toEqual(expect.objectContaining({ ratePerSecond: expect.any(Number) }));
-        websocket.close();
-    }, 20_000);
+        expect(server.received.filter(({ method }) => method === 'eth_subscribe').map(({ url }) => url)).toContain(SECOND);
+        websocket.socket.complete();
+    });
 });

@@ -1,6 +1,5 @@
 import { type RunningMachine } from '@yaw-rx/ystate';
 import { defer, filter, firstValueFrom, forkJoin, lastValueFrom, map, NEVER, type Observable, of, Subject } from 'rxjs';
-import { type HealthCheck } from '../../rpc/connection/connection.impl.js';
 import { RequestNotSentError, TOO_MANY_REQUESTS } from '../../rpc/connection/transport/http/grants.js';
 import { httpConnection } from '../../rpc/connection/transport/http/httpConnection.impl.js';
 import { createEthereumBlocksMachine } from '../../proofQueue/ethereumBlocks.impl.js';
@@ -15,6 +14,9 @@ import {
 } from '../testUtils.js';
 
 const URL = 'https://rate-limited.test';
+
+/** The chain the rate-limited endpoint is on, as its chain check answers. */
+const CHAIN = 'rate-limited-chain';
 
 /**
  * An endpoint that answers `perSecond` requests in any second and turns the
@@ -47,45 +49,35 @@ interface EndpointClient {
 
 /**
  * A running HTTP connection to the endpoint, every request of which goes
- * through its grants, its health check included.
+ * through its grants, its chain check and its probe's test query included.
+ * The probe's own checks fall due only once a minute, so they stay out of the
+ * count; a check `checkNow()` forces still goes.
  *
  * @param endpoint The endpoint.
- * @param healthCheckTimeoutMs How long each check request may take once sent.
- * @returns The connection, a request on a machine's turn, `readFailed()`, and `close()`.
+ * @param healthCheckTimeoutMs How long the probe's test query may take once sent.
+ * @returns The connection, a request on a machine's turn, and `close()`.
  */
 function connectionTo(endpoint: ReturnType<typeof rateLimitedEndpoint>, healthCheckTimeoutMs = 5_000) {
     const close$ = new Subject<void>();
-    const readFailed$ = new Subject<void>();
-    const connection = httpConnection<undefined, EndpointClient>({
+    const connection = httpConnection<EndpointClient>({
         ...FAST_TIMINGS,
-        // A check waits its turn like any request; background checks stay out of the count.
         healthCheckTimeoutMs,
         healthCheckIntervalMs: 60_000,
         quietSecondsToLift: 2,
         urls: [URL],
+        expectedChain: CHAIN,
         transport: {
             clientOn: (_url, send$) => ({ get$: () => send$(() => defer(() => of(endpoint.request()))) }),
             turnedAway: (result) =>
                 'answered' in result && (result.answered as { status: number }).status === TOO_MANY_REQUESTS,
         },
-        checkHealth: (client, url) =>
-            client.get$().pipe(
-                map(
-                    (): Extract<HealthCheck<undefined>, { outcome: 'onExpectedNetwork' }> => ({
-                        outcome: 'onExpectedNetwork',
-                        url,
-                        health: undefined,
-                        checkedAt: Date.now(),
-                    })
-                )
-            ),
+        askChain: (client) => client.get$().pipe(map(() => CHAIN)),
         networkWentOffline$: NEVER,
         networkCameOnline$: NEVER,
-        readFailed$,
         close$,
     });
     const get$ = (machine: RunningMachine) => connection.clientOf(URL, machine).get$();
-    return { connection, get$, readFailed: () => readFailed$.next(), close: () => close$.next() };
+    return { connection, get$, close: () => close$.next() };
 }
 
 describe('connection grants', () => {
@@ -104,7 +96,7 @@ describe('connection grants', () => {
         expect(answers.every(({ status }) => status === 200)).toBe(true);
         expect(endpoint.counts.turnedAway).toBeGreaterThan(0);
         expect((await overwhelmed).data.ratePerSecond).toBeGreaterThan(0);
-        // Each machine is counted; the connection's own health checks are a subscriber too.
+        // Each machine is counted under itself.
         const second = await firstLimitedSecond;
         expect(machines.every((machine) => second.perSubscriber.has(machine))).toBe(true);
         expect(second.ratePerSecond).not.toBe(Infinity);
@@ -131,18 +123,18 @@ describe('connection grants', () => {
         close();
     }, 20_000);
 
-    test('a recheck while overwhelmed waits its turn and passes: the wait for a turn never counts against the endpoint', async () => {
+    test('a check of the probe forced while overwhelmed waits its turn and passes: the wait for a turn never counts against the endpoint', async () => {
         const endpoint = rateLimitedEndpoint(5);
-        // Each check request may take 300 ms once sent; its wait behind three busy machines is longer.
-        const { connection, get$, readFailed, close } = connectionTo(endpoint, 300);
+        // The test query may take 300 ms once sent; its wait behind three busy machines is longer.
+        const { connection, get$, close } = connectionTo(endpoint, 300);
         await waitForNode(connection, 'ready');
         const busy = [testSubscriber(), testSubscriber(), testSubscriber()];
         const pending = lastValueFrom(forkJoin(busy.flatMap((machine) => Array.from({ length: 15 }, () => get$(machine)))));
         await waitForNode(connection, 'overwhelmed', 10_000);
 
-        const recheck = nodesUntil(connection, (state) => state.node !== 'connecting', 10_000);
-        readFailed();
-        expect(await recheck).toEqual(['connecting', 'ready']);
+        const checked = await firstValueFrom(connection.connectionProbe.checkNow());
+
+        expect(checked.passed).toBe(true);
         await pending;
         close();
     }, 30_000);
@@ -173,13 +165,13 @@ describe('read machines over a rate-limited endpoint', () => {
         const ethereum = createFakeEthereumProvider([], { latestBlock: 400, finalizedBlock: 350 });
         const solana = await createFakeSolanaRpc([]);
         const test = createTestConnections(ethereum.provider, solana.rpc);
-        await waitForNode(test.connections.ethereum.http.connection, 'ready');
+        await waitForNode(test.ethereumConnection, 'ready');
         test.world.ethereumPerSecond = 5;
 
-        const overwhelmed = waitForNode(test.connections.ethereum.http.connection, 'overwhelmed', 15_000);
+        const overwhelmed = waitForNode(test.ethereumConnection, 'overwhelmed', 15_000);
         const machines = Array.from({ length: 6 }, () => createEthereumBlocksMachine(test.connections, FAST_TIMINGS));
         const countedUnderMachines = firstValueFrom(
-            test.connections.ethereum.http.load$.pipe(
+            test.ethereumConnection.load$.pipe(
                 filter(({ perSubscriber }) => machines.some((machine) => perSubscriber.has(machine)))
             )
         );

@@ -23,8 +23,8 @@ export { createSolanaClockMachine } from '../chains/solanaClock.impl.js';
 // The bridge's state and a transaction's status, each read through the Solana connection and kept current.
 export { BridgeStateGraph, type BridgeStateState } from '../proofQueue/bridgeState.js';
 export { createBridgeStateMachine } from '../proofQueue/bridgeState.impl.js';
-export { SignatureStatusGraph, type SignatureStatusState } from '../transaction/signatureStatus.js';
-export { createSignatureStatusMachine } from '../transaction/signatureStatus.impl.js';
+export { SignatureStatusGraph, type SignatureStatusState } from '../rpc/connection/operations/transactions/signatureStatus.js';
+export { createSignatureStatusMachine } from '../rpc/connection/operations/transactions/signatureStatus.impl.js';
 
 // The bridge program's addresses.
 export { proofQueueBatchAddress$, stateAddress$ } from '../rpc/solana/programAddresses.js';
@@ -34,28 +34,32 @@ export { SolanaRpcTransportError } from '../rpc/solana/errors.js';
 export { SolanaWalletGraph, type SolanaWalletInfo, type SolanaWalletState } from '../rpc/solana/transport/wallet/solanaWallet.js';
 export { NoSolanaWalletConfiguredError } from '../rpc/solana/errors.js';
 
+// The programs' custom error names, for naming a refusal or a revert.
+export { programErrorNamesOf, type ProgramErrorNames, TOKEN_PROGRAM_ERROR_NAMES } from '../rpc/solana/programErrors.js';
+
+// A transaction, sent by a signer of the app's own or the user's Solana wallet; once sent, its receipt machine follows it.
 export {
     instructionsToSendOf,
     type InstructionToSend,
-    sentSolanaTransactionOf,
-} from '../transaction/solanaTransaction.js';
+    SolanaTransactionGraph,
+    type SolanaTransactionState,
+} from '../rpc/connection/operations/transactions/solanaTransaction.js';
 export {
-    programErrorNamesOf,
-    type ProgramErrorNames,
+    createSolanaSignerTransactionMachine,
+    createSolanaWalletTransactionMachine,
     type SentSolanaTransaction,
     type SolanaTransactionMachineOptions,
-    TOKEN_PROGRAM_ERROR_NAMES,
-} from '../transaction/solanaTransaction.impl.js';
+} from '../rpc/connection/operations/transactions/solanaTransaction.impl.js';
+
+// What happens to a sent transaction: its receipt, moved by a signature status machine it owns.
 export {
-    SolanaSignerTransactionGraph,
-    type SolanaSignerTransactionState,
-} from '../transaction/solanaSignerTransaction.js';
-export { createSolanaSignerTransactionMachine } from '../transaction/solanaSignerTransaction.impl.js';
+    SolanaTransactionReceiptGraph,
+    type SolanaTransactionReceiptState,
+} from '../rpc/connection/operations/transactions/solanaTransactionReceipt.js';
 export {
-    SolanaWalletTransactionGraph,
-    type SolanaWalletTransactionState,
-} from '../transaction/solanaWalletTransaction.js';
-export { createSolanaWalletTransactionMachine } from '../transaction/solanaWalletTransaction.impl.js';
+    createSolanaTransactionReceiptMachine,
+    type SolanaTransactionReceiptMachineOptions,
+} from '../rpc/connection/operations/transactions/solanaTransactionReceipt.impl.js';
 
 export {
     ASSOCIATED_TOKEN_PROGRAM_ADDRESS,

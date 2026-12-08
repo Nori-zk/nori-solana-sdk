@@ -11,7 +11,6 @@ import {
 } from 'ethers';
 import { type GraphState } from '../utils/machines.js';
 import {
-    asapScheduler,
     BehaviorSubject,
     defer,
     filter,
@@ -21,9 +20,9 @@ import {
     NEVER,
     type Observable,
     of,
+    ReplaySubject,
     skip,
     Subject,
-    subscribeOn,
     takeUntil,
     takeWhile,
     throwError,
@@ -39,16 +38,13 @@ import { TOKEN_PROGRAM_ADDRESS } from '../program/programs/token.js';
 import { type ProofRequestConnections } from '../proofRequest/connectedRead.js';
 import { proofQueueBatchAddress$, stateAddress$ } from '../rpc/solana/programAddresses.js';
 import { SolanaRpcTransportError } from '../rpc/solana/errors.js';
-import type { SolanaHealth, SolanaRpc } from '../rpc/solana/transport/http.js';
-import type { EthereumHealth } from '../rpc/eth/transport/http.js';
+import type { SolanaRpc } from '../rpc/solana/transport/http.js';
+import { checkPassedNow } from '../rpc/connection/probe/check.js';
 import { type GrantedSend, type RequestResult } from '../rpc/connection/transport/http/grants.js';
 import { httpConnection } from '../rpc/connection/transport/http/httpConnection.impl.js';
-import {
-    ethereumChain,
-    type EthereumTransports,
-    solanaChain,
-    type SolanaTransports,
-} from '../rpc/connection/connections.js';
+import { ethereumChain, type EthereumTransports, solanaChain } from '../rpc/connection/connections.js';
+import { createEthereumClockMachine } from '../chains/ethereumClock.impl.js';
+import { createSolanaClockMachine } from '../chains/solanaClock.impl.js';
 
 export const QUEUE_ADDRESS = getAddress('0x' + '11'.repeat(20));
 export const TARGET_A = getAddress('0x' + 'aa'.repeat(20));
@@ -65,6 +61,9 @@ export const FAST_TIMINGS = {
 
 /** The URL of the test connections' Ethereum endpoint. */
 export const ETHEREUM_URL = 'https://ethereum.test';
+
+/** The URL of the test connections' Solana endpoint. */
+export const SOLANA_URL = 'https://solana.test';
 
 /** How often the test chains poll while no transport can subscribe. */
 export const FAST_POLL_INTERVAL_MS = 50;
@@ -164,6 +163,17 @@ export function statesDuring<TState>(machine: { state$: Observable<TState> }, ms
     return firstValueFrom(machine.state$.pipe(takeUntil(timer(ms)), toArray()));
 }
 
+/**
+ * The values a stream gives over the next `ms`.
+ *
+ * @param source$ The stream.
+ * @param ms How long to watch it.
+ * @returns Its values, in order, once the time is up.
+ */
+export function valuesDuring<TValue>(source$: Observable<TValue>, ms: number): Promise<TValue[]> {
+    return firstValueFrom(source$.pipe(takeUntil(timer(ms)), toArray()));
+}
+
 /** A proof request as the fake queue emits it. */
 export interface FakeProofRequest {
     requestId: bigint;
@@ -199,7 +209,8 @@ export function createRandom(seed: number) {
  * `maxBlockRange` blocks are rejected, as providers do; `failNextReads`
  * makes the next reads fail as an unreachable node does. `minedNonces` holds
  * each sender's mined nonce, and `pending` the transactions the node knows
- * and has not mined.
+ * and has not mined. It answers `getNetwork` with the expected chain, which
+ * is what the connection's chain check asks.
  */
 export function createFakeEthereumProvider(
     requests: FakeProofRequest[],
@@ -366,9 +377,10 @@ export function createContiguousBatches(
 
 /**
  * A Solana RPC serving the bridge state and its proof queue batches as the
- * bridge program owns them, its finalized slot, and the program's newest
- * transaction. `setBatches` replaces the batches (and the queue cursor, the
- * last batch's output) in a new slot, as one program transaction does;
+ * bridge program owns them, its finalized slot, the program's newest
+ * transaction, and the expected genesis hash, which is what the connection's
+ * chain check asks. `setBatches` replaces the batches (and the queue cursor,
+ * the last batch's output) in a new slot, as one program transaction does;
  * `outputBlockOf` gives each batch's Ethereum output block; `failNextReads`
  * makes the next reads fail as a node that never answers does, and
  * `failNextAccountReads` the next account reads only.
@@ -485,6 +497,9 @@ export async function createFakeSolanaRpc(
                     : [];
             },
         }),
+        getGenesisHash: () => ({
+            send: async () => EXPECTED_GENESIS_HASH,
+        }),
     };
     return { rpc: rpc as unknown as SolanaRpc, state, setBatches };
 }
@@ -494,6 +509,14 @@ export class TooManyRequestsError extends Error {
     constructor() {
         super('Too many requests.');
         this.name = 'TooManyRequestsError';
+    }
+}
+
+/** What a test endpoint that is down throws: the request never reached it. */
+export class NoAnswerError extends Error {
+    constructor() {
+        super('The node did not answer.');
+        this.name = 'NoAnswerError';
     }
 }
 
@@ -525,15 +548,34 @@ const turnedAwayByTestEndpoint = (result: RequestResult<unknown>) =>
     'failed' in result && result.failed instanceof TooManyRequestsError;
 
 /**
+ * Whether a request reached a test endpoint: it was answered, or turned away
+ * for too many requests, which is an answer too. Any other failure never
+ * reached it.
+ */
+const reachedTestEndpoint = (result: RequestResult<unknown>) => 'answered' in result || turnedAwayByTestEndpoint(result);
+
+/**
+ * How a test endpoint takes one request: `reach()` throws `NoAnswerError`
+ * while it is down and passes its rate otherwise, and `failed(error)` is told
+ * of each request that reached it but failed without an answer of its own
+ * (a read the fake node failed).
+ */
+interface TestEndpoint {
+    reach: () => void;
+    failed: (error: unknown) => void;
+}
+
+/**
  * The fake Ethereum provider as a client over a connection's grants: every
- * call takes its subscriber's turn and passes the endpoint's rate.
+ * call takes its subscriber's turn and reaches the endpoint, or fails as not
+ * reaching it.
  *
  * @param provider The fake provider.
  * @param send$ Sends a request on its subscriber's turn.
- * @param admit The endpoint's rate.
+ * @param endpoint How the endpoint takes a request.
  * @returns The client.
  */
-function grantedFakeProvider(provider: EthereumProvider, send$: GrantedSend, admit: () => void): JsonRpcProvider {
+function grantedFakeProvider(provider: EthereumProvider, send$: GrantedSend, endpoint: TestEndpoint): JsonRpcProvider {
     return new Proxy(provider, {
         get: (target, key) => {
             const value: unknown = Reflect.get(target, key);
@@ -542,8 +584,11 @@ function grantedFakeProvider(provider: EthereumProvider, send$: GrantedSend, adm
                       firstValueFrom(
                           send$(() =>
                               defer(() => {
-                                  admit();
-                                  return value.apply(target, args) as Promise<unknown>;
+                                  endpoint.reach();
+                                  return (value.apply(target, args) as Promise<unknown>).catch((error: unknown) => {
+                                      endpoint.failed(error);
+                                      throw error;
+                                  });
                               })
                           )
                       )
@@ -554,14 +599,15 @@ function grantedFakeProvider(provider: EthereumProvider, send$: GrantedSend, adm
 
 /**
  * The fake Solana RPC as a client over a connection's grants: every
- * request's `send()` takes its subscriber's turn and passes the endpoint's rate.
+ * request's `send()` takes its subscriber's turn and reaches the endpoint, or
+ * fails as not reaching it.
  *
  * @param rpc The fake RPC.
  * @param send$ Sends a request on its subscriber's turn.
- * @param admit The endpoint's rate.
+ * @param endpoint How the endpoint takes a request.
  * @returns The client.
  */
-function grantedFakeRpc(rpc: SolanaRpc, send$: GrantedSend, admit: () => void): SolanaRpc {
+function grantedFakeRpc(rpc: SolanaRpc, send$: GrantedSend, endpoint: TestEndpoint): SolanaRpc {
     return new Proxy(rpc, {
         get: (target, key) => {
             const method: unknown = Reflect.get(target, key);
@@ -573,8 +619,11 @@ function grantedFakeRpc(rpc: SolanaRpc, send$: GrantedSend, admit: () => void): 
                         firstValueFrom(
                             send$(() =>
                                 defer(() => {
-                                    admit();
-                                    return pending.send(...sendArgs);
+                                    endpoint.reach();
+                                    return pending.send(...sendArgs).catch((error: unknown) => {
+                                        endpoint.failed(error);
+                                        throw error;
+                                    });
                                 })
                             )
                         ),
@@ -594,7 +643,8 @@ export interface FakeSentTransaction {
 /**
  * An Ethereum wallet transport whose machine's node the test sets
  * (`state$`): a stand-in for the user's wallet, which only signs. Its
- * signer is `signer`, which sends a transaction with `sendTransaction`.
+ * signer is `signer`, which sends a transaction with `sendTransaction`. Its
+ * probe has always just passed a check, and it carries no subscriptions.
  *
  * @param node The node its machine starts in (default: `ready`).
  * @param sendTransaction What the wallet does with a transaction it is asked to send (default: refuses it).
@@ -609,6 +659,10 @@ export function createFakeWallet(
     const signer = { address: TARGET_A, sendTransaction } as unknown as JsonRpcSigner;
     const wallet = {
         connection: { state$ },
+        connectionProbe: {
+            state$: new BehaviorSubject({ node: 'connected', data: { checkedAt: 0 } }),
+            checkNow: () => of(checkPassedNow()),
+        },
         current: () => ({ getSigner: () => Promise.resolve(signer) }),
         currentWalletProvider: (): undefined => undefined,
         walletProvider$: () => NEVER,
@@ -616,33 +670,45 @@ export function createFakeWallet(
         load$: NEVER,
         chooseWallet: (): void => undefined,
         switchToExpectedChain: (): void => undefined,
-        reportReadFailed: (): void => undefined,
+        uuid$: NEVER,
+        subscriptionsOf: () => ({}),
+        metrics$: NEVER,
+        warnings$: NEVER,
         close: (): void => undefined,
     } as unknown as NonNullable<EthereumTransports['wallet']>;
     return { wallet, state$, signer };
 }
 
 /**
- * Both connections, each a real connectivity machine over a controllable
- * world: whether each endpoint answers its health checks, how many requests
- * a second it takes, and whether the network is online. Reads go through
- * `provider` and `rpc`, as clients over each connection's grants, so every
- * request takes its machine's turn; Solana's websocket stays closed, so the
- * Solana changes machine polls `rpc`.
+ * Both connections, each a real HTTP connection machine, with its real probe
+ * and chain check, over a controllable world: whether each endpoint answers,
+ * how many requests a second it takes, and whether the network is online.
+ * Every request, reads and the probe's test query alike, goes through
+ * `provider` and `rpc` as clients over each connection's grants, so it takes
+ * its machine's turn and is the probe's evidence. While an endpoint does not
+ * answer (`world.…Answers`), every request to it fails without reaching it.
+ * Solana has no websocket, so the Solana changes machine polls `rpc`. Each
+ * chain's clock is started as `createConnections` starts it and is its
+ * `clock$`, sampling the fake endpoint over http until `close()`.
+ *
+ * - `…GoesDownOnReadFailure`: the endpoint stops answering at the moment a
+ *   read the fake node failed comes back, so the check that failure starts
+ *   finds it down.
+ * - `…PerSecond`: how many requests a second the endpoint takes; the rest it
+ *   turns away, which is an answer.
+ * - `…ReadFailures.count`: the reads the fake node failed.
  *
  * @param provider The Ethereum provider reads go through.
  * @param rpc The Solana RPC reads go through.
  * @param wallet An Ethereum wallet transport; reads still go through `provider`.
- * @returns The connections, the switches that drive them, and each endpoint's rate.
+ * @returns The connections, each endpoint's running HTTP connection, the switches that drive them, and each
+ *   endpoint's rate.
  */
 export function createTestConnections(
     provider: EthereumProvider,
     rpc: SolanaRpc,
     wallet?: EthereumTransports['wallet']
 ) {
-    // `…GoesDownOnReadFailure`: the endpoint stops answering at the moment a
-    // read reports failing to reach it, so the re-check finds it down.
-    // `…PerSecond`: how many requests a second the endpoint takes; the rest it turns away.
     const world = {
         ethereumAnswers: true,
         solanaAnswers: true,
@@ -657,69 +723,73 @@ export function createTestConnections(
     const ethereumReadFailures = { count: 0 };
     const solanaReadFailures = { count: 0 };
 
-    const ethereumReadFailed$ = new Subject<void>();
+    const ethereumEndpoint: TestEndpoint = {
+        reach: () => {
+            if (!world.ethereumAnswers) throw new NoAnswerError();
+            ethereumRate.admit();
+        },
+        failed: (error) => {
+            if (error instanceof TooManyRequestsError) return;
+            ethereumReadFailures.count++;
+            if (world.ethereumGoesDownOnReadFailure) world.ethereumAnswers = false;
+        },
+    };
+    const solanaEndpoint: TestEndpoint = {
+        reach: () => {
+            if (!world.solanaAnswers) throw new NoAnswerError();
+            solanaRate.admit();
+        },
+        failed: (error) => {
+            if (error instanceof TooManyRequestsError) return;
+            solanaReadFailures.count++;
+            if (world.solanaGoesDownOnReadFailure) world.solanaAnswers = false;
+        },
+    };
+
+    const networkWentOffline$ = network$.pipe(filter((status) => status === 'offline'));
+    const networkCameOnline$ = network$.pipe(filter((status) => status === 'online'));
+
     const ethereumClose$ = new Subject<void>();
-    const ethereumConnection = httpConnection<EthereumHealth, JsonRpcProvider>({
+    const ethereumConnection = httpConnection<JsonRpcProvider>({
         ...FAST_TIMINGS,
         urls: [ETHEREUM_URL],
+        expectedChain: EXPECTED_CHAIN_ID.toString(),
         transport: {
-            clientOn: (_url, send$) => grantedFakeProvider(provider, send$, ethereumRate.admit),
+            clientOn: (_url, send$) => grantedFakeProvider(provider, send$, ethereumEndpoint),
             turnedAway: turnedAwayByTestEndpoint,
+            reachedEndpoint: reachedTestEndpoint,
         },
-        checkHealth: (_client, url) =>
-            defer(() =>
-                world.ethereumAnswers
-                    ? of({ outcome: 'onExpectedNetwork' as const, url, health: { blockNumber: 1 }, checkedAt: 0 })
-                    : throwError(() => new Error('The Ethereum node did not answer.'))
-            ).pipe(subscribeOn(asapScheduler)),
-        networkWentOffline$: network$.pipe(
-            filter((status) => status === 'offline')
-        ),
-        networkCameOnline$: network$.pipe(
-            filter((status) => status === 'online')
-        ),
-        readFailed$: ethereumReadFailed$,
+        askChain: (client) => defer(() => client.getNetwork()).pipe(map(({ chainId }) => chainId.toString())),
+        networkWentOffline$,
+        networkCameOnline$,
         close$: ethereumClose$,
     });
 
-    const solanaReadFailed$ = new Subject<void>();
     const solanaClose$ = new Subject<void>();
-    const solanaConnection = httpConnection<SolanaHealth, SolanaRpc>({
+    const solanaConnection = httpConnection<SolanaRpc>({
         ...FAST_TIMINGS,
-        urls: ['https://solana.test'],
+        urls: [SOLANA_URL],
+        expectedChain: EXPECTED_GENESIS_HASH,
         transport: {
-            clientOn: (_url, send$) => grantedFakeRpc(rpc, send$, solanaRate.admit),
+            clientOn: (_url, send$) => grantedFakeRpc(rpc, send$, solanaEndpoint),
             turnedAway: turnedAwayByTestEndpoint,
+            reachedEndpoint: reachedTestEndpoint,
         },
-        checkHealth: (_client, url) =>
-            defer(() =>
-                world.solanaAnswers
-                    ? of({ outcome: 'onExpectedNetwork' as const, url, health: { slot: 1n }, checkedAt: 0 })
-                    : throwError(() => new Error('The Solana node did not answer.'))
-            ).pipe(subscribeOn(asapScheduler)),
-        networkWentOffline$: network$.pipe(
-            filter((status) => status === 'offline')
-        ),
-        networkCameOnline$: network$.pipe(
-            filter((status) => status === 'online')
-        ),
-        readFailed$: solanaReadFailed$,
+        askChain: (client) => defer(() => client.getGenesisHash().send()),
+        networkWentOffline$,
+        networkCameOnline$,
         close$: solanaClose$,
     });
 
-    const connections: ProofRequestConnections = {
+    const chains: ProofRequestConnections = {
         ethereum: ethereumChain(
             {
                 http: {
                     connection: ethereumConnection,
-                    current: (subscriber: RunningMachine) => ethereumConnection.clientOf(ETHEREUM_URL, subscriber),
+                    connectionProbe: ethereumConnection.connectionProbe,
+                    providerOf: (url: string, subscriber: RunningMachine) =>
+                        ethereumConnection.clientOf(url, subscriber) as unknown as EthereumProvider,
                     load$: ethereumConnection.load$,
-                    reportReadFailed: () => {
-                        ethereumReadFailures.count++;
-                        if (world.ethereumGoesDownOnReadFailure)
-                            world.ethereumAnswers = false;
-                        ethereumReadFailed$.next();
-                    },
                     close: () => ethereumClose$.next(),
                 },
                 wallet,
@@ -732,26 +802,35 @@ export function createTestConnections(
             {
                 http: {
                     connection: solanaConnection,
+                    connectionProbe: solanaConnection.connectionProbe,
                     rpcOf: solanaConnection.clientOf,
                     load$: solanaConnection.load$,
-                    reportReadFailed: () => {
-                        solanaReadFailures.count++;
-                        if (world.solanaGoesDownOnReadFailure) world.solanaAnswers = false;
-                        solanaReadFailed$.next();
-                    },
                     close: () => solanaClose$.next(),
                 },
-                websocket: {
-                    connection: { state$: new BehaviorSubject({ node: 'closed', data: {} }) },
-                    socket: new Subject(),
-                    close: (): void => undefined,
-                } as unknown as SolanaTransports['websocket'],
             },
             FAST_POLL_INTERVAL_MS
         ),
     };
+
+    // Each chain's one clock, started over the chains as createConnections starts it, sampling the fake endpoints
+    // over http. Each stream holds its running clock and completes when the connections close.
+    const ethereumClock = createEthereumClockMachine(chains, FAST_TIMINGS);
+    const solanaClock = createSolanaClockMachine(chains, FAST_TIMINGS);
+    const ethereumClock$ = new ReplaySubject<typeof ethereumClock>(1);
+    const solanaClock$ = new ReplaySubject<typeof solanaClock>(1);
+    ethereumClock$.next(ethereumClock);
+    solanaClock$.next(solanaClock);
+
+    const connections = {
+        ethereum: Object.assign(chains.ethereum, { clock$: ethereumClock$.asObservable() }),
+        solana: Object.assign(chains.solana, { clock$: solanaClock$.asObservable() }),
+    };
     return {
         connections,
+        /** Ethereum's running HTTP connection, with its probe, its clients and its load. */
+        ethereumConnection,
+        /** Solana's running HTTP connection, with its probe, its clients and its load. */
+        solanaConnection,
         world,
         network$,
         ethereumReadFailures,
@@ -761,6 +840,10 @@ export function createTestConnections(
         /** The Ethereum client a machine's requests go through. */
         ethereumClientOf: (machine: RunningMachine) => ethereumConnection.clientOf(ETHEREUM_URL, machine),
         close: () => {
+            ethereumClock.close();
+            ethereumClock$.complete();
+            solanaClock.close();
+            solanaClock$.complete();
             ethereumClose$.next();
             solanaClose$.next();
         },

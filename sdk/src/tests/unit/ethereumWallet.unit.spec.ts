@@ -1,5 +1,5 @@
 import { toQuantity } from 'ethers';
-import { BehaviorSubject } from 'rxjs';
+import { BehaviorSubject, NEVER, of } from 'rxjs';
 import {
     type Eip1193EventProvider,
     USER_REJECTED_REQUEST,
@@ -7,6 +7,7 @@ import {
 import { ethereumWallet } from '../../rpc/eth/transport/wallet/ethereumWallet.impl.js';
 import type { WalletInfo } from '../../rpc/eth/transport/wallet/ethereumWallet.js';
 import { type NetworkMachine } from '../../rpc/connection/network.impl.js';
+import { checkPassedNow } from '../../rpc/connection/probe/check.js';
 import {
     EXPECTED_CHAIN_ID,
     FAST_TIMINGS,
@@ -21,7 +22,7 @@ const OTHER_CHAIN_ID = 1n;
  * A wallet as an extension provides it: answers `eth_chainId` and
  * `eth_blockNumber`, takes switch requests, and emits `chainChanged`,
  * `connect` and `disconnect`. `onSwitchRequest` decides what the user does
- * with a switch request.
+ * with a switch request. While it does not answer, its requests never settle.
  */
 class FakeWallet implements Eip1193EventProvider {
     chainId = OTHER_CHAIN_ID;
@@ -104,7 +105,10 @@ const walletInfo = (name: string): WalletInfo => ({
     rdns: `io.${name.toLowerCase()}`,
 });
 
-/** Starts the wallet machine over its own announcement target and network, with a switch request's timeout. */
+/**
+ * Starts the wallet machine over its own announcement target and network, with a switch request's timeout. The
+ * network's probe always passes a forced check, and Ethereum has no clock.
+ */
 function startWallet(switchTimeoutMs?: number) {
     const walletEvents = new EventTarget();
     const network$ = new BehaviorSubject<{ node: 'online' | 'offline' }>({
@@ -119,7 +123,9 @@ function startWallet(switchTimeoutMs?: number) {
             walletEvents,
             injectedProvider: undefined,
         },
-        { state$: network$ } as unknown as NetworkMachine
+        { state$: network$ } as unknown as NetworkMachine,
+        { checkNow: () => of(checkPassedNow()) },
+        NEVER
     );
     return { ...wallet, walletEvents, network$ };
 }
@@ -137,7 +143,6 @@ describe('Ethereum wallet machine', () => {
             expect.objectContaining({
                 wallet: metamask.info,
                 url: metamask.info.rdns,
-                health: { blockNumber: 1 },
             })
         );
         close();
@@ -172,14 +177,15 @@ describe('Ethereum wallet machine', () => {
         metamask.announceOn(walletEvents);
 
         const wrong = await waitForNode(connection, 'wrongNetwork');
-        expect(wrong.data).toEqual({
-            wallet: metamask.info,
-            url: metamask.info.rdns,
-            found: OTHER_CHAIN_ID.toString(),
-            expected: EXPECTED_CHAIN_ID.toString(),
-            failedChecks: 0,
-            lastSwitchError: '',
-        });
+        expect(wrong.data).toEqual(
+            expect.objectContaining({
+                wallet: metamask.info,
+                url: metamask.info.rdns,
+                found: OTHER_CHAIN_ID.toString(),
+                expected: EXPECTED_CHAIN_ID.toString(),
+                lastSwitchError: '',
+            })
+        );
         switchToExpectedChain();
         await waitForNode(connection, 'ready');
         expect(metamask.switchRequests).toBe(1);
@@ -232,6 +238,19 @@ describe('Ethereum wallet machine', () => {
         close();
     });
 
+    test('a switch request that succeeds is the wallet changing chain, even when the wallet sends no chainChanged', async () => {
+        const { connection, walletEvents, switchToExpectedChain, close } = startWallet(60_000);
+        const metamask = new FakeWallet(walletInfo('MetaMask'));
+        // A Node provider: it switches, and never emits chainChanged.
+        metamask.emit = () => undefined;
+        metamask.announceOn(walletEvents);
+        await waitForNode(connection, 'wrongNetwork');
+
+        switchToExpectedChain();
+        await waitForNode(connection, 'ready', 5_000);
+        close();
+    });
+
     test('a wallet that does not answer is asked again with backoff', async () => {
         const { connection, walletEvents, close } = startWallet();
         const metamask = new FakeWallet(walletInfo('MetaMask'));
@@ -262,33 +281,32 @@ describe('Ethereum wallet machine', () => {
         await waitForNode(connection, 'closed');
     });
 
-    test('while ready it checks in the background, carrying the latest block', async () => {
+    test('while ready its probe checks the wallet, and every check that passes keeps it ready', async () => {
+        const { connection, connectionProbe, walletEvents, close } = startWallet();
+        const metamask = new FakeWallet(walletInfo('MetaMask'));
+        metamask.chainId = EXPECTED_CHAIN_ID;
+        metamask.announceOn(walletEvents);
+        await waitForNode(connection, 'ready');
+
+        const probeStates = statesDuring(connectionProbe, 400);
+        const states = (await statesDuring(connection, 400)).map(({ node }) => node);
+        expect(new Set(states)).toEqual(new Set(['ready']));
+        // The probe's own checks ran: it went through `checking` and came out `connected`.
+        const probeNodes = (await probeStates).map(({ node }) => node);
+        expect(probeNodes).toContain('checking');
+        expect(probeNodes).not.toContain('disconnected');
+        close();
+    });
+
+    test('a wallet that stops answering while ready is found by its probe, and a disconnect and reconnect recover', async () => {
         const { connection, walletEvents, close } = startWallet();
         const metamask = new FakeWallet(walletInfo('MetaMask'));
         metamask.chainId = EXPECTED_CHAIN_ID;
         metamask.announceOn(walletEvents);
         await waitForNode(connection, 'ready');
 
-        const moves = nodesUntil(
-            connection,
-            (state) => state.node === 'ready' && state.data.health.blockNumber === 2
-        );
-        metamask.blockNumber = 2;
-        // Background checks stay in `ready`, until one carries the new block.
-        expect(new Set(await moves)).toEqual(new Set(['ready']));
-        close();
-    });
-
-    test('a failed read checks at once, and a disconnect and reconnect recover', async () => {
-        const { connection, walletEvents, reportReadFailed, close } =
-            startWallet();
-        const metamask = new FakeWallet(walletInfo('MetaMask'));
-        metamask.chainId = EXPECTED_CHAIN_ID;
-        metamask.announceOn(walletEvents);
-        await waitForNode(connection, 'ready');
-
+        // The probe's test query goes unanswered for its timeout, and the check fails.
         metamask.answers = false;
-        reportReadFailed();
         await waitForNode(connection, 'waitingToRetry');
 
         metamask.answers = true;
