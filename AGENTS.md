@@ -32,6 +32,7 @@ baseline, scoped down for this route: one-way, lock only, no unlock path.
 | `nori-hash-utils/` | Workspace crate compiling nori-bridge-head's `nori-hash` (without its default `helios` feature) to WebAssembly with `wasm-bindgen` + `tsify`; `pkg/` is build output |
 | `test-utils/` | Surfpool test harness (validator kill-on-drop, funded keypairs, CLI deploy incl. at a given program id, `set_account`/`time_travel` cheatcodes, `send` with compute units and logs, custom error codes); no dependency on `token` or Anchor, so the program's own tests and apps built on it can use it |
 | `proof-submitter/example-proofs/` | Four chained SP1 Groth16 proofs (no deposits) used by the test suites; `pre-hashfix/` holds four from the previous proving program (another vkey) for the vkey rotation test |
+| `scripts/init-bridge.sh` | Initializes a deployed program from an nbhead cold start (no proof): derives the verified state root, defaults the queue cursor to the queue head, dry run, asks, sends (DEPLOYMENT.md §6) |
 | `DEPLOYMENT.md` | Production runbook (Safe → Timelock → ETH contracts → Solana program) |
 | `DEVELOPMENT_GUIDE.md` | Toolchain setup (Solana CLI, Anchor, Surfpool) |
 

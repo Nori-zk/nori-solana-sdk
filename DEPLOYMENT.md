@@ -216,6 +216,27 @@ executable program is at the program id, the state PDA already exists, or
 `--keypair` is not the program's upgrade authority, and prints the state and
 mint PDAs, the init values and the tx signature for the record below.
 
+When the bridge head service reads its start position from the bridge
+state, initialize from an nbhead cold start instead of a proof:
+`scripts/init-bridge.sh` runs nbhead with the mock prover until it prints its
+cold start (slot and store hash), derives the verified state root for that
+slot (from Glamsterdam on, the parent of the block the slot's bid builds,
+which is nbhead's input block), defaults the queue cursor to the queue head,
+shows the dry run, asks, sends, and prints `show-state`:
+
+```bash
+scripts/init-bridge.sh \
+    --url <rpc-url> --keypair <upgrade-authority.json> [--program-id <id>] \
+    --beacon <beacon-api> --eth-rpc <execution-rpc> \
+    --queue-address <EthQueue> --bridge-address <EthBridge> \
+    --nbhead <nori-bridge-head>/target/release/nbhead --nbhead-env <nbhead .env>
+    # or --slot <N> --store-hash <0x..> for a cold start you already have
+```
+
+Start the bridge head service soon after: its first proof has to reach the
+current head from the initialized slot within one sync committee period
+(~27 h).
+
 Then record the vkey the deployed build pinned. `initialize` writes
 nori-elf's vkey as compiled into the `.so`; nori-elf is a git dependency on
 a moving branch, so read it from the chain, not from the source:
