@@ -134,7 +134,7 @@ Two suites:
   the bridge from the first example proof, and submits updates through
   `SolanaProofSubmitter` over RPC.
   `rotated_vkey_decides_which_proofs_update_accepts` initializes from the
-  `pre-glamsterdam/` proofs, shows `update` refuses them under nori-elf's
+  `pre-hashfix/` proofs, shows `update` refuses them under nori-elf's
   vkey, rotates to their vkey and lands all four.
 
 Run the host tests only with
@@ -146,10 +146,13 @@ no proof queue batch accounts and do not exercise `mint`. `mint` is
 covered by `programs/token/tests/test_mint.rs`, which writes the batch
 account directly with surfpool's `surfnet_setAccount` cheatcode.
 
-`proof-submitter/example-proofs/pre-glamsterdam/` holds four chained
-proofs from an older proving program: same SP1 version and public values
-layout, a different program vkey (`0x008d6eb5…`). Only the vkey rotation
-test uses them.
+The four example proofs come from nori-bridge-head's
+`MAJOR/solana-bridge-glamsterdam-hashfix` proving program (vkey
+`0x00a6fb88…`), which `nori-elf` points at.
+`proof-submitter/example-proofs/pre-hashfix/` holds four chained proofs
+from the proving program before the hash precompile fix: same SP1 version
+and public values layout, a different program vkey (`0x00e51197…`). Only
+the vkey rotation test uses them.
 
 ## Manual smoke test on a local surfpool
 

@@ -23,18 +23,18 @@ use {
 };
 
 const PROOFS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/example-proofs");
-/// Proofs from the proving program before the Glamsterdam rebuild: same SP1
+/// Proofs from the proving program before the hash precompile fix: same SP1
 /// version and public values layout, a different program vkey.
 const OLD_PROOFS_DIR: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/example-proofs/pre-glamsterdam"
+    "/example-proofs/pre-hashfix"
 );
 const PROGRAM_SO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../target/deploy/token.so");
-const SLOT_1: u64 = 11_298_144;
-const SLOT_2: u64 = 11_298_176;
-const SLOT_3: u64 = 11_298_208;
-const SLOT_4: u64 = 11_298_240;
-const BLOCK_1: u64 = 11_857_617;
+const SLOT_1: u64 = 11_751_040;
+const SLOT_2: u64 = 11_751_072;
+const SLOT_3: u64 = 11_751_104;
+const SLOT_4: u64 = 11_751_136;
+const BLOCK_1: u64 = 12_296_445;
 
 // Anchor custom error codes: 6000 + NoriSolTokenBridgeError variant index, as they
 // appear in RPC error text ("custom program error: 0x1774").

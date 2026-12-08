@@ -31,7 +31,7 @@ baseline, scoped down for this route: one-way, lock only, no unlock path.
 | `sdk/` | npm `@nori-zk/nori-bridge-solana-sdk`: ystate machines over the connections (reads kept current, sends, the Solana wallet, minting); unit specs in `src/tests/unit/`, specs against a running surfpool in `src/tests/integration/` |
 | `nori-hash-utils/` | Workspace crate compiling nori-bridge-head's `nori-hash` (without its default `helios` feature) to WebAssembly with `wasm-bindgen` + `tsify`; `pkg/` is build output |
 | `test-utils/` | Surfpool test harness (validator kill-on-drop, funded keypairs, CLI deploy incl. at a given program id, `set_account`/`time_travel` cheatcodes, `send` with compute units and logs, custom error codes); no dependency on `token` or Anchor, so the program's own tests and apps built on it can use it |
-| `proof-submitter/example-proofs/` | Four chained SP1 Groth16 proofs (no deposits) used by the test suites; `pre-glamsterdam/` holds four from an older proving program (another vkey) for the vkey rotation test |
+| `proof-submitter/example-proofs/` | Four chained SP1 Groth16 proofs (no deposits) used by the test suites; `pre-hashfix/` holds four from the previous proving program (another vkey) for the vkey rotation test |
 | `DEPLOYMENT.md` | Production runbook (Safe → Timelock → ETH contracts → Solana program) |
 | `DEVELOPMENT_GUIDE.md` | Toolchain setup (Solana CLI, Anchor, Surfpool) |
 

@@ -23,7 +23,7 @@ All values are 0x-prefixed hex. Types and their docs are in
 
 This runs `wasm-pack build --features wasm` into `pkg/`. The crate
 is a member of the SDK's Cargo workspace and shares its lock, and depends on
-`nori-hash` from nori-bridge-head's `FEAT/solana-bridge-sepolia-glamsterdam`
+`nori-hash` from nori-bridge-head's `MAJOR/solana-bridge-glamsterdam-hashfix`
 branch without its default `helios` feature.
 
 ## Release npm package

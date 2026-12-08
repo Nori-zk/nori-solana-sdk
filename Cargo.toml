@@ -19,9 +19,9 @@ proof-submitter = { path = "proof-submitter" }
 test-utils = { path = "test-utils" }
 
 # nori
-nori-elf = { git = "https://github.com/Nori-zk/nori-bridge-head", branch = "FEAT/solana-bridge-sepolia-glamsterdam" }
-nori-hash = { git = "https://github.com/Nori-zk/nori-bridge-head", branch = "FEAT/solana-bridge-sepolia-glamsterdam", default-features = false }
-nori-sp1-helios-primitives = { git = "https://github.com/Nori-zk/nori-bridge-head", branch = "FEAT/solana-bridge-sepolia-glamsterdam", default-features = false }
+nori-elf = { git = "https://github.com/Nori-zk/nori-bridge-head", branch = "MAJOR/solana-bridge-glamsterdam-hashfix" }
+nori-hash = { git = "https://github.com/Nori-zk/nori-bridge-head", branch = "MAJOR/solana-bridge-glamsterdam-hashfix", default-features = false }
+nori-sp1-helios-primitives = { git = "https://github.com/Nori-zk/nori-bridge-head", branch = "MAJOR/solana-bridge-glamsterdam-hashfix", default-features = false }
 sp1-solana = { git = "https://github.com/Nori-zk/sp1-solana", branch = "feat/sp1-v6-groth16-master-typed" }
 
 # anchor

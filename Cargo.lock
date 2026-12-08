@@ -2523,12 +2523,12 @@ dependencies = [
 [[package]]
 name = "nori-elf"
 version = "0.1.0"
-source = "git+https://github.com/Nori-zk/nori-bridge-head?branch=FEAT%2Fsolana-bridge-sepolia-glamsterdam#20281805334b9bd6afe8b19b9e3e816143244f56"
+source = "git+https://github.com/Nori-zk/nori-bridge-head?branch=MAJOR%2Fsolana-bridge-glamsterdam-hashfix#a2fca7b11132120c4fc32a24e5ef55a9c20ff35a"
 
 [[package]]
 name = "nori-hash"
 version = "0.1.0"
-source = "git+https://github.com/Nori-zk/nori-bridge-head?branch=FEAT%2Fsolana-bridge-sepolia-glamsterdam#20281805334b9bd6afe8b19b9e3e816143244f56"
+source = "git+https://github.com/Nori-zk/nori-bridge-head?branch=MAJOR%2Fsolana-bridge-glamsterdam-hashfix#a2fca7b11132120c4fc32a24e5ef55a9c20ff35a"
 dependencies = [
  "alloy-primitives",
  "anyhow",
@@ -2538,7 +2538,7 @@ dependencies = [
 [[package]]
 name = "nori-sp1-helios-primitives"
 version = "0.1.0"
-source = "git+https://github.com/Nori-zk/nori-bridge-head?branch=FEAT%2Fsolana-bridge-sepolia-glamsterdam#20281805334b9bd6afe8b19b9e3e816143244f56"
+source = "git+https://github.com/Nori-zk/nori-bridge-head?branch=MAJOR%2Fsolana-bridge-glamsterdam-hashfix#a2fca7b11132120c4fc32a24e5ef55a9c20ff35a"
 dependencies = [
  "alloy-primitives",
  "alloy-trie",

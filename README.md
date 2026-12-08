@@ -97,8 +97,8 @@ SDK. Built and published on its own with
   which builds and sends `initialize`, `update` and authority transactions
   over RPC and reads the bridge state.
 - [example-proofs/](proof-submitter/example-proofs/): four chained SP1
-  Groth16 proofs used by the test suites; `pre-glamsterdam/` holds four
-  from an older proving program, with a different vkey, for the vkey
+  Groth16 proofs used by the test suites; `pre-hashfix/` holds four
+  from the previous proving program, with a different vkey, for the vkey
   rotation test.
 
 ### `cli/` — `nori-cli`

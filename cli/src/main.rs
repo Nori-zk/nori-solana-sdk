@@ -527,7 +527,7 @@ mod tests {
 
     const FIRST_PROOF: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../proof-submitter/example-proofs/11298112-v6.1.0.json"
+        "/../proof-submitter/example-proofs/11751008-v6.1.0.json"
     );
     const STATE_ROOT: &str = "0x1111111111111111111111111111111111111111111111111111111111111111";
     const BRIDGE: &str = "0x2222222222222222222222222222222222222222";
