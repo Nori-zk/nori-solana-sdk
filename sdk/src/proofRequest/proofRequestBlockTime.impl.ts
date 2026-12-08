@@ -1,5 +1,5 @@
 import { map, NEVER } from 'rxjs';
-import { type ProofRequestConnections } from './connectedRead.js';
+import { type ChainConnections } from '../rpc/connection/connections.js';
 import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
 import { type ReadRetryBackoff, startReadThroughConnectionsMachine, dueOn } from '../rpc/connection/operations/readThroughConnections.impl.js';
 import { blockTimestamp$ } from '../rpc/eth/blockTimestamp.js';
@@ -20,7 +20,7 @@ import { ProofRequestBlockTimeGraph } from './proofRequestBlockTime.js';
  * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
 export const createProofRequestBlockTimeMachine = (
-    connections: ProofRequestConnections,
+    connections: ChainConnections,
     blockNumber: number,
     backoff: ReadRetryBackoff = {},
     transportSupport: ApiMethodTransportSupport = 'any'

@@ -14,10 +14,10 @@ import {
     timer,
 } from 'rxjs';
 import {
-    type ProofRequestConnections,
     rpcDependencyBecameUnavailable$,
     unavailableRpcDependencies$,
 } from '../proofRequest/connectedRead.js';
+import { type ChainConnections } from '../rpc/connection/connections.js';
 import { type BridgeUpdate } from '../rpc/solana/bridgeUpdates.js';
 import { atNode, dataOnEntry$, stateOf$, type StartedMachine } from '../utils/machines.js';
 import { OperatorGraph, type OperatorState } from './operator.js';
@@ -161,7 +161,7 @@ const isLaggingNow = (reading: OperatorReading): boolean =>
  * @returns The running machine; its owner ends it with `stop()`.
  */
 export function createOperatorMachine(
-    connections: ProofRequestConnections,
+    connections: ChainConnections,
     recentBridgeUpdates: ReturnType<typeof createRecentBridgeUpdatesMachine>
 ) {
     const started$ = new ReplaySubject<StartedMachine<OperatorState>>(1);

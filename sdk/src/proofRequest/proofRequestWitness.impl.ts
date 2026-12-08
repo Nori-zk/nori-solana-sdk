@@ -1,5 +1,5 @@
 import { map, NEVER } from 'rxjs';
-import { type ProofRequestConnections } from './connectedRead.js';
+import { type ChainConnections } from '../rpc/connection/connections.js';
 import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
 import { type ProofAvailableProofRequestSnapshot, proofRequestWitnessesOf } from './getProofRequestStateSnapshot.js';
 import {
@@ -29,7 +29,7 @@ import { ProofRequestWitnessGraph } from './proofRequestWitness.js';
  * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
 export const createProofRequestWitnessMachine = (
-    connections: ProofRequestConnections,
+    connections: ChainConnections,
     proofQueueAddress: string,
     proofAvailable: ProofAvailableProofRequestSnapshot,
     backoff: ReadRetryBackoff = {},

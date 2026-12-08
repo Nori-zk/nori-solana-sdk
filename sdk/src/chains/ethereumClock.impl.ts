@@ -1,4 +1,4 @@
-import { type ProofRequestConnections } from '../proofRequest/connectedRead.js';
+import { type ChainConnections } from '../rpc/connection/connections.js';
 import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
 import { type ReadRetryBackoff } from '../rpc/connection/operations/readThroughConnections.impl.js';
 import { blockNumber$ } from '../rpc/eth/blockNumber.js';
@@ -25,7 +25,7 @@ const ETHEREUM_CLOCK_TRANSPORT_SUPPORT: ApiMethodTransportSupport = { only: ['ht
  * @returns The running clock (`ChainClockGraph`), with `close()`.
  * @throws When the configuration cannot serve the clock's transport support (`apiMethodTransportSupport.ts`).
  */
-export const createEthereumClockMachine = (connections: ProofRequestConnections, backoff: ReadRetryBackoff = {}) =>
+export const createEthereumClockMachine = (connections: ChainConnections, backoff: ReadRetryBackoff = {}) =>
     startChainClockMachine(connections, {
         needs: ['ethereum'],
         transportSupport: ETHEREUM_CLOCK_TRANSPORT_SUPPORT,

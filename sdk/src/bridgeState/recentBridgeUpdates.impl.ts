@@ -3,10 +3,10 @@ import { combineLatest, distinctUntilChanged, filter, map, ReplaySubject, scan, 
 import { TOKEN_PROGRAM_ADDRESS } from '../program/programs/token.js';
 import {
     bothReady$,
-    type ProofRequestConnections,
     rpcDependencyBecameUnavailable$,
     unavailableRpcDependencies$,
 } from '../proofRequest/connectedRead.js';
+import { type ChainConnections } from '../rpc/connection/connections.js';
 import { type BridgeUpdate, bridgeUpdateOf } from '../rpc/solana/bridgeUpdates.js';
 import { type createTransactionLogsMachine } from '../solana/transactionLogs.impl.js';
 import { atNode, dataOnEntry$, heldAcrossMoves, stateOf$, type StartedMachine } from '../utils/machines.js';
@@ -50,7 +50,7 @@ const mergedBridgeUpdates = (bound: number, ...lists: BridgeUpdate[][]): BridgeU
  * @returns The running machine; its owner ends it with `stop()`.
  */
 export function createRecentBridgeUpdatesMachine(
-    connections: ProofRequestConnections,
+    connections: ChainConnections,
     sources: RecentBridgeUpdatesSources,
     bound: number,
     programAddress: Address = TOKEN_PROGRAM_ADDRESS

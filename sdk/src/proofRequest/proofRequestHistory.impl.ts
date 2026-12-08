@@ -1,6 +1,6 @@
 import { type ResolveNodeData } from '@yaw-rx/ystate';
 import { filter, finalize, map, NEVER, Subject } from 'rxjs';
-import { type ProofRequestConnections } from './connectedRead.js';
+import { type ChainConnections } from '../rpc/connection/connections.js';
 import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
 import { fetchProofRequestHistoryPage$, type ProofRequestHistoryAddresses } from './fetchProofRequestHistory.js';
 import { type ProofRequestsByTargetQuery } from '../rpc/eth/proofRequestsByTarget.js';
@@ -72,7 +72,7 @@ const arrivalOf = (loaded: LoadedRequests): Arrival =>
  * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
 export function createProofRequestHistoryMachine(
-    connections: ProofRequestConnections,
+    connections: ChainConnections,
     addresses: ProofRequestHistoryAddresses,
     query: ProofRequestHistoryQuery,
     backoff: ReadRetryBackoff = {},

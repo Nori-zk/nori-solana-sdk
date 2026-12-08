@@ -1,4 +1,5 @@
 export {
+    type ChainConnections,
     createConnections,
     type Connections,
     type ConnectionsOptions,
@@ -32,7 +33,6 @@ export {
     type ChainTransportName,
     type ConnectedReadClients,
     type ConnectionName,
-    type ProofRequestConnections,
     type RpcConnection,
     type SolanaRead,
 } from '../proofRequest/connectedRead.js';

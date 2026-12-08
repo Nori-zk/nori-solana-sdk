@@ -36,9 +36,8 @@ const { nodes, edges } = readThroughConnectionsOf({
  *   with that batch. It is terminal: batches are append-only, so the request
  *   stays covered.
  * - The enqueuing transaction never mined: `transactionReplaced` once its
- *   sender's mined nonce moved past its own, `transactionDropped` once the
- *   node has not known it for the blocks allowed. Both are terminal: the
- *   request was never enqueued.
+ *   sender's mined nonce moved past its own. It is terminal: the request was
+ *   never enqueued.
  * - `closed` is terminal too.
  */
 export const ProofRequestStateGraph = define({
@@ -62,7 +61,6 @@ export const ProofRequestStateGraph = define({
             } as ProofAvailableProofRequestSnapshot,
         },
         transactionReplaced: { proofRequestTxHash: '', transaction: transactionFollowOf('') },
-        transactionDropped: { proofRequestTxHash: '', transaction: transactionFollowOf('') },
     },
     edges: {
         ...edges,
@@ -70,8 +68,6 @@ export const ProofRequestStateGraph = define({
         proofRequestCommitted: { from: 'refreshing', to: 'proofAvailable', on: 'proven.next' },
         replacedOnFirstRead: { from: 'loading', to: 'transactionReplaced', on: 'transactionReplaced.next' },
         replacedOnRefresh: { from: 'refreshing', to: 'transactionReplaced', on: 'transactionReplaced.next' },
-        droppedOnFirstRead: { from: 'loading', to: 'transactionDropped', on: 'transactionDropped.next' },
-        droppedOnRefresh: { from: 'refreshing', to: 'transactionDropped', on: 'transactionDropped.next' },
     },
 });
 

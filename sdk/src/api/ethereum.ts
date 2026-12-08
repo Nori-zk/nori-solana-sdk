@@ -8,11 +8,15 @@ export type { EthereumTransactionReceipt } from '../rpc/eth/transactionReceipt.j
 // A transaction followed by its hash, read through the Ethereum connection on each new block.
 export { TransactionFollowGraph, type TransactionFollowState } from '../rpc/connection/operations/transactions/transactionFollow.js';
 export { createTransactionFollowMachine } from '../rpc/connection/operations/transactions/transactionFollow.impl.js';
-export { DROPPED_AFTER_BLOCKS, type TransactionFollow } from '../rpc/eth/transactionFollow.js';
+export { type TransactionFollow } from '../rpc/eth/transactionFollow.js';
 
 // What happens to a sent transaction: its receipt, moved by a transaction follow machine it owns.
-export { TransactionReceiptGraph, type TransactionReceiptState } from '../rpc/connection/operations/transactions/transactionReceipt.js';
 export {
+    TransactionReceiptGraph,
+    type TransactionReceiptState,
+} from '../rpc/connection/operations/transactions/transactionReceipt.js';
+export {
+    type BlocksPendingEstimate,
     createTransactionReceiptMachine,
     type TransactionReceiptMachineOptions,
 } from '../rpc/connection/operations/transactions/transactionReceipt.impl.js';

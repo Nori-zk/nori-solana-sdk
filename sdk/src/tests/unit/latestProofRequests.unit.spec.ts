@@ -40,7 +40,7 @@ const describeView = (data: unknown) =>
               .join(',')
         : '';
 
-/** Both chains, connected, over a fake node at block 400, with the connections' Ethereum clock. */
+/** Both chains, connected, over a fake node at block 400, each with its clock. */
 async function setUp(requests: FakeProofRequest[], queueCursor: number) {
     const ethereum = createFakeEthereumProvider(requests, { latestBlock: 400 });
     const solana = await createFakeSolanaRpc(batchesUpTo(queueCursor));
@@ -49,8 +49,7 @@ async function setUp(requests: FakeProofRequest[], queueCursor: number) {
         waitForNode(test.connections.ethereum.http.connection, 'ready'),
         waitForNode(test.connections.solana.http.connection, 'ready'),
     ]);
-    const ethereumClock = await firstValueFrom(test.connections.ethereum.clock$);
-    return { ethereum, solana, ethereumClock, ...test };
+    return { ethereum, solana, ...test };
 }
 
 /**
@@ -72,11 +71,10 @@ const currentWith = (machine: RunningMachine, view: string) =>
 describe('latest proof requests machine', () => {
     test('follows new requests and their batches being committed', async () => {
         const requests = createRequests();
-        const { solana, connections, ethereumClock, close } = await setUp(requests, 32);
+        const { solana, connections, close } = await setUp(requests, 32);
         const latestProofRequests =
             createLatestProofRequestsMachine(
                 connections,
-                ethereumClock,
                 addresses,
                 { target: TARGET_A, fromBlock: 0, count: 4 },
                 50,
@@ -105,11 +103,10 @@ describe('latest proof requests machine', () => {
 
     test('a request a reorg removed leaves the view, which refills from older blocks', async () => {
         const requests = createRequests();
-        const { connections, ethereumClock, close } = await setUp(requests, 40);
+        const { connections, close } = await setUp(requests, 40);
         const latestProofRequests =
             createLatestProofRequestsMachine(
                 connections,
-                ethereumClock,
                 addresses,
                 { target: TARGET_A, fromBlock: 0, count: 3 },
                 50,
@@ -135,10 +132,9 @@ describe('latest proof requests machine', () => {
 
     test('a request a reorg removed is noticed by its id when a new request keeps the view the same length', async () => {
         const requests = createRequests();
-        const { connections, ethereumClock, close } = await setUp(requests, 40);
+        const { connections, close } = await setUp(requests, 40);
         const latestProofRequests = createLatestProofRequestsMachine(
             connections,
-            ethereumClock,
             addresses,
             { target: TARGET_A, fromBlock: 0, count: 3 },
             50,
@@ -158,14 +154,13 @@ describe('latest proof requests machine', () => {
     });
 
     test('going offline keeps the view and resumes refreshing when back online', async () => {
-        const { connections, ethereumClock, network$, close } = await setUp(
+        const { connections, network$, close } = await setUp(
             createRequests(),
             40
         );
         const latestProofRequests =
             createLatestProofRequestsMachine(
                 connections,
-                ethereumClock,
                 addresses,
                 { target: TARGET_A, fromBlock: 0, count: 2 },
                 50,

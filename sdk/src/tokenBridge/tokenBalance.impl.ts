@@ -1,6 +1,6 @@
 import { type Address } from '@solana/kit';
 import { map, of, shareReplay, switchMap } from 'rxjs';
-import { type ProofRequestConnections } from '../proofRequest/connectedRead.js';
+import { type ChainConnections } from '../rpc/connection/connections.js';
 import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
 import { gapsOf$ } from '../rpc/connection/chain/chainChanges.impl.js';
 import { type ReadRetryBackoff, startReadThroughConnectionsMachine } from '../rpc/connection/operations/readThroughConnections.impl.js';
@@ -29,7 +29,7 @@ import { TokenBalanceGraph } from './tokenBalance.js';
  * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
 export const createTokenBalanceMachine = (
-    connections: ProofRequestConnections,
+    connections: ChainConnections,
     owner: Address,
     mint?: Address,
     backoff: ReadRetryBackoff = {},

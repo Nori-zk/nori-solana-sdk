@@ -1,5 +1,5 @@
 import { forkJoin, map } from 'rxjs';
-import { type ProofRequestConnections } from '../proofRequest/connectedRead.js';
+import { type ChainConnections } from '../rpc/connection/connections.js';
 import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
 import { changesOf$, createChainChangesMachine } from '../rpc/connection/chain/chainChanges.impl.js';
 import {
@@ -23,7 +23,7 @@ import { EthereumBlocksGraph } from './ethereumBlocks.js';
  * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
 export const createEthereumBlocksMachine = (
-    connections: ProofRequestConnections,
+    connections: ChainConnections,
     backoff: ReadRetryBackoff = {},
     transportSupport: ApiMethodTransportSupport = 'any'
 ) => {

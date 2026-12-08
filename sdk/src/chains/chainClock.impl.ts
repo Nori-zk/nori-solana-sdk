@@ -20,9 +20,9 @@ import {
 import {
     checkTransportSupport,
     type ConnectedReadClients,
-    type ProofRequestConnections,
     type RpcConnection,
 } from '../proofRequest/connectedRead.js';
+import { type ChainConnections } from '../rpc/connection/connections.js';
 import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
 import {
     dueOn,
@@ -249,6 +249,22 @@ export function positionReachedAt(estimate: ChainClockEstimate, now: number): nu
 }
 
 /**
+ * The newest slot or block the chain's node is known to have, on its clock,
+ * now (`positionReachedAt`): once the clock has a sample.
+ *
+ * @param clock The chain's clock.
+ * @returns The slot or block, once.
+ */
+export function positionReached$(clock: StartedMachine<ChainClockState>): Observable<number> {
+    return clock.state$.pipe(
+        filter(isLive),
+        map((state) => positionReachedAt(estimateOf(state.data), Date.now())),
+        filter((position): position is number => position !== undefined),
+        take(1)
+    );
+}
+
+/**
  * How long from `now` until the estimate stops saying where the chain is
  * within one slot or block: what takes `tracking` to `stale`.
  *
@@ -408,7 +424,7 @@ export interface ChainClockOptions {
  *   - `close()`: moves the machine to `closed`, and closes the sample in flight.
  * @throws When the configuration cannot serve `options.transportSupport` (`apiMethodTransportSupport.ts`).
  */
-export function startChainClockMachine(connections: ProofRequestConnections, options: ChainClockOptions) {
+export function startChainClockMachine(connections: ChainConnections, options: ChainClockOptions) {
     const { needs, transportSupport, readPosition, backoff } = options;
     checkTransportSupport(connections, 'calls', needs, transportSupport);
     const close$ = new Subject<void>();

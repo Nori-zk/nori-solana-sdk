@@ -1,7 +1,8 @@
 import { type Address } from '@solana/kit';
 import { catchError, EMPTY, filter, finalize, map, merge, NEVER, type Observable, of, switchMap, throwError, timer } from 'rxjs';
 import { proofRequestSnapshots$ } from './proofRequestSnapshots.js';
-import { type ConnectedReadClients, type ProofRequestConnections } from './connectedRead.js';
+import { type ConnectedReadClients } from './connectedRead.js';
+import { type ChainConnections } from '../rpc/connection/connections.js';
 import {
     proofRequestStateSnapshot$,
     type ProofRequestStateSnapshot,
@@ -19,8 +20,6 @@ import {
     startReadThroughConnectionsMachine,
 } from '../rpc/connection/operations/readThroughConnections.impl.js';
 import {
-    DROPPED_AFTER_BLOCKS,
-    dropped,
     replaced,
     transactionFollow$,
     transactionFollowOf,
@@ -59,8 +58,7 @@ type ProofRequestNodeData<TNode extends ProofRequestStateNodeUnion['node']> = Ex
 type Arrival =
     | { outcome: 'valueArrived'; data: ProofRequestNodeData<'current'> }
     | { outcome: 'proven'; data: ProofRequestNodeData<'proofAvailable'> }
-    | { outcome: 'transactionReplaced'; data: ProofRequestNodeData<'transactionReplaced'> }
-    | { outcome: 'transactionDropped'; data: ProofRequestNodeData<'transactionDropped'> };
+    | { outcome: 'transactionReplaced'; data: ProofRequestNodeData<'transactionReplaced'> };
 
 const UNDETERMINED: UndeterminedProofRequestSnapshot = { state: ProofRequestState.Undetermined };
 
@@ -70,8 +68,8 @@ const UNDETERMINED: UndeterminedProofRequestSnapshot = { state: ProofRequestStat
  * request up at once, then reads it again every `pollIntervalMs` and on
  * every `recheckTrigger$` emission until its proof is available. While the
  * transaction that enqueued it is not mined, each read follows that
- * transaction, and it ends `transactionReplaced` or `transactionDropped`
- * when the transaction never will be.
+ * transaction, and it ends `transactionReplaced` once another transaction
+ * took its nonce.
  *
  * The reads are a read machine it owns (`ProofRequestSnapshotGraph`), as the
  * clock owns its sample: the proof request moves as its read machine moves,
@@ -85,7 +83,6 @@ const UNDETERMINED: UndeterminedProofRequestSnapshot = { state: ProofRequestStat
  * @param pollIntervalMs The delay between reads in ms (default: 15000).
  * @param recheckTrigger$ An extra read signal, e.g. bridge state changes from the websocket.
  * @param backoff How long a failed read waits before reading again.
- * @param droppedAfterBlocks Blocks the node may not know the enqueuing transaction before it counts as dropped (default: 12).
  * @param transportSupport Which transports its reads may go through, and which first (default: any transport in
  *   the configurer's order).
  * @returns The running machine; its states carry the snapshot. Its members and controls:
@@ -95,13 +92,12 @@ const UNDETERMINED: UndeterminedProofRequestSnapshot = { state: ProofRequestStat
  * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
 export function createProofRequestStateMachine(
-    connections: ProofRequestConnections,
+    connections: ChainConnections,
     request: FollowedProofRequest,
     knownSnapshot?: ProofRequestStateSnapshot,
     pollIntervalMs = 15_000,
     recheckTrigger$: Observable<unknown> = EMPTY,
     backoff: ReadRetryBackoff = {},
-    droppedAfterBlocks = DROPPED_AFTER_BLOCKS,
     transportSupport: ApiMethodTransportSupport = 'any'
 ) {
     const { proofQueueAddress, proofRequestTxHash, programAddress } = request;
@@ -157,8 +153,8 @@ export function createProofRequestStateMachine(
 
     /**
      * Where a snapshot read takes the proof request: proven once a committed
-     * batch covers it; replaced or dropped while its transaction is not mined
-     * and never will be; otherwise the snapshot it holds.
+     * batch covers it; replaced while its transaction is not mined and
+     * another transaction took its nonce; otherwise the snapshot it holds.
      *
      * @param followed The request as the read found it.
      * @returns The transition, and the data of the node it leads to.
@@ -169,9 +165,6 @@ export function createProofRequestStateMachine(
         }
         if (snapshot.state === ProofRequestState.Undetermined && replaced(transaction)) {
             return { outcome: 'transactionReplaced', data: { proofRequestTxHash: txHash, transaction } };
-        }
-        if (snapshot.state === ProofRequestState.Undetermined && dropped(transaction, droppedAfterBlocks)) {
-            return { outcome: 'transactionDropped', data: { proofRequestTxHash: txHash, transaction } };
         }
         return { outcome: 'valueArrived', data: { proofRequestTxHash: txHash, transaction, snapshot } };
     };
@@ -232,10 +225,6 @@ export function createProofRequestStateMachine(
         },
         transactionReplaced: {
             $: () => withOutcome(arrived$, 'transactionReplaced'),
-            next: ({ data }) => data,
-        },
-        transactionDropped: {
-            $: () => withOutcome(arrived$, 'transactionDropped'),
             next: ({ data }) => data,
         },
     }).close();

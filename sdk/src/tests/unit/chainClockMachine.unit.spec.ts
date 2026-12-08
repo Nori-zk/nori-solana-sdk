@@ -1,4 +1,4 @@
-import { firstValueFrom } from 'rxjs';
+import { firstValueFrom, NEVER } from 'rxjs';
 import { chainPositionEstimateOf$ } from '../../chains/chainClock.impl.js';
 import { createEthereumClockMachine } from '../../chains/ethereumClock.impl.js';
 import { createSolanaClockMachine } from '../../chains/solanaClock.impl.js';
@@ -74,8 +74,11 @@ describe('Solana\'s clock', () => {
 
     test('refuses to start on a Solana chain with no http: its tip must not come through the websocket it measures', async () => {
         const chains = await movingChains();
-        // What a configuration with no Solana http builds.
-        const withoutHttp = { ethereum: chains.test.connections.ethereum, solana: solanaChain({}, FAST_POLL_INTERVAL_MS) };
+        // What a configuration with no Solana http builds; its clock is the one this refuses to start, so it has none yet.
+        const withoutHttp = {
+            ethereum: chains.test.connections.ethereum,
+            solana: Object.assign(solanaChain({}, FAST_POLL_INTERVAL_MS), { clock$: NEVER }),
+        };
 
         expect(() => createSolanaClockMachine(withoutHttp)).toThrow(TransportsNotProvidedError);
         chains.stop();

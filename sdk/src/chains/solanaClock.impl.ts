@@ -1,4 +1,4 @@
-import { type ProofRequestConnections } from '../proofRequest/connectedRead.js';
+import { type ChainConnections } from '../rpc/connection/connections.js';
 import { type ReadRetryBackoff } from '../rpc/connection/operations/readThroughConnections.impl.js';
 import { finalizedSlot$ } from '../rpc/solana/slots.js';
 import { startChainClockMachine } from './chainClock.impl.js';
@@ -16,7 +16,7 @@ import { startChainClockMachine } from './chainClock.impl.js';
  * @returns The running clock (`ChainClockGraph`), with `close()`.
  * @throws When the app gave Solana no http (`apiMethodTransportSupport.ts`).
  */
-export const createSolanaClockMachine = (connections: ProofRequestConnections, backoff: ReadRetryBackoff = {}) =>
+export const createSolanaClockMachine = (connections: ChainConnections, backoff: ReadRetryBackoff = {}) =>
     startChainClockMachine(connections, {
         needs: ['solana'],
         transportSupport: { only: ['http'] },

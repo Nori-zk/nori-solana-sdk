@@ -35,7 +35,7 @@ import type { EthereumProvider } from '@nori-zk/ethereum-solana-bridge/iso-provi
 import { getNoriSolTokenBridgeEncoder } from '../program/accounts/noriSolTokenBridge.js';
 import { getProofRequestRootEntryEncoder } from '../program/accounts/proofRequestRootEntry.js';
 import { TOKEN_PROGRAM_ADDRESS } from '../program/programs/token.js';
-import { type ProofRequestConnections } from '../proofRequest/connectedRead.js';
+import { type ChainConnections } from '../rpc/connection/connections.js';
 import { proofQueueBatchAddress$, stateAddress$ } from '../rpc/solana/programAddresses.js';
 import { SolanaRpcTransportError } from '../rpc/solana/errors.js';
 import type { SolanaRpc } from '../rpc/solana/transport/http.js';
@@ -43,6 +43,7 @@ import { checkPassedNow } from '../rpc/connection/probe/check.js';
 import { type GrantedSend, type RequestResult } from '../rpc/connection/transport/http/grants.js';
 import { httpConnection } from '../rpc/connection/transport/http/httpConnection.impl.js';
 import { ethereumChain, type EthereumTransports, solanaChain } from '../rpc/connection/connections.js';
+import { type ChainClock } from '../chains/chainClock.impl.js';
 import { createEthereumClockMachine } from '../chains/ethereumClock.impl.js';
 import { createSolanaClockMachine } from '../chains/solanaClock.impl.js';
 
@@ -781,50 +782,51 @@ export function createTestConnections(
         close$: solanaClose$,
     });
 
-    const chains: ProofRequestConnections = {
-        ethereum: ethereumChain(
-            {
-                http: {
-                    connection: ethereumConnection,
-                    connectionProbe: ethereumConnection.connectionProbe,
-                    providerOf: (url: string, subscriber: RunningMachine) =>
-                        ethereumConnection.clientOf(url, subscriber) as unknown as EthereumProvider,
-                    load$: ethereumConnection.load$,
-                    close: () => ethereumClose$.next(),
+    // Each chain's one clock, as createConnections gives it: a stream holding the running clock, completed when the
+    // connections close. The clocks sample the fake endpoints over http.
+    const ethereumClock$ = new ReplaySubject<ChainClock>(1);
+    const solanaClock$ = new ReplaySubject<ChainClock>(1);
+    const connections: ChainConnections = {
+        ethereum: Object.assign(
+            ethereumChain(
+                {
+                    http: {
+                        connection: ethereumConnection,
+                        connectionProbe: ethereumConnection.connectionProbe,
+                        providerOf: (url: string, subscriber: RunningMachine) =>
+                            ethereumConnection.clientOf(url, subscriber) as unknown as EthereumProvider,
+                        load$: ethereumConnection.load$,
+                        close: () => ethereumClose$.next(),
+                    },
+                    wallet,
                 },
-                wallet,
-            },
-            // Reads go through http; the wallet only signs.
-            wallet && { calls: ['http'], logs: ['http'] },
-            FAST_POLL_INTERVAL_MS
+                // Reads go through http; the wallet only signs.
+                wallet && { calls: ['http'], logs: ['http'] },
+                FAST_POLL_INTERVAL_MS
+            ),
+            { clock$: ethereumClock$.asObservable() }
         ),
-        solana: solanaChain(
-            {
-                http: {
-                    connection: solanaConnection,
-                    connectionProbe: solanaConnection.connectionProbe,
-                    rpcOf: solanaConnection.clientOf,
-                    load$: solanaConnection.load$,
-                    close: () => solanaClose$.next(),
+        solana: Object.assign(
+            solanaChain(
+                {
+                    http: {
+                        connection: solanaConnection,
+                        connectionProbe: solanaConnection.connectionProbe,
+                        rpcOf: solanaConnection.clientOf,
+                        load$: solanaConnection.load$,
+                        close: () => solanaClose$.next(),
+                    },
                 },
-            },
-            FAST_POLL_INTERVAL_MS
+                FAST_POLL_INTERVAL_MS
+            ),
+            { clock$: solanaClock$.asObservable() }
         ),
     };
-
-    // Each chain's one clock, started over the chains as createConnections starts it, sampling the fake endpoints
-    // over http. Each stream holds its running clock and completes when the connections close.
-    const ethereumClock = createEthereumClockMachine(chains, FAST_TIMINGS);
-    const solanaClock = createSolanaClockMachine(chains, FAST_TIMINGS);
-    const ethereumClock$ = new ReplaySubject<typeof ethereumClock>(1);
-    const solanaClock$ = new ReplaySubject<typeof solanaClock>(1);
+    const ethereumClock = createEthereumClockMachine(connections, FAST_TIMINGS);
+    const solanaClock = createSolanaClockMachine(connections, FAST_TIMINGS);
     ethereumClock$.next(ethereumClock);
     solanaClock$.next(solanaClock);
 
-    const connections = {
-        ethereum: Object.assign(chains.ethereum, { clock$: ethereumClock$.asObservable() }),
-        solana: Object.assign(chains.solana, { clock$: solanaClock$.asObservable() }),
-    };
     return {
         connections,
         /** Ethereum's running HTTP connection, with its probe, its clients and its load. */

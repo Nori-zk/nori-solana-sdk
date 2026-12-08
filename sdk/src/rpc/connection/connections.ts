@@ -19,6 +19,7 @@ import {
     throwError,
 } from 'rxjs';
 import { type ChainClock, chainPositionEstimateOf$ } from '../../chains/chainClock.impl.js';
+import { type ChainClockState } from '../../chains/chainClock.js';
 import { createEthereumClockMachine } from '../../chains/ethereumClock.impl.js';
 import { createSolanaClockMachine } from '../../chains/solanaClock.impl.js';
 import { type GraphState, type StartedMachine } from '../../utils/machines.js';
@@ -821,6 +822,20 @@ export function solanaChain({ http, websocket, wallet }: SolanaTransports, pollI
 /** The Solana chain: http, the websocket and the wallet, each with its machine and `close()`. */
 export type Solana = ReturnType<typeof solanaChain>;
 
+/**
+ * The Ethereum and Solana chains of `createConnections`, each with its clock
+ * (`clock$`), that a reading or sending machine goes through. The machines
+ * are coupled to the transports' machines through their running instances'
+ * `state$`, as the heater and the room are coupled through shared streams,
+ * not through graph `deps`: a graph's deps must be implemented at definition
+ * time, and each transport's machine is implemented per instance around its
+ * own endpoints.
+ */
+export interface ChainConnections {
+    ethereum: Ethereum & { clock$: Observable<StartedMachine<ChainClockState>> };
+    solana: Solana & { clock$: Observable<StartedMachine<ChainClockState>> };
+}
+
 /** What the sdk's own functions reach a Solana chain object through; not on the object. */
 interface SolanaInternals {
     forSolana$<T>(subscriber: RunningMachine, op: (rpc: SolanaRpc) => Observable<T>): Observable<T>;
@@ -1093,8 +1108,26 @@ function openConnections(options: ConnectionsOptions) {
         },
         healthCheckIntervalMs
     );
+    const chains = {
+        ethereum: Object.assign(ethereum, {
+            /**
+             * Ethereum's one clock: which block its head is at on our clock. It emits the running clock, errors with
+             * its factory's refusal when Ethereum cannot be sampled (`createEthereumClockMachine`), and completes when
+             * the connections close.
+             */
+            clock$: ethereumClock$.asObservable(),
+        }),
+        solana: Object.assign(solana, {
+            /**
+             * Solana's one clock: which finalized slot it is at on our clock. It emits the running clock, errors with
+             * its factory's refusal when Solana cannot be sampled (`createSolanaClockMachine`), and completes when
+             * the connections close.
+             */
+            clock$: solanaClock$.asObservable(),
+        }),
+    };
     // The account the Ethereum wallet shares, kept on the wallet.
-    const ethereumAccount = options.ethereum.wallet ? createWalletAccountMachine({ ethereum, solana }) : undefined;
+    const ethereumAccount = options.ethereum.wallet ? createWalletAccountMachine(chains) : undefined;
 
     // Each chain's clock, started into its stream; its factory's refusal is the stream's error. Each start gives back
     // what completes that stream, stopping the clock's sampling with it.
@@ -1111,8 +1144,8 @@ function openConnections(options: ConnectionsOptions) {
             return () => undefined;
         }
     };
-    const completeEthereumClock = startClock(ethereumClock$, () => createEthereumClockMachine({ ethereum, solana }));
-    const completeSolanaClock = startClock(solanaClock$, () => createSolanaClockMachine({ ethereum, solana }));
+    const completeEthereumClock = startClock(ethereumClock$, () => createEthereumClockMachine(chains));
+    const completeSolanaClock = startClock(solanaClock$, () => createSolanaClockMachine(chains));
 
     const noriWs = noriWebsocket({ ...websocketSettings, url: options.nori?.websocket?.url }, network, networkConnectionProbe);
     // Everything read from Nori's websocket is started once here and shared:
@@ -1146,23 +1179,10 @@ function openConnections(options: ConnectionsOptions) {
             /** The network's checks, each one shown as it happens: the union of every connection's probe and the fallback loop's. */
             connectionProbe: networkConnectionProbe,
         },
-        ethereum: Object.assign(ethereum, {
-            wallet: Object.assign(ethereum.wallet, { account: ethereumAccount }),
-            /**
-             * Ethereum's one clock: which block its head is at on our clock. It emits the running clock, errors with
-             * its factory's refusal when Ethereum cannot be sampled (`createEthereumClockMachine`), and completes when
-             * the connections close.
-             */
-            clock$: ethereumClock$.asObservable(),
+        ethereum: Object.assign(chains.ethereum, {
+            wallet: Object.assign(chains.ethereum.wallet, { account: ethereumAccount }),
         }),
-        solana: Object.assign(solana, {
-            /**
-             * Solana's one clock: which finalized slot it is at on our clock. It emits the running clock, errors with
-             * its factory's refusal when Solana cannot be sampled (`createSolanaClockMachine`), and completes when
-             * the connections close.
-             */
-            clock$: solanaClock$.asObservable(),
-        }),
+        solana: chains.solana,
         nori,
         close: () => {
             completeEthereumClock();

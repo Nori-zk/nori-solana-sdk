@@ -1,6 +1,6 @@
 import { combineLatest, map } from 'rxjs';
 import { TOKEN_PROGRAM_ADDRESS } from '../program/programs/token.js';
-import { type ProofRequestConnections } from './connectedRead.js';
+import { type ChainConnections } from '../rpc/connection/connections.js';
 import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
 import { fetchProofRequestCountsByTarget$, type ProofRequestHistoryAddresses } from './fetchProofRequestHistory.js';
 import { changesOf$, createChainChangesMachine } from '../rpc/connection/chain/chainChanges.impl.js';
@@ -37,7 +37,7 @@ export type ProofRequestCountsQuery = Pick<
  * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
 export const createProofRequestCountsMachine = (
-    connections: ProofRequestConnections,
+    connections: ChainConnections,
     addresses: ProofRequestHistoryAddresses,
     query: ProofRequestCountsQuery,
     backoff: ReadRetryBackoff = {},

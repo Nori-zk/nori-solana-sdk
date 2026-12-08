@@ -1,5 +1,6 @@
 import { catchError, concat, EMPTY, expand, forkJoin, last, map, merge, type Observable, of, switchMap } from 'rxjs';
-import { type ConnectedReadClients, type ProofRequestConnections } from '../proofRequest/connectedRead.js';
+import { type ConnectedReadClients } from '../proofRequest/connectedRead.js';
+import { type ChainConnections } from '../rpc/connection/connections.js';
 import { type ProofRequestHistoryAddresses } from '../proofRequest/fetchProofRequestHistory.js';
 import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
 import { enqueuedProofRequests$ } from '../rpc/eth/enqueuedProofRequests.js';
@@ -84,7 +85,7 @@ const newestIndices = (batchCount: bigint, count: number): bigint[] =>
  * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
 export function createProofQueueBatchesMachine(
-    connections: ProofRequestConnections,
+    connections: ChainConnections,
     addresses: ProofRequestHistoryAddresses,
     query: ProofQueueBatchesQuery,
     sources: ProofQueueBatchesSources,

@@ -1,6 +1,6 @@
 import { address, type Address } from '@solana/kit';
 import { map, NEVER } from 'rxjs';
-import { type ProofRequestConnections } from '../proofRequest/connectedRead.js';
+import { type ChainConnections } from '../rpc/connection/connections.js';
 import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
 import {
     dueOn,
@@ -28,7 +28,7 @@ import { LockedTokensGraph } from './lockedTokens.js';
  * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
 export const createLockedTokensMachine = (
-    connections: ProofRequestConnections,
+    connections: ChainConnections,
     ethTokenBridgeAddress: string,
     recipient: Address,
     blockNumber: number,

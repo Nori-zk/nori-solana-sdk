@@ -3,8 +3,7 @@ import { type RpcConnection } from '../../../../proofRequest/connectedRead.js';
 
 /**
  * An Ethereum transaction to send: the contract, the call's data and the
- * value, and the nonce when one is pinned (sending again after a drop reuses
- * the dropped transaction's).
+ * value, and the nonce when one is pinned.
  */
 export type TransactionToSend = {
     to: string;

@@ -21,7 +21,8 @@ import {
     tap,
     timer,
 } from 'rxjs';
-import { type ConnectedReadClients, type ProofRequestConnections } from './connectedRead.js';
+import { type ConnectedReadClients } from './connectedRead.js';
+import { type ChainConnections } from '../rpc/connection/connections.js';
 import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
 import { fetchProofRequestHistoryPage$, type ProofRequestHistoryAddresses } from './fetchProofRequestHistory.js';
 import { type ProofRequestsByTargetQuery } from '../rpc/eth/proofRequestsByTarget.js';
@@ -34,8 +35,7 @@ import {
     readMachineTransitions,
     startReadThroughConnectionsMachine,
 } from '../rpc/connection/operations/readThroughConnections.impl.js';
-import { type ChainClockEstimate, positionReachedAt } from '../chains/chainClock.impl.js';
-import { type ChainClockState } from '../chains/chainClock.js';
+import { positionReached$ } from '../chains/chainClock.impl.js';
 import { atNode, heldAcrossMoves, type StartedMachine } from '../utils/machines.js';
 import { LatestProofRequestsGraph } from './latestProofRequests.js';
 import { NewestProofRequestsGraph, type NewestProofRequestsState } from './newestProofRequests.js';
@@ -83,8 +83,7 @@ const newestRequestsOf = (data: NewestRequests): NewestRequests => ({
  * keeping the view on screen (`requestDroppedByReorg`). Each read reads up to
  * the block Ethereum's clock says the node has (`positionReachedAt`).
  *
- * @param connections The Ethereum and Solana chains, with their running connectivity machines.
- * @param ethereumClock The app's Ethereum clock (`createEthereumClockMachine`).
+ * @param connections The Ethereum and Solana chains, with their running connectivity machines and clocks.
  * @param addresses The queue and program addresses.
  * @param query The submitting address, lowest block and view size.
  * @param pollIntervalMs The delay between refreshes in ms (default: 15000).
@@ -101,8 +100,7 @@ const newestRequestsOf = (data: NewestRequests): NewestRequests => ({
  * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
 export function createLatestProofRequestsMachine(
-    connections: ProofRequestConnections,
-    ethereumClock: StartedMachine<ChainClockState>,
+    connections: ChainConnections,
     addresses: ProofRequestHistoryAddresses,
     query: LatestProofRequestsQuery,
     pollIntervalMs = 15_000,
@@ -116,10 +114,8 @@ export function createLatestProofRequestsMachine(
     const readMachine$ = new ReplaySubject<StartedMachine<NewestProofRequestsState>>(1);
 
     // The newest block the node is known to have, on Ethereum's clock, once it has a sample.
-    const ethereumBlock$: Observable<number> = ethereumClock.state$.pipe(
-        filter((state) => state.node !== 'closed'),
-        map((state) => positionReachedAt(state.data as ChainClockEstimate, Date.now())),
-        filter((block): block is number => block !== undefined),
+    const ethereumBlock$ = connections.ethereum.clock$.pipe(
+        switchMap((clock) => positionReached$(clock)),
         take(1)
     );
 

@@ -1,7 +1,7 @@
 import { type ResolveNodeData } from '@yaw-rx/ystate';
 import { BrowserProvider } from 'ethers';
 import { catchError, defer, filter, map, NEVER, type Observable, of, Subject, switchMap, take, throwError } from 'rxjs';
-import { type ProofRequestConnections } from '../../../../proofRequest/connectedRead.js';
+import { type ChainConnections } from '../../../connection/connections.js';
 import { type RequestOutcome, requestOutcomes, stateOnEntry$ } from '../../../../utils/machines.js';
 import { messageOf } from '../../../../utils/messageOf.js';
 import { SERVING_NODES } from '../../../connection/connection.js';
@@ -26,7 +26,7 @@ type ShareOutcome = RequestOutcome<typeof WalletAccountGraph, 'shareAccepted' | 
  *   - `retry()`: reads again now, without waiting, while failed.
  *   - `close()`: moves the machine to `closed`.
  */
-export function createWalletAccountMachine(connections: ProofRequestConnections, backoff: ReadRetryBackoff = {}) {
+export function createWalletAccountMachine(connections: ChainConnections, backoff: ReadRetryBackoff = {}) {
     const walletNeed = 'ethereum.wallet' as const;
     const shareAccount$ = new Subject<void>();
     const accountsChanged$ = walletEventsOf$(connections.ethereum).pipe(

@@ -1,5 +1,5 @@
 import { map, NEVER } from 'rxjs';
-import { type ProofRequestConnections } from '../proofRequest/connectedRead.js';
+import { type ChainConnections } from '../rpc/connection/connections.js';
 import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
 import {
     type ReadRetryBackoff,
@@ -39,7 +39,7 @@ export interface ProofQueueBatchRequestsQuery {
  * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
 export const createProofQueueBatchRequestsMachine = (
-    connections: ProofRequestConnections,
+    connections: ChainConnections,
     proofQueueAddress: string,
     batch: ProofQueueBatchSummary,
     query: ProofQueueBatchRequestsQuery,

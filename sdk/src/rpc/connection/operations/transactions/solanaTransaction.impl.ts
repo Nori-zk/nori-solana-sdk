@@ -21,7 +21,8 @@ import {
     type TransactionSigner,
 } from '@solana/kit';
 import { catchError, defer, filter, map, type Observable, of, race, switchMap, take, throwError } from 'rxjs';
-import { checkTransportSupport, type ProofRequestConnections } from '../../../../proofRequest/connectedRead.js';
+import { checkTransportSupport } from '../../../../proofRequest/connectedRead.js';
+import { type ChainConnections } from '../../connections.js';
 import { type RequestOutcome, requestOutcomes } from '../../../../utils/machines.js';
 import { messageOf } from '../../../../utils/messageOf.js';
 import { requestErrorCode, USER_REJECTED_REQUEST } from '../../../eth/eip1193.js';
@@ -210,7 +211,7 @@ function sendResultOf(error: unknown, instructions: InstructionToSend[], errorNa
  * @throws When the configuration cannot serve the transport support (`apiMethodTransportSupport.ts`).
  */
 export function createSolanaSignerTransactionMachine(
-    connections: ProofRequestConnections,
+    connections: ChainConnections,
     signer: TransactionSigner,
     instructions: readonly Instruction[],
     options: SolanaTransactionMachineOptions = {}
@@ -265,7 +266,7 @@ export function createSolanaSignerTransactionMachine(
  * @throws When the configuration cannot serve the transport support (`apiMethodTransportSupport.ts`).
  */
 export function createSolanaWalletTransactionMachine(
-    connections: ProofRequestConnections,
+    connections: ChainConnections,
     instructions: readonly Instruction[],
     options: SolanaTransactionMachineOptions = {}
 ) {

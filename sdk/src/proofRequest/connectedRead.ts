@@ -32,6 +32,7 @@ import {
 import { type ConnectionProbeMachine } from '../rpc/connection/probe/connectionProbe.impl.js';
 import { foundDisconnected$ } from '../rpc/connection/probe/connectionProbeOutcomes.js';
 import {
+    type ChainConnections,
     type Ethereum,
     ethereumCallsUsable$,
     forCalls$,
@@ -45,21 +46,8 @@ import {
 } from '../rpc/connection/connections.js';
 import { type SolanaRpc } from '../rpc/solana/transport/http.js';
 
-/**
- * The Ethereum and Solana chains a reading machine reads through. The
- * reading machines are coupled to the transports' machines through their
- * running instances' `state$`, as the heater and the room are coupled
- * through shared streams, not through graph `deps`: a graph's deps must be
- * implemented at definition time, and each transport's machine is
- * implemented per instance around its own endpoints.
- */
-export interface ProofRequestConnections {
-    ethereum: Ethereum;
-    solana: Solana;
-}
-
 /** Which of the two chains. */
-export type ConnectionName = keyof ProofRequestConnections;
+export type ConnectionName = keyof ChainConnections;
 
 /** One Ethereum transport, by name: `ethereum.http`, `ethereum.websocket`, `ethereum.wallet`. */
 export type ChainTransportName = `ethereum.${RequestTransport}`;
@@ -132,7 +120,7 @@ const transportOf = (need: ChainTransportName) => need.split('.')[1] as RequestT
  * @throws As `providedSupportedTransportsInConfigurersOrder`, when the configuration cannot serve the support.
  */
 export function checkTransportSupport(
-    connections: ProofRequestConnections,
+    connections: ChainConnections,
     kind: 'calls' | 'logs' = 'calls',
     needs: RpcConnection[] = BOTH_CHAINS,
     support: ApiMethodTransportSupport = 'any'
@@ -155,7 +143,7 @@ export function checkTransportSupport(
  * @returns The runner per chain, and the transport's.
  */
 export function connectedReadClientsOf(
-    connections: ProofRequestConnections,
+    connections: ChainConnections,
     subscriber: RunningMachine,
     kind: 'calls' | 'logs' = 'calls',
     needs: RpcConnection[] = BOTH_CHAINS,
@@ -191,7 +179,7 @@ export function connectedReadClientsOf(
  * @returns `true` while it can.
  */
 function needUsable$(
-    connections: ProofRequestConnections,
+    connections: ChainConnections,
     need: RpcConnection,
     whileConnecting: boolean,
     support: ApiMethodTransportSupport,
@@ -215,7 +203,7 @@ function needUsable$(
  * @returns The needs that cannot serve a read, in the order of `needs`.
  */
 function notReady$(
-    connections: ProofRequestConnections,
+    connections: ChainConnections,
     whileConnecting = false,
     needs: RpcConnection[] = BOTH_CHAINS,
     support: ApiMethodTransportSupport = 'any',
@@ -247,7 +235,7 @@ function sameNames(a: RpcConnection[], b: RpcConnection[]): boolean {
  * @returns A single emission when they are ready.
  */
 export function bothReady$(
-    connections: ProofRequestConnections,
+    connections: ChainConnections,
     needs: RpcConnection[] = BOTH_CHAINS,
     support: ApiMethodTransportSupport = 'any',
     kind: 'calls' | 'logs' = 'calls'
@@ -270,7 +258,7 @@ export function bothReady$(
  * @returns The unusable RPC connections, once.
  */
 export function unusableRpcConnections$(
-    connections: ProofRequestConnections,
+    connections: ChainConnections,
     needs: RpcConnection[] = BOTH_CHAINS,
     support: ApiMethodTransportSupport = 'any',
     kind: 'calls' | 'logs' = 'calls'
@@ -293,7 +281,7 @@ export function unusableRpcConnections$(
  * @param need The RPC dependency.
  * @returns `true` while it is unavailable.
  */
-function dependencyUnavailable$(connections: ProofRequestConnections, need: RpcConnection): Observable<boolean> {
+function dependencyUnavailable$(connections: ChainConnections, need: RpcConnection): Observable<boolean> {
     if (need === 'solana') return foundDisconnected$(connections.solana.http.connectionProbe);
     if (need === 'solana.wallet') return solanaWalletUsable$(connections.solana).pipe(map((usable) => !usable));
     if (need === 'ethereum') {
@@ -323,7 +311,7 @@ function dependencyUnavailable$(connections: ProofRequestConnections, need: RpcC
  * @returns The unavailable dependencies, in the order of `needs`, each time the set changes.
  */
 export function unavailableRpcDependencies$(
-    connections: ProofRequestConnections,
+    connections: ChainConnections,
     needs: RpcConnection[] = BOTH_CHAINS
 ): Observable<RpcConnection[]> {
     return combineLatest(needs.map((need) => dependencyUnavailable$(connections, need))).pipe(
@@ -341,7 +329,7 @@ export function unavailableRpcDependencies$(
  * @returns The unavailable dependencies, once.
  */
 export function rpcDependencyBecameUnavailable$(
-    connections: ProofRequestConnections,
+    connections: ChainConnections,
     needs: RpcConnection[] = BOTH_CHAINS
 ): Observable<RpcConnection[]> {
     return unavailableRpcDependencies$(connections, needs).pipe(
@@ -363,7 +351,7 @@ export function rpcDependencyBecameUnavailable$(
  * @returns The needs that cannot serve a read, when that set changes.
  */
 export function waitingOnChanged$(
-    connections: ProofRequestConnections,
+    connections: ChainConnections,
     needs: RpcConnection[] = BOTH_CHAINS,
     support: ApiMethodTransportSupport = 'any',
     kind: 'calls' | 'logs' = 'calls'
@@ -383,7 +371,7 @@ export function waitingOnChanged$(
  * @returns Its probe, or `undefined` when it is not configured.
  */
 function probeOf(
-    connections: ProofRequestConnections,
+    connections: ChainConnections,
     { transport }: TransportState
 ): Pick<ConnectionProbeMachine, 'checkNow'> | undefined {
     if (transport === 'solana.http') return connections.solana.http.connectionProbe;
@@ -406,7 +394,7 @@ function probeOf(
  * @returns The outcome, once they have settled.
  */
 function outcomeAfterRecheck$(
-    connections: ProofRequestConnections,
+    connections: ChainConnections,
     error: ConnectionNotReadyError,
     needs: RpcConnection[],
     support: ApiMethodTransportSupport,
@@ -470,7 +458,7 @@ const needOf = (transport: TransportName, needs: RpcConnection[]): RpcConnection
  * @returns The outcome, once.
  */
 export function readThroughConnections$<T>(
-    connections: ProofRequestConnections,
+    connections: ChainConnections,
     subscriber: RunningMachine,
     read: (clients: ConnectedReadClients) => Observable<T>,
     kind: 'calls' | 'logs' = 'calls',

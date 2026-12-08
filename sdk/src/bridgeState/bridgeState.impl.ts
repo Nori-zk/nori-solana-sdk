@@ -4,10 +4,10 @@ import { type NoriSolTokenBridge } from '../program/accounts/noriSolTokenBridge.
 import { type createBridgeStateMachine as createBridgeStateAccountMachine } from '../proofQueue/bridgeState.impl.js';
 import {
     bothReady$,
-    type ProofRequestConnections,
     rpcDependencyBecameUnavailable$,
     unavailableRpcDependencies$,
 } from '../proofRequest/connectedRead.js';
+import { type ChainConnections } from '../rpc/connection/connections.js';
 import {
     atNode,
     dataOnEntry$,
@@ -73,7 +73,7 @@ const positionOf = (head: Head, finalized: Finalized) =>
  * @returns The running machine; its owner ends it with `stop()`.
  */
 export function createBridgeStateMachine(
-    connections: ProofRequestConnections,
+    connections: ChainConnections,
     sources: BridgeStateSources,
     ethereumNetwork: BeaconTiming = ETHEREUM_NETWORKS.sepolia
 ) {

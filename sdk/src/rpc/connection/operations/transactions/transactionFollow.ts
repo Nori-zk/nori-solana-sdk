@@ -8,8 +8,7 @@ import { readThroughConnectionsOf } from '../readThroughConnections.js';
  * new block until it is mined or replaced (`transactionFollow$`).
  * `transactionHash`, the transaction it is made for, is its starting data.
  * Each read gives its sender and nonce once the node has known it, the
- * sender's mined nonce, its receipt once mined, the block the read was made
- * at, and the block since which the node has not known it.
+ * sender's mined nonce, and its receipt once mined.
  */
 export const TransactionFollowGraph = define(
     readThroughConnectionsOf({
@@ -18,8 +17,6 @@ export const TransactionFollowGraph = define(
         nonce: undefined as number | undefined,
         receipt: undefined as EthereumTransactionReceipt | undefined,
         minedNonce: 0,
-        readAtBlock: 0,
-        unknownSinceBlock: undefined as number | undefined,
     })
 );
 

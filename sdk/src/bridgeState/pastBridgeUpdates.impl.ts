@@ -1,7 +1,7 @@
 import { type Address } from '@solana/kit';
 import { NEVER, switchMap } from 'rxjs';
 import { TOKEN_PROGRAM_ADDRESS } from '../program/programs/token.js';
-import { type ProofRequestConnections } from '../proofRequest/connectedRead.js';
+import { type ChainConnections } from '../rpc/connection/connections.js';
 import {
     dueOn,
     readMachineValue$,
@@ -30,7 +30,7 @@ import { PastBridgeUpdatesGraph } from './pastBridgeUpdates.js';
  *   - `close()`: moves the machine to `closed`.
  */
 export const createPastBridgeUpdatesMachine = (
-    connections: ProofRequestConnections,
+    connections: ChainConnections,
     stateTransactionLogs: ReturnType<typeof createTransactionLogsMachine>,
     count: number,
     programAddress: Address = TOKEN_PROGRAM_ADDRESS,

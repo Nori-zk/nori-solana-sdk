@@ -26,11 +26,11 @@ import {
     type ConnectedRead,
     type ConnectedReadClients,
     unusableRpcConnections$,
-    type ProofRequestConnections,
     type RpcConnection,
     readThroughConnections$,
     waitingOnChanged$,
 } from '../../../proofRequest/connectedRead.js';
+import { type ChainConnections } from '../connections.js';
 import {
     type EdgeDef,
     type IncidenceGraphSetMixin,
@@ -125,7 +125,7 @@ export type ReadThroughConnectionsRead<TData, TPrevious = TData> = ConnectedRead
  */
 export interface ReadThroughConnectionsOptions<TData extends object, TPrevious extends object = TData, TPush = never> {
     /** The two chains, with their running connectivity machines. */
-    connections: ProofRequestConnections;
+    connections: ChainConnections;
     /** The machine's states, from `stateOf$`. */
     state$: Observable<GraphState>;
     /** The running machine, once started: the subscriber its reads take their turns at the endpoints as. */

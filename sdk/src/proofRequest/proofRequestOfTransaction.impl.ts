@@ -1,5 +1,5 @@
 import { catchError, map, NEVER, of, throwError } from 'rxjs';
-import { type ProofRequestConnections } from './connectedRead.js';
+import { type ChainConnections } from '../rpc/connection/connections.js';
 import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
 import { changesOf$, createChainChangesMachine } from '../rpc/connection/chain/chainChanges.impl.js';
 import { type ReadRetryBackoff, startReadThroughConnectionsMachine, dueOn } from '../rpc/connection/operations/readThroughConnections.impl.js';
@@ -24,7 +24,7 @@ import { ProofRequestOfTransactionGraph } from './proofRequestOfTransaction.js';
  * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
 export const createProofRequestOfTransactionMachine = (
-    connections: ProofRequestConnections,
+    connections: ChainConnections,
     proofQueueAddress: string,
     transactionHash: string,
     backoff: ReadRetryBackoff = {},

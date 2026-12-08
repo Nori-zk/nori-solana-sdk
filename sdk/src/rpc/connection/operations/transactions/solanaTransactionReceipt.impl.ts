@@ -1,6 +1,6 @@
 import { type Commitment, type Signature } from '@solana/kit';
 import { filter } from 'rxjs';
-import { type ProofRequestConnections } from '../../../../proofRequest/connectedRead.js';
+import { type ChainConnections } from '../../connections.js';
 import { type ProgramErrorNames, revertedErrorNameOf, TOKEN_PROGRAM_ERROR_NAMES } from '../../../solana/programErrors.js';
 import { expired, reached, type SolanaSignatureStatus } from '../../../solana/signatureStatus.js';
 import { type ApiMethodTransportSupport } from '../../apiMethodTransportSupport.js';
@@ -45,7 +45,7 @@ export interface SolanaTransactionReceiptMachineOptions {
  * @throws When the configuration cannot serve the transport support (`apiMethodTransportSupport.ts`).
  */
 export function createSolanaTransactionReceiptMachine(
-    connections: ProofRequestConnections,
+    connections: ChainConnections,
     signature: Signature,
     lastValidBlockHeight?: number,
     options: SolanaTransactionReceiptMachineOptions = {}

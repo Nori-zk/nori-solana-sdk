@@ -1,7 +1,7 @@
 import { type Address } from '@solana/kit';
 import { map, shareReplay, switchMap } from 'rxjs';
 import { TOKEN_PROGRAM_ADDRESS } from '../program/programs/token.js';
-import { type ProofRequestConnections } from '../proofRequest/connectedRead.js';
+import { type ChainConnections } from '../rpc/connection/connections.js';
 import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
 import { gapsOf$ } from '../rpc/connection/chain/chainChanges.impl.js';
 import { type ReadRetryBackoff, startReadThroughConnectionsMachine } from '../rpc/connection/operations/readThroughConnections.impl.js';
@@ -30,7 +30,7 @@ import { MintedSoFarGraph } from './mintedSoFar.js';
  * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
 export const createMintedSoFarMachine = (
-    connections: ProofRequestConnections,
+    connections: ChainConnections,
     recipient: Address,
     programAddress: Address = TOKEN_PROGRAM_ADDRESS,
     backoff: ReadRetryBackoff = {},

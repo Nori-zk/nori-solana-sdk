@@ -1,5 +1,5 @@
 import { map } from 'rxjs';
-import { type ProofRequestConnections } from '../proofRequest/connectedRead.js';
+import { type ChainConnections } from '../rpc/connection/connections.js';
 import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
 import { changesOf$, createChainChangesMachine } from '../rpc/connection/chain/chainChanges.impl.js';
 import {
@@ -25,7 +25,7 @@ import { ProofQueueHeadGraph } from './proofQueueHead.js';
  * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
 export const createProofQueueHeadMachine = (
-    connections: ProofRequestConnections,
+    connections: ChainConnections,
     proofQueueAddress: string,
     backoff: ReadRetryBackoff = {},
     transportSupport: ApiMethodTransportSupport = 'any'

@@ -1,5 +1,5 @@
 import { NEVER } from 'rxjs';
-import { type ProofRequestConnections } from '../../../../proofRequest/connectedRead.js';
+import { type ChainConnections } from '../../connections.js';
 import { replaced, transactionFollow$, transactionFollowOf } from '../../../eth/transactionFollow.js';
 import { type ApiMethodTransportSupport } from '../../apiMethodTransportSupport.js';
 import { changesOf$, createChainChangesMachine } from '../../chain/chainChanges.impl.js';
@@ -22,7 +22,7 @@ import { TransactionFollowGraph } from './transactionFollow.js';
  * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
 export const createTransactionFollowMachine = (
-    connections: ProofRequestConnections,
+    connections: ChainConnections,
     transactionHash: string,
     backoff: ReadRetryBackoff = {},
     transportSupport: ApiMethodTransportSupport = 'any'

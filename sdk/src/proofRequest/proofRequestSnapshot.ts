@@ -22,7 +22,7 @@ import { ProofRequestState } from './types.js';
  * - `current` holds the snapshot. An `undetermined` one is looked up again,
  *   and an `unprocessed` one read again from the bridge (`refreshing`),
  *   every poll interval or recheck signal. A `proofAvailable` one, or one
- *   whose transaction was replaced or dropped, is not read again.
+ *   whose transaction was replaced, is not read again.
  */
 export const ProofRequestSnapshotGraph = define(
     readThroughConnectionsOf({

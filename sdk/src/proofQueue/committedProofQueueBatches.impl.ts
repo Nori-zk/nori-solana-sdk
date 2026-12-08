@@ -1,7 +1,7 @@
 import { type Address } from '@solana/kit';
 import { map, of, switchMap } from 'rxjs';
 import { TOKEN_PROGRAM_ADDRESS } from '../program/programs/token.js';
-import { type ProofRequestConnections } from '../proofRequest/connectedRead.js';
+import { type ChainConnections } from '../rpc/connection/connections.js';
 import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
 import { changesOf$ } from '../rpc/connection/chain/chainChanges.impl.js';
 import {
@@ -34,7 +34,7 @@ import { CommittedProofQueueBatchesGraph } from './committedProofQueueBatches.js
  * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
 export const createCommittedProofQueueBatchesMachine = (
-    connections: ProofRequestConnections,
+    connections: ChainConnections,
     fromIndex?: bigint,
     programAddress: Address = TOKEN_PROGRAM_ADDRESS,
     backoff: ReadRetryBackoff = {},

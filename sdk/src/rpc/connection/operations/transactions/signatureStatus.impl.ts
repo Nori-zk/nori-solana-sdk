@@ -1,6 +1,6 @@
 import { type Commitment, type Signature, signature as signatureOf } from '@solana/kit';
 import { interval, map, merge, NEVER, type Observable, switchMap, take } from 'rxjs';
-import { type ProofRequestConnections } from '../../../../proofRequest/connectedRead.js';
+import { type ChainConnections } from '../../connections.js';
 import { expired, reached, signatureFollow$ } from '../../../solana/signatureStatus.js';
 import { createSolanaChangesMachine } from '../../../solana/solanaChanges.impl.js';
 import { type ApiMethodTransportSupport } from '../../apiMethodTransportSupport.js';
@@ -53,7 +53,7 @@ export const signatureDue$ = (
  * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
 export const createSignatureStatusMachine = (
-    connections: ProofRequestConnections,
+    connections: ChainConnections,
     signature: Signature,
     commitment: Commitment = 'finalized',
     lastValidBlockHeight?: number,

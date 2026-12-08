@@ -26,7 +26,8 @@ import {
     takeUntil,
     withLatestFrom,
 } from 'rxjs';
-import { checkTransportSupport, type ProofRequestConnections, type RpcConnection } from '../../../../proofRequest/connectedRead.js';
+import { checkTransportSupport, type RpcConnection } from '../../../../proofRequest/connectedRead.js';
+import { type ChainConnections } from '../../connections.js';
 import {
     type GraphState,
     type RequestOutcome,
@@ -179,7 +180,7 @@ export type TransactionCall = Omit<TransactionToSend, 'nonce'>;
 /** A sent Ethereum transaction: what `sent` holds. */
 export type SentTransaction = ResolveNodeData<typeof TransactionGraph.nodes, 'sent'>;
 
-/** How an Ethereum transaction machine names a refusal, tells a drop, and retries a failed read. */
+/** How an Ethereum transaction machine names a refusal, and retries a failed read. */
 export interface TransactionMachineOptions extends TransactionReceiptMachineOptions {
     /** The contract's error ABI, to name a revert at gas estimation. */
     errors?: Interface;
@@ -195,9 +196,8 @@ export interface TransactionMachineOptions extends TransactionReceiptMachineOpti
 /** How an Ethereum transaction machine with a signer of the app's own sends: also, the nonce to send with. */
 export interface SignerTransactionMachineOptions extends TransactionMachineOptions {
     /**
-     * The nonce to send it with: a dropped transaction's (`dropped` of its
-     * receipt), so only one of the two can land. The wallet picks its nonce
-     * itself, so only a signer of the app's own takes one.
+     * The nonce to send it with. The wallet picks its nonce itself, so only a
+     * signer of the app's own takes one.
      */
     nonce?: number;
 }
@@ -296,12 +296,12 @@ export function sendTransaction$(
  *   (`signer.connect`), so its requests take the machine's turns. One bound to a provider of the app's own
  *   (`JsonRpcSigner`) sends through that provider.
  * @param call The contract, the call's data and the value.
- * @param options The contract's error ABI, the nonce, the drop threshold, the read backoff and the transport support.
+ * @param options The contract's error ABI, the nonce, the read backoff and the transport support.
  * @returns The running machine, with `send()`, `dismiss()`, `receipt$` and `close()` (`startTransactionMachine`).
  * @throws When the configuration cannot serve the transport support (`apiMethodTransportSupport.ts`).
  */
 export function createSignerTransactionMachine(
-    connections: ProofRequestConnections,
+    connections: ChainConnections,
     signer: Signer,
     call: TransactionCall,
     options: SignerTransactionMachineOptions = {}
@@ -367,12 +367,12 @@ export function createSignerTransactionMachine(
  *
  * @param connections The Ethereum and Solana chains, with their running connectivity machines.
  * @param call The contract, the call's data and the value.
- * @param options The contract's error ABI, the drop threshold, the read backoff and the transport support.
+ * @param options The contract's error ABI, the read backoff and the transport support.
  * @returns The running machine, with `send()`, `dismiss()`, `receipt$` and `close()` (`startTransactionMachine`).
  * @throws When the configuration cannot serve the transport support (`apiMethodTransportSupport.ts`).
  */
 export function createWalletTransactionMachine(
-    connections: ProofRequestConnections,
+    connections: ChainConnections,
     call: TransactionCall,
     options: TransactionMachineOptions = {}
 ) {
