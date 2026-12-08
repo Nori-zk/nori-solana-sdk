@@ -43,17 +43,37 @@ import {
     type ProofRequestRootEntryArgs,
 } from '../accounts/index.js';
 import {
+    getAcceptAuthorityInstructionAsync,
+    getCancelVkUpdateInstructionAsync,
+    getExecuteVkUpdateInstructionAsync,
     getInitializeInstructionAsync,
     getMintInstructionAsync,
+    getProposeVkUpdateInstructionAsync,
+    getTransferAuthorityInstructionAsync,
     getUpdateInstructionAsync,
+    parseAcceptAuthorityInstruction,
+    parseCancelVkUpdateInstruction,
+    parseExecuteVkUpdateInstruction,
     parseInitializeInstruction,
     parseMintInstruction,
+    parseProposeVkUpdateInstruction,
+    parseTransferAuthorityInstruction,
     parseUpdateInstruction,
+    type AcceptAuthorityAsyncInput,
+    type CancelVkUpdateAsyncInput,
+    type ExecuteVkUpdateAsyncInput,
     type InitializeAsyncInput,
     type MintAsyncInput,
+    type ParsedAcceptAuthorityInstruction,
+    type ParsedCancelVkUpdateInstruction,
+    type ParsedExecuteVkUpdateInstruction,
     type ParsedInitializeInstruction,
     type ParsedMintInstruction,
+    type ParsedProposeVkUpdateInstruction,
+    type ParsedTransferAuthorityInstruction,
     type ParsedUpdateInstruction,
+    type ProposeVkUpdateAsyncInput,
+    type TransferAuthorityAsyncInput,
     type UpdateAsyncInput,
 } from '../instructions/index.js';
 import {
@@ -103,14 +123,41 @@ export function identifyTokenAccount(
 }
 
 export enum TokenEvent {
+    AuthorityTransferProposed,
+    AuthorityTransferred,
     MintApplied,
     UpdateApplied,
+    VkUpdateCancelled,
+    VkUpdateProposed,
+    VkUpdated,
 }
 
 export function identifyTokenEvent(
     event: { data: ReadonlyUint8Array } | ReadonlyUint8Array
 ): TokenEvent {
     const data = 'data' in event ? event.data : event;
+    if (
+        containsBytes(
+            data,
+            fixEncoderSize(getBytesEncoder(), 8).encode(
+                new Uint8Array([103, 244, 27, 116, 177, 4, 100, 119])
+            ),
+            0
+        )
+    ) {
+        return TokenEvent.AuthorityTransferProposed;
+    }
+    if (
+        containsBytes(
+            data,
+            fixEncoderSize(getBytesEncoder(), 8).encode(
+                new Uint8Array([245, 109, 179, 54, 135, 92, 22, 64])
+            ),
+            0
+        )
+    ) {
+        return TokenEvent.AuthorityTransferred;
+    }
     if (
         containsBytes(
             data,
@@ -133,14 +180,52 @@ export function identifyTokenEvent(
     ) {
         return TokenEvent.UpdateApplied;
     }
+    if (
+        containsBytes(
+            data,
+            fixEncoderSize(getBytesEncoder(), 8).encode(
+                new Uint8Array([211, 118, 108, 0, 154, 159, 93, 82])
+            ),
+            0
+        )
+    ) {
+        return TokenEvent.VkUpdateCancelled;
+    }
+    if (
+        containsBytes(
+            data,
+            fixEncoderSize(getBytesEncoder(), 8).encode(
+                new Uint8Array([6, 138, 38, 225, 96, 139, 183, 53])
+            ),
+            0
+        )
+    ) {
+        return TokenEvent.VkUpdateProposed;
+    }
+    if (
+        containsBytes(
+            data,
+            fixEncoderSize(getBytesEncoder(), 8).encode(
+                new Uint8Array([227, 139, 81, 108, 44, 23, 231, 193])
+            ),
+            0
+        )
+    ) {
+        return TokenEvent.VkUpdated;
+    }
     throw new Error(
         'The provided event could not be identified as a token event.'
     );
 }
 
 export enum TokenInstruction {
+    AcceptAuthority,
+    CancelVkUpdate,
+    ExecuteVkUpdate,
     Initialize,
     Mint,
+    ProposeVkUpdate,
+    TransferAuthority,
     Update,
 }
 
@@ -148,6 +233,39 @@ export function identifyTokenInstruction(
     instruction: { data: ReadonlyUint8Array } | ReadonlyUint8Array
 ): TokenInstruction {
     const data = 'data' in instruction ? instruction.data : instruction;
+    if (
+        containsBytes(
+            data,
+            fixEncoderSize(getBytesEncoder(), 8).encode(
+                new Uint8Array([107, 86, 198, 91, 33, 12, 107, 160])
+            ),
+            0
+        )
+    ) {
+        return TokenInstruction.AcceptAuthority;
+    }
+    if (
+        containsBytes(
+            data,
+            fixEncoderSize(getBytesEncoder(), 8).encode(
+                new Uint8Array([204, 74, 222, 155, 16, 107, 137, 62])
+            ),
+            0
+        )
+    ) {
+        return TokenInstruction.CancelVkUpdate;
+    }
+    if (
+        containsBytes(
+            data,
+            fixEncoderSize(getBytesEncoder(), 8).encode(
+                new Uint8Array([72, 221, 147, 237, 144, 29, 3, 148])
+            ),
+            0
+        )
+    ) {
+        return TokenInstruction.ExecuteVkUpdate;
+    }
     if (
         containsBytes(
             data,
@@ -174,6 +292,28 @@ export function identifyTokenInstruction(
         containsBytes(
             data,
             fixEncoderSize(getBytesEncoder(), 8).encode(
+                new Uint8Array([82, 156, 152, 111, 29, 240, 201, 58])
+            ),
+            0
+        )
+    ) {
+        return TokenInstruction.ProposeVkUpdate;
+    }
+    if (
+        containsBytes(
+            data,
+            fixEncoderSize(getBytesEncoder(), 8).encode(
+                new Uint8Array([48, 169, 76, 72, 229, 180, 55, 161])
+            ),
+            0
+        )
+    ) {
+        return TokenInstruction.TransferAuthority;
+    }
+    if (
+        containsBytes(
+            data,
+            fixEncoderSize(getBytesEncoder(), 8).encode(
                 new Uint8Array([219, 200, 88, 176, 158, 63, 253, 127])
             ),
             0
@@ -191,11 +331,26 @@ export type ParsedTokenInstruction<
     TProgram extends string = 'EUz5RMQxYkc9zu12wpCDu9syvr4MarghoYb6jHAvdAcg',
 > =
     | ({
+          instructionType: TokenInstruction.AcceptAuthority;
+      } & ParsedAcceptAuthorityInstruction<TProgram>)
+    | ({
+          instructionType: TokenInstruction.CancelVkUpdate;
+      } & ParsedCancelVkUpdateInstruction<TProgram>)
+    | ({
+          instructionType: TokenInstruction.ExecuteVkUpdate;
+      } & ParsedExecuteVkUpdateInstruction<TProgram>)
+    | ({
           instructionType: TokenInstruction.Initialize;
       } & ParsedInitializeInstruction<TProgram>)
     | ({
           instructionType: TokenInstruction.Mint;
       } & ParsedMintInstruction<TProgram>)
+    | ({
+          instructionType: TokenInstruction.ProposeVkUpdate;
+      } & ParsedProposeVkUpdateInstruction<TProgram>)
+    | ({
+          instructionType: TokenInstruction.TransferAuthority;
+      } & ParsedTransferAuthorityInstruction<TProgram>)
     | ({
           instructionType: TokenInstruction.Update;
       } & ParsedUpdateInstruction<TProgram>);
@@ -205,6 +360,27 @@ export function parseTokenInstruction<TProgram extends string>(
 ): ParsedTokenInstruction<TProgram> {
     const instructionType = identifyTokenInstruction(instruction);
     switch (instructionType) {
+        case TokenInstruction.AcceptAuthority: {
+            assertIsInstructionWithAccounts(instruction);
+            return {
+                instructionType: TokenInstruction.AcceptAuthority,
+                ...parseAcceptAuthorityInstruction(instruction),
+            };
+        }
+        case TokenInstruction.CancelVkUpdate: {
+            assertIsInstructionWithAccounts(instruction);
+            return {
+                instructionType: TokenInstruction.CancelVkUpdate,
+                ...parseCancelVkUpdateInstruction(instruction),
+            };
+        }
+        case TokenInstruction.ExecuteVkUpdate: {
+            assertIsInstructionWithAccounts(instruction);
+            return {
+                instructionType: TokenInstruction.ExecuteVkUpdate,
+                ...parseExecuteVkUpdateInstruction(instruction),
+            };
+        }
         case TokenInstruction.Initialize: {
             assertIsInstructionWithAccounts(instruction);
             return {
@@ -217,6 +393,20 @@ export function parseTokenInstruction<TProgram extends string>(
             return {
                 instructionType: TokenInstruction.Mint,
                 ...parseMintInstruction(instruction),
+            };
+        }
+        case TokenInstruction.ProposeVkUpdate: {
+            assertIsInstructionWithAccounts(instruction);
+            return {
+                instructionType: TokenInstruction.ProposeVkUpdate,
+                ...parseProposeVkUpdateInstruction(instruction),
+            };
+        }
+        case TokenInstruction.TransferAuthority: {
+            assertIsInstructionWithAccounts(instruction);
+            return {
+                instructionType: TokenInstruction.TransferAuthority,
+                ...parseTransferAuthorityInstruction(instruction),
             };
         }
         case TokenInstruction.Update: {
@@ -254,6 +444,18 @@ export type TokenPluginAccounts = {
 };
 
 export type TokenPluginInstructions = {
+    acceptAuthority: (
+        input: AcceptAuthorityAsyncInput
+    ) => ReturnType<typeof getAcceptAuthorityInstructionAsync> &
+        SelfPlanAndSendFunctions;
+    cancelVkUpdate: (
+        input: CancelVkUpdateAsyncInput
+    ) => ReturnType<typeof getCancelVkUpdateInstructionAsync> &
+        SelfPlanAndSendFunctions;
+    executeVkUpdate: (
+        input: ExecuteVkUpdateAsyncInput
+    ) => ReturnType<typeof getExecuteVkUpdateInstructionAsync> &
+        SelfPlanAndSendFunctions;
     initialize: (
         input: MakeOptional<InitializeAsyncInput, 'payer'>
     ) => ReturnType<typeof getInitializeInstructionAsync> &
@@ -261,6 +463,14 @@ export type TokenPluginInstructions = {
     mint: (
         input: MakeOptional<MintAsyncInput, 'payer'>
     ) => ReturnType<typeof getMintInstructionAsync> & SelfPlanAndSendFunctions;
+    proposeVkUpdate: (
+        input: ProposeVkUpdateAsyncInput
+    ) => ReturnType<typeof getProposeVkUpdateInstructionAsync> &
+        SelfPlanAndSendFunctions;
+    transferAuthority: (
+        input: TransferAuthorityAsyncInput
+    ) => ReturnType<typeof getTransferAuthorityInstructionAsync> &
+        SelfPlanAndSendFunctions;
     update: (
         input: MakeOptional<UpdateAsyncInput, 'payer'>
     ) => ReturnType<typeof getUpdateInstructionAsync> &
@@ -297,6 +507,21 @@ export function tokenProgram() {
                     ),
                 },
                 instructions: {
+                    acceptAuthority: (input) =>
+                        addSelfPlanAndSendFunctions(
+                            client,
+                            getAcceptAuthorityInstructionAsync(input)
+                        ),
+                    cancelVkUpdate: (input) =>
+                        addSelfPlanAndSendFunctions(
+                            client,
+                            getCancelVkUpdateInstructionAsync(input)
+                        ),
+                    executeVkUpdate: (input) =>
+                        addSelfPlanAndSendFunctions(
+                            client,
+                            getExecuteVkUpdateInstructionAsync(input)
+                        ),
                     initialize: (input) =>
                         addSelfPlanAndSendFunctions(
                             client,
@@ -312,6 +537,16 @@ export function tokenProgram() {
                                 ...input,
                                 payer: input.payer ?? client.payer,
                             })
+                        ),
+                    proposeVkUpdate: (input) =>
+                        addSelfPlanAndSendFunctions(
+                            client,
+                            getProposeVkUpdateInstructionAsync(input)
+                        ),
+                    transferAuthority: (input) =>
+                        addSelfPlanAndSendFunctions(
+                            client,
+                            getTransferAuthorityInstructionAsync(input)
                         ),
                     update: (input) =>
                         addSelfPlanAndSendFunctions(

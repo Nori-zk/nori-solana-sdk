@@ -49,4 +49,28 @@ pub enum NoriSolTokenBridgeError {
     WitnessIndexOutsideProofQueueBatch,
     #[msg("Deposit witness is malformed")]
     InvalidDepositWitness,
+
+    // ================================================================
+    // initialize (6017)
+    // ================================================================
+    #[msg("Signer is not the program's upgrade authority")]
+    NotUpgradeAuthority,
+
+    // ================================================================
+    // vkey rotation and authority handover (6018-6024)
+    // ================================================================
+    #[msg("Signer is not the bridge authority")]
+    UnauthorizedAuthority,
+    #[msg("Vkey must not be zero")]
+    ZeroVk,
+    #[msg("A vkey update is already pending; cancel it first")]
+    VkUpdateAlreadyPending,
+    #[msg("No vkey update is pending")]
+    NoPendingVkUpdate,
+    #[msg("The pending vkey update is not active yet")]
+    VkUpdateNotYetActive,
+    #[msg("New authority must not be the default pubkey")]
+    InvalidNewAuthority,
+    #[msg("Signer is not the pending authority")]
+    NotPendingAuthority,
 }

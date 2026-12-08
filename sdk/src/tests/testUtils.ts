@@ -1,4 +1,4 @@
-import { getBase64Decoder, type Address } from '@solana/kit';
+import { address, getBase64Decoder, type Address } from '@solana/kit';
 import { type RunningMachine } from '@yaw-rx/ystate';
 import {
     getAddress,
@@ -434,6 +434,11 @@ export async function createFakeSolanaRpc(
                     ethTokenBridgeAddress: new Uint8Array(20),
                     queueCursor: batches.at(-1)?.outputQueueCursor ?? 0n,
                     proofQueueBatchCount: BigInt(batches.length),
+                    pendingNoriBridgeVk: new Uint8Array(32),
+                    pendingVkActivationTs: 0n,
+                    // The default address: no handover pending.
+                    pendingAuthority: address('11111111111111111111111111111111'),
+                    reserved: new Uint8Array(128),
                 })
             )
         );

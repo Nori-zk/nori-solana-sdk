@@ -13,5 +13,6 @@ pub mod submitter;
 
 pub use proof_file::{load_update_proof, load_update_proofs_dir, LoadedProof, ProofFileError};
 pub use submitter::{
-    read_keypair_file, SolanaProofSubmitter, SolanaTransactionResult, SubmitterError,
+    fetch_bridge_state, fetch_upgrade_authority, read_keypair_file, AuthorityCall,
+    SolanaProofSubmitter, SolanaTransactionResult, SubmitterError,
 };

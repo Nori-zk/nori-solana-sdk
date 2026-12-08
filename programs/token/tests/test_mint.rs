@@ -12,7 +12,10 @@ use {
     alloy_primitives::{Address, B256, U256},
     anchor_lang::{
         prelude::Pubkey,
-        solana_program::{instruction::Instruction, system_instruction, system_program},
+        solana_program::{
+            bpf_loader_upgradeable::get_program_data_address, instruction::Instruction,
+            system_instruction, system_program,
+        },
         AccountDeserialize, AccountSerialize, InstructionData, ToAccountMetas,
     },
     anchor_spl::associated_token::get_associated_token_address,
@@ -105,6 +108,7 @@ async fn setup() -> MintHarness {
             payer: payer.pubkey(),
             token: token_mint(),
             state: state(),
+            program_data: get_program_data_address(&program_id),
             system_program: system_program::ID,
             token_program: anchor_spl::token::ID,
         }

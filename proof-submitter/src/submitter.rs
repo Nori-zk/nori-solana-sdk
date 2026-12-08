@@ -4,23 +4,31 @@
 //! construct from env ([`SolanaProofSubmitter::from_env`]), then call
 //! [`SolanaProofSubmitter::submit_update`] per proof batch.
 
+use alloy_primitives::B256;
 use anchor_lang::{
-    prelude::Pubkey, solana_program::instruction::Instruction, solana_program::system_program,
-    InstructionData, ToAccountMetas,
+    prelude::{ProgramData, Pubkey},
+    solana_program::instruction::Instruction,
+    solana_program::system_program,
+    AccountDeserialize, InstructionData, ToAccountMetas,
 };
 use solana_compute_budget_interface::ComputeBudgetInstruction;
 use solana_keypair::Keypair;
-use solana_loader_v3_interface::{instruction as loader_v3, state::UpgradeableLoaderState};
+use solana_loader_v3_interface::{
+    get_program_data_address, instruction as loader_v3, state::UpgradeableLoaderState,
+};
 use solana_message::{Message, VersionedMessage};
 use solana_rpc_client::nonblocking::rpc_client::RpcClient;
 use solana_signature::Signature;
 use solana_signer::Signer;
-use solana_transaction::versioned::VersionedTransaction;
+use solana_transaction::{versioned::VersionedTransaction, InstructionError, TransactionError};
 use solana_transaction_status_client_types::{
     option_serializer::OptionSerializer, UiTransactionEncoding,
 };
 use sp1_solana::SP1Groth16Proof;
 use std::str::FromStr;
+use token::{idl_types::Bytes32, state::NoriSolTokenBridge};
+
+use crate::LoadedProof;
 
 /// Groth16 verification is the dominant cost; cap the budget so the
 /// transaction is never CU-starved (unused units are not charged). Measured
@@ -58,6 +66,30 @@ pub enum SubmitterError {
     Rpc(#[from] solana_rpc_client_api::client_error::Error),
     #[error("bridge state account data is {len} bytes, expected at least {expected}")]
     StateAccountData { len: usize, expected: usize },
+    #[error("not an upgradeable program's ProgramData account: {0}")]
+    ProgramData(String),
+    #[error("proof is for program vkey {proof}, but the bridge verifies against {bridge}")]
+    VkeyMismatch { proof: B256, bridge: B256 },
+    #[error(
+        "the program rejected the proof: it does not verify against the bridge's vkey \
+         {bridge_vk}; if the vkey was just rotated, check the prover runs the matching ELF"
+    )]
+    ProofRejected { bridge_vk: B256 },
+}
+
+/// Custom error code `update` returns when the Groth16 proof does not verify
+/// (`NoriSolTokenBridgeError::ProofVerificationFailed`).
+const PROOF_VERIFICATION_FAILED: u32 = 6000;
+
+/// An instruction only the bridge authority can send (`accept_authority`:
+/// the pending authority). The submitter's payer signs it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthorityCall {
+    ProposeVkUpdate { new_vk: [u8; 32] },
+    ExecuteVkUpdate,
+    CancelVkUpdate,
+    TransferAuthority { new_authority: Pubkey },
+    AcceptAuthority,
 }
 
 pub struct SolanaProofSubmitter {
@@ -124,7 +156,14 @@ impl SolanaProofSubmitter {
         .0
     }
 
+    /// The program's ProgramData account (upgradeable loader PDA), which
+    /// holds its upgrade authority.
+    pub fn program_data_address(&self) -> Pubkey {
+        get_program_data_address(&self.program_id)
+    }
+
     /// The `initialize` instruction (one-off bridge setup; see DEPLOYMENT.md).
+    /// The payer must be the program's upgrade authority.
     pub fn build_initialize_instruction(
         &self,
         init_values: token::state::NoriSolTokenBridgeInit,
@@ -136,6 +175,7 @@ impl SolanaProofSubmitter {
                 payer: self.payer.pubkey(),
                 token: self.mint_address(),
                 state: self.state_address(),
+                program_data: self.program_data_address(),
                 system_program: system_program::ID,
                 token_program: anchor_spl::token::ID,
             }
@@ -200,27 +240,116 @@ impl SolanaProofSubmitter {
         &self,
         proof: &SP1Groth16Proof,
     ) -> Result<SolanaTransactionResult, SubmitterError> {
-        let proof_queue_batch_count = self.fetch_proof_queue_batch_count().await?;
-        let instructions = self.build_update_instructions(proof, proof_queue_batch_count);
-        self.send_instructions_with_signers(instructions, &[], "update")
-            .await
+        let state = self.fetch_state().await?;
+        self.send_update(proof, &state).await
     }
 
-    /// Read `proof_queue_batch_count` from the bridge state account.
-    async fn fetch_proof_queue_batch_count(&self) -> Result<u64, SubmitterError> {
-        let client = RpcClient::new(self.rpc_url.clone());
-        let account = client.get_account(&self.state_address()).await?;
-        // 8-byte Anchor discriminator, then the zero-copy state struct.
-        let expected = 8 + std::mem::size_of::<token::state::NoriSolTokenBridge>();
-        let data = account
-            .data
-            .get(8..expected)
-            .ok_or(SubmitterError::StateAccountData {
-                len: account.data.len(),
-                expected,
-            })?;
-        let state: token::state::NoriSolTokenBridge = bytemuck::pod_read_unaligned(data);
-        Ok(state.proof_queue_batch_count)
+    /// [`Self::submit_update`] for a loaded proof file, refusing locally if
+    /// the proof was made for another vkey than the one the bridge verifies
+    /// against (after a vkey rotation the prover and the bridge can differ).
+    pub async fn submit_loaded_update(
+        &self,
+        proof: &LoadedProof,
+    ) -> Result<SolanaTransactionResult, SubmitterError> {
+        let state = self.fetch_state().await?;
+        if proof.program_vkey != state.nori_bridge_vk {
+            return Err(SubmitterError::VkeyMismatch {
+                proof: proof.program_vkey.into(),
+                bridge: state.nori_bridge_vk.into(),
+            });
+        }
+        self.send_update(&proof.wire, &state).await
+    }
+
+    async fn send_update(
+        &self,
+        proof: &SP1Groth16Proof,
+        state: &NoriSolTokenBridge,
+    ) -> Result<SolanaTransactionResult, SubmitterError> {
+        let instructions = self.build_update_instructions(proof, state.proof_queue_batch_count);
+        let sent = self
+            .send_instructions_with_signers(instructions, &[], "update")
+            .await;
+        match sent {
+            Err(SubmitterError::Rpc(error)) if is_proof_rejection(&error) => {
+                // Name the vkey the program checked against. A rotation can
+                // land between the earlier state read and the send, so read
+                // it again.
+                let bridge_vk = match self.fetch_state().await {
+                    Ok(now) => now.nori_bridge_vk,
+                    Err(_) => state.nori_bridge_vk,
+                };
+                Err(SubmitterError::ProofRejected {
+                    bridge_vk: bridge_vk.into(),
+                })
+            }
+            other => other,
+        }
+    }
+
+    /// Read the bridge state account.
+    pub async fn fetch_state(&self) -> Result<NoriSolTokenBridge, SubmitterError> {
+        fetch_bridge_state(&RpcClient::new(self.rpc_url.clone()), &self.program_id).await
+    }
+
+    /// The program's upgrade authority; see [`fetch_upgrade_authority`].
+    pub async fn fetch_upgrade_authority(&self) -> Result<Option<Pubkey>, SubmitterError> {
+        fetch_upgrade_authority(&RpcClient::new(self.rpc_url.clone()), &self.program_id).await
+    }
+
+    /// An authority-only instruction, signed by the payer.
+    pub fn build_authority_instruction(&self, call: AuthorityCall) -> Instruction {
+        let signer = self.payer.pubkey();
+        let state = self.state_address();
+        let authority_only = |data: Vec<u8>| {
+            let accounts = token::accounts::AuthorityOnly {
+                authority: signer,
+                state,
+            };
+            Instruction::new_with_bytes(self.program_id, &data, accounts.to_account_metas(None))
+        };
+        match call {
+            AuthorityCall::ProposeVkUpdate { new_vk } => authority_only(
+                token::instruction::ProposeVkUpdate {
+                    new_vk: Bytes32(new_vk),
+                }
+                .data(),
+            ),
+            AuthorityCall::ExecuteVkUpdate => {
+                authority_only(token::instruction::ExecuteVkUpdate {}.data())
+            }
+            AuthorityCall::CancelVkUpdate => {
+                authority_only(token::instruction::CancelVkUpdate {}.data())
+            }
+            AuthorityCall::TransferAuthority { new_authority } => {
+                authority_only(token::instruction::TransferAuthority { new_authority }.data())
+            }
+            AuthorityCall::AcceptAuthority => {
+                let accounts = token::accounts::AcceptAuthority {
+                    new_authority: signer,
+                    state,
+                };
+                Instruction::new_with_bytes(
+                    self.program_id,
+                    &token::instruction::AcceptAuthority {}.data(),
+                    accounts.to_account_metas(None),
+                )
+            }
+        }
+    }
+
+    /// Send authority-only instructions in one transaction (e.g. propose and
+    /// execute a vkey update together while the delay is zero).
+    pub async fn submit_authority(
+        &self,
+        calls: &[AuthorityCall],
+    ) -> Result<SolanaTransactionResult, SubmitterError> {
+        let instructions = calls
+            .iter()
+            .map(|call| self.build_authority_instruction(*call))
+            .collect();
+        self.send_instructions_with_signers(instructions, &[], "authority")
+            .await
     }
 
     /// Deploy a compiled program (raw `.so` bytes) to the configured RPC via
@@ -326,6 +455,54 @@ impl SolanaProofSubmitter {
             cu_consumed,
         })
     }
+}
+
+/// Whether `update` failed because the program rejected the proof itself,
+/// rather than for continuity or a transport problem.
+fn is_proof_rejection(error: &solana_rpc_client_api::client_error::Error) -> bool {
+    matches!(
+        error.get_transaction_error(),
+        Some(TransactionError::InstructionError(
+            _,
+            InstructionError::Custom(PROOF_VERIFICATION_FAILED)
+        ))
+    )
+}
+
+/// Read the bridge state account of `program_id`.
+pub async fn fetch_bridge_state(
+    client: &RpcClient,
+    program_id: &Pubkey,
+) -> Result<NoriSolTokenBridge, SubmitterError> {
+    let (state, _bump) = Pubkey::find_program_address(
+        &[token::constants::NORI_SOL_TOKEN_BRIDGE_STATE_SEED],
+        program_id,
+    );
+    let account = client.get_account(&state).await?;
+    // 8-byte Anchor discriminator, then the zero-copy state struct.
+    let expected = 8 + std::mem::size_of::<NoriSolTokenBridge>();
+    let data = account
+        .data
+        .get(8..expected)
+        .ok_or(SubmitterError::StateAccountData {
+            len: account.data.len(),
+            expected,
+        })?;
+    Ok(bytemuck::pod_read_unaligned(data))
+}
+
+/// The upgrade authority in `program_id`'s ProgramData account; `None` for a
+/// program deployed as final.
+pub async fn fetch_upgrade_authority(
+    client: &RpcClient,
+    program_id: &Pubkey,
+) -> Result<Option<Pubkey>, SubmitterError> {
+    let account = client
+        .get_account(&get_program_data_address(program_id))
+        .await?;
+    let program_data = ProgramData::try_deserialize(&mut &account.data[..])
+        .map_err(|e| SubmitterError::ProgramData(e.to_string()))?;
+    Ok(program_data.upgrade_authority_address)
 }
 
 /// Fetch the compute units a confirmed transaction consumed. Best-effort:

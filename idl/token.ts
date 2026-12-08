@@ -14,6 +14,129 @@ export type Token = {
   },
   "instructions": [
     {
+      "name": "acceptAuthority",
+      "docs": [
+        "Signed by the pending authority: take over the authority."
+      ],
+      "discriminator": [
+        107,
+        86,
+        198,
+        91,
+        33,
+        12,
+        107,
+        160
+      ],
+      "accounts": [
+        {
+          "name": "newAuthority",
+          "signer": true
+        },
+        {
+          "name": "state",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  83,
+                  84,
+                  65,
+                  84,
+                  69
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "cancelVkUpdate",
+      "docs": [
+        "Authority only: drop the pending vkey."
+      ],
+      "discriminator": [
+        204,
+        74,
+        222,
+        155,
+        16,
+        107,
+        137,
+        62
+      ],
+      "accounts": [
+        {
+          "name": "authority",
+          "signer": true
+        },
+        {
+          "name": "state",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  83,
+                  84,
+                  65,
+                  84,
+                  69
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "executeVkUpdate",
+      "docs": [
+        "Authority only: switch `update` to the pending vkey."
+      ],
+      "discriminator": [
+        72,
+        221,
+        147,
+        237,
+        144,
+        29,
+        3,
+        148
+      ],
+      "accounts": [
+        {
+          "name": "authority",
+          "signer": true
+        },
+        {
+          "name": "state",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  83,
+                  84,
+                  65,
+                  84,
+                  69
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "initialize",
       "discriminator": [
         175,
@@ -28,6 +151,9 @@ export type Token = {
       "accounts": [
         {
           "name": "payer",
+          "docs": [
+            "Must be the program's upgrade authority; becomes the stored `authority`."
+          ],
           "writable": true,
           "signer": true
         },
@@ -64,6 +190,92 @@ export type Token = {
                 ]
               }
             ]
+          }
+        },
+        {
+          "name": "programData",
+          "docs": [
+            "This program's ProgramData account. Checking its upgrade authority",
+            "stops anyone else from initializing first and choosing the Ethereum",
+            "bridge the program trusts."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  200,
+                  83,
+                  37,
+                  237,
+                  171,
+                  36,
+                  198,
+                  186,
+                  196,
+                  212,
+                  31,
+                  85,
+                  79,
+                  105,
+                  171,
+                  10,
+                  229,
+                  26,
+                  180,
+                  143,
+                  43,
+                  179,
+                  173,
+                  176,
+                  25,
+                  95,
+                  161,
+                  105,
+                  127,
+                  34,
+                  196,
+                  233
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                2,
+                168,
+                246,
+                145,
+                78,
+                136,
+                161,
+                176,
+                226,
+                16,
+                21,
+                62,
+                247,
+                99,
+                174,
+                43,
+                0,
+                194,
+                185,
+                61,
+                22,
+                193,
+                36,
+                210,
+                192,
+                83,
+                122,
+                16,
+                4,
+                128,
+                0,
+                0
+              ]
+            }
           }
         },
         {
@@ -219,6 +431,103 @@ export type Token = {
       ]
     },
     {
+      "name": "proposeVkUpdate",
+      "docs": [
+        "Authority only: propose the vkey `update` will verify proofs against,",
+        "executable after `VK_UPDATE_DELAY_SECS`."
+      ],
+      "discriminator": [
+        82,
+        156,
+        152,
+        111,
+        29,
+        240,
+        201,
+        58
+      ],
+      "accounts": [
+        {
+          "name": "authority",
+          "signer": true
+        },
+        {
+          "name": "state",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  83,
+                  84,
+                  65,
+                  84,
+                  69
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "args": [
+        {
+          "name": "newVk",
+          "type": {
+            "defined": {
+              "name": "bytes32"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "transferAuthority",
+      "docs": [
+        "Authority only: name the key that may take over the authority."
+      ],
+      "discriminator": [
+        48,
+        169,
+        76,
+        72,
+        229,
+        180,
+        55,
+        161
+      ],
+      "accounts": [
+        {
+          "name": "authority",
+          "signer": true
+        },
+        {
+          "name": "state",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  83,
+                  84,
+                  65,
+                  84,
+                  69
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "args": [
+        {
+          "name": "newAuthority",
+          "type": "pubkey"
+        }
+      ]
+    },
+    {
       "name": "update",
       "docs": [
         "Permissionless state transition: advance the verified Ethereum",
@@ -315,6 +624,32 @@ export type Token = {
   ],
   "events": [
     {
+      "name": "authorityTransferProposed",
+      "discriminator": [
+        103,
+        244,
+        27,
+        116,
+        177,
+        4,
+        100,
+        119
+      ]
+    },
+    {
+      "name": "authorityTransferred",
+      "discriminator": [
+        245,
+        109,
+        179,
+        54,
+        135,
+        92,
+        22,
+        64
+      ]
+    },
+    {
       "name": "mintApplied",
       "discriminator": [
         167,
@@ -338,6 +673,45 @@ export type Token = {
         232,
         91,
         236
+      ]
+    },
+    {
+      "name": "vkUpdateCancelled",
+      "discriminator": [
+        211,
+        118,
+        108,
+        0,
+        154,
+        159,
+        93,
+        82
+      ]
+    },
+    {
+      "name": "vkUpdateProposed",
+      "discriminator": [
+        6,
+        138,
+        38,
+        225,
+        96,
+        139,
+        183,
+        53
+      ]
+    },
+    {
+      "name": "vkUpdated",
+      "discriminator": [
+        227,
+        139,
+        81,
+        108,
+        44,
+        23,
+        231,
+        193
       ]
     }
   ],
@@ -426,9 +800,81 @@ export type Token = {
       "code": 6016,
       "name": "invalidDepositWitness",
       "msg": "Deposit witness is malformed"
+    },
+    {
+      "code": 6017,
+      "name": "notUpgradeAuthority",
+      "msg": "Signer is not the program's upgrade authority"
+    },
+    {
+      "code": 6018,
+      "name": "unauthorizedAuthority",
+      "msg": "Signer is not the bridge authority"
+    },
+    {
+      "code": 6019,
+      "name": "zeroVk",
+      "msg": "Vkey must not be zero"
+    },
+    {
+      "code": 6020,
+      "name": "vkUpdateAlreadyPending",
+      "msg": "A vkey update is already pending; cancel it first"
+    },
+    {
+      "code": 6021,
+      "name": "noPendingVkUpdate",
+      "msg": "No vkey update is pending"
+    },
+    {
+      "code": 6022,
+      "name": "vkUpdateNotYetActive",
+      "msg": "The pending vkey update is not active yet"
+    },
+    {
+      "code": 6023,
+      "name": "invalidNewAuthority",
+      "msg": "New authority must not be the default pubkey"
+    },
+    {
+      "code": 6024,
+      "name": "notPendingAuthority",
+      "msg": "Signer is not the pending authority"
     }
   ],
   "types": [
+    {
+      "name": "authorityTransferProposed",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "authority",
+            "type": "pubkey"
+          },
+          {
+            "name": "pendingAuthority",
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "authorityTransferred",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "oldAuthority",
+            "type": "pubkey"
+          },
+          {
+            "name": "newAuthority",
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
     {
       "name": "bytes32",
       "docs": [
@@ -561,6 +1007,45 @@ export type Token = {
           {
             "name": "proofQueueBatchCount",
             "type": "u64"
+          },
+          {
+            "name": "pendingNoriBridgeVk",
+            "docs": [
+              "Vkey the authority has proposed; all zero when none is pending."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "pendingVkActivationTs",
+            "docs": [
+              "Unix time from which the pending vkey can be executed."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "pendingAuthority",
+            "docs": [
+              "Key the authority is being handed to; `Pubkey::default()` when none."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "reserved",
+            "docs": [
+              "Room for later fields without resizing the account. Stays zero, so a",
+              "field carved out of it must read zero as \"unset\"."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                128
+              ]
+            }
           }
         ]
       }
@@ -797,6 +1282,79 @@ export type Token = {
           }
         ]
       }
+    },
+    {
+      "name": "vkUpdateCancelled",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "pendingVk",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "vkUpdateProposed",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "currentVk",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "pendingVk",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "activationTs",
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "vkUpdated",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "oldVk",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "newVk",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          }
+        ]
+      }
     }
   ],
   "constants": [
@@ -824,6 +1382,11 @@ export type Token = {
       "name": "tokenDecimals",
       "type": "u8",
       "value": "6"
+    },
+    {
+      "name": "vkUpdateDelaySecs",
+      "type": "i64",
+      "value": "0"
     }
   ]
 };

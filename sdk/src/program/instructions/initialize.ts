@@ -12,6 +12,7 @@ import {
     fixEncoderSize,
     getBytesDecoder,
     getBytesEncoder,
+    getProgramDerivedAddress,
     getStructDecoder,
     getStructEncoder,
     getU64Decoder,
@@ -69,6 +70,7 @@ export type InitializeInstruction<
     TAccountPayer extends string | AccountMeta<string> = string,
     TAccountState extends string | AccountMeta<string> = string,
     TAccountToken extends string | AccountMeta<string> = string,
+    TAccountProgramData extends string | AccountMeta<string> = string,
     TAccountSystemProgram extends string | AccountMeta<string> =
         '11111111111111111111111111111111',
     TAccountTokenProgram extends string | AccountMeta<string> =
@@ -88,6 +90,9 @@ export type InitializeInstruction<
             TAccountToken extends string
                 ? WritableAccount<TAccountToken>
                 : TAccountToken,
+            TAccountProgramData extends string
+                ? ReadonlyAccount<TAccountProgramData>
+                : TAccountProgramData,
             TAccountSystemProgram extends string
                 ? ReadonlyAccount<TAccountSystemProgram>
                 : TAccountSystemProgram,
@@ -168,14 +173,23 @@ export type InitializeAsyncInput<
     TAccountPayer extends InstructionSignerInput = InstructionSignerInput,
     TAccountState extends InstructionAccountInput = InstructionAccountInput,
     TAccountToken extends InstructionAccountInput = InstructionAccountInput,
+    TAccountProgramData extends InstructionAccountInput =
+        InstructionAccountInput,
     TAccountSystemProgram extends InstructionAccountInput =
         InstructionAccountInput,
     TAccountTokenProgram extends InstructionAccountInput =
         InstructionAccountInput,
 > = {
+    /** Must be the program's upgrade authority; becomes the stored `authority`. */
     payer: TAccountPayer;
     state?: TAccountState;
     token?: TAccountToken;
+    /**
+     * This program's ProgramData account. Checking its upgrade authority
+     * stops anyone else from initializing first and choosing the Ethereum
+     * bridge the program trusts.
+     */
+    programData?: TAccountProgramData;
     systemProgram?: TAccountSystemProgram;
     tokenProgram?: TAccountTokenProgram;
     verifiedStateRoot: InitializeInstructionDataArgs['verifiedStateRoot'];
@@ -190,6 +204,7 @@ export async function getInitializeInstructionAsync<
     TAccountPayer extends InstructionSignerInput,
     TAccountState extends InstructionAccountInput,
     TAccountToken extends InstructionAccountInput,
+    TAccountProgramData extends InstructionAccountInput,
     TAccountSystemProgram extends InstructionAccountInput,
     TAccountTokenProgram extends InstructionAccountInput,
     TProgramAddress extends Address = typeof TOKEN_PROGRAM_ADDRESS,
@@ -198,6 +213,7 @@ export async function getInitializeInstructionAsync<
         TAccountPayer,
         TAccountState,
         TAccountToken,
+        TAccountProgramData,
         TAccountSystemProgram,
         TAccountTokenProgram
     >,
@@ -216,6 +232,10 @@ export async function getInitializeInstructionAsync<
         ResolvedInstructionAccountMeta<
             TAccountToken,
             InstructionAccountInputAddress<TAccountToken>
+        >,
+        ResolvedInstructionAccountMeta<
+            TAccountProgramData,
+            InstructionAccountInputAddress<TAccountProgramData>
         >,
         ResolvedInstructionAccountMeta<
             TAccountSystemProgram,
@@ -246,6 +266,11 @@ export async function getInitializeInstructionAsync<
             isSigner: false,
             isWritable: true,
         },
+        programData: {
+            value: input.programData ?? null,
+            isSigner: false,
+            isWritable: false,
+        },
         systemProgram: {
             value: input.systemProgram ?? null,
             isSigner: false,
@@ -272,6 +297,21 @@ export async function getInitializeInstructionAsync<
     if (!accounts.token.value) {
         accounts.token.value = await findTokenPda({ programAddress });
     }
+    if (!accounts.programData.value) {
+        accounts.programData.value = await getProgramDerivedAddress({
+            programAddress:
+                'BPFLoaderUpgradeab1e11111111111111111111111' as Address<'BPFLoaderUpgradeab1e11111111111111111111111'>,
+            seeds: [
+                getBytesEncoder().encode(
+                    new Uint8Array([
+                        200, 83, 37, 237, 171, 36, 198, 186, 196, 212, 31, 85,
+                        79, 105, 171, 10, 229, 26, 180, 143, 43, 179, 173, 176,
+                        25, 95, 161, 105, 127, 34, 196, 233,
+                    ])
+                ),
+            ],
+        });
+    }
     if (!accounts.systemProgram.value) {
         accounts.systemProgram.value =
             '11111111111111111111111111111111' as Address<'11111111111111111111111111111111'>;
@@ -286,6 +326,7 @@ export async function getInitializeInstructionAsync<
             getAccountMeta('payer', accounts.payer),
             getAccountMeta('state', accounts.state),
             getAccountMeta('token', accounts.token),
+            getAccountMeta('programData', accounts.programData),
             getAccountMeta('systemProgram', accounts.systemProgram),
             getAccountMeta('tokenProgram', accounts.tokenProgram),
         ],
@@ -308,6 +349,10 @@ export async function getInitializeInstructionAsync<
             InstructionAccountInputAddress<TAccountToken>
         >,
         ResolvedInstructionAccountMeta<
+            TAccountProgramData,
+            InstructionAccountInputAddress<TAccountProgramData>
+        >,
+        ResolvedInstructionAccountMeta<
             TAccountSystemProgram,
             InstructionAccountInputAddress<TAccountSystemProgram>
         >,
@@ -322,14 +367,23 @@ export type InitializeInput<
     TAccountPayer extends InstructionSignerInput = InstructionSignerInput,
     TAccountState extends InstructionAccountInput = InstructionAccountInput,
     TAccountToken extends InstructionAccountInput = InstructionAccountInput,
+    TAccountProgramData extends InstructionAccountInput =
+        InstructionAccountInput,
     TAccountSystemProgram extends InstructionAccountInput =
         InstructionAccountInput,
     TAccountTokenProgram extends InstructionAccountInput =
         InstructionAccountInput,
 > = {
+    /** Must be the program's upgrade authority; becomes the stored `authority`. */
     payer: TAccountPayer;
     state: TAccountState;
     token: TAccountToken;
+    /**
+     * This program's ProgramData account. Checking its upgrade authority
+     * stops anyone else from initializing first and choosing the Ethereum
+     * bridge the program trusts.
+     */
+    programData: TAccountProgramData;
     systemProgram?: TAccountSystemProgram;
     tokenProgram?: TAccountTokenProgram;
     verifiedStateRoot: InitializeInstructionDataArgs['verifiedStateRoot'];
@@ -344,6 +398,7 @@ export function getInitializeInstruction<
     TAccountPayer extends InstructionSignerInput,
     TAccountState extends InstructionAccountInput,
     TAccountToken extends InstructionAccountInput,
+    TAccountProgramData extends InstructionAccountInput,
     TAccountSystemProgram extends InstructionAccountInput,
     TAccountTokenProgram extends InstructionAccountInput,
     TProgramAddress extends Address = typeof TOKEN_PROGRAM_ADDRESS,
@@ -352,6 +407,7 @@ export function getInitializeInstruction<
         TAccountPayer,
         TAccountState,
         TAccountToken,
+        TAccountProgramData,
         TAccountSystemProgram,
         TAccountTokenProgram
     >,
@@ -369,6 +425,10 @@ export function getInitializeInstruction<
     ResolvedInstructionAccountMeta<
         TAccountToken,
         InstructionAccountInputAddress<TAccountToken>
+    >,
+    ResolvedInstructionAccountMeta<
+        TAccountProgramData,
+        InstructionAccountInputAddress<TAccountProgramData>
     >,
     ResolvedInstructionAccountMeta<
         TAccountSystemProgram,
@@ -398,6 +458,11 @@ export function getInitializeInstruction<
             isSigner: false,
             isWritable: true,
         },
+        programData: {
+            value: input.programData ?? null,
+            isSigner: false,
+            isWritable: false,
+        },
         systemProgram: {
             value: input.systemProgram ?? null,
             isSigner: false,
@@ -432,6 +497,7 @@ export function getInitializeInstruction<
             getAccountMeta('payer', accounts.payer),
             getAccountMeta('state', accounts.state),
             getAccountMeta('token', accounts.token),
+            getAccountMeta('programData', accounts.programData),
             getAccountMeta('systemProgram', accounts.systemProgram),
             getAccountMeta('tokenProgram', accounts.tokenProgram),
         ],
@@ -454,6 +520,10 @@ export function getInitializeInstruction<
             InstructionAccountInputAddress<TAccountToken>
         >,
         ResolvedInstructionAccountMeta<
+            TAccountProgramData,
+            InstructionAccountInputAddress<TAccountProgramData>
+        >,
+        ResolvedInstructionAccountMeta<
             TAccountSystemProgram,
             InstructionAccountInputAddress<TAccountSystemProgram>
         >,
@@ -470,11 +540,18 @@ export type ParsedInitializeInstruction<
 > = {
     programAddress: Address<TProgram>;
     accounts: {
+        /** Must be the program's upgrade authority; becomes the stored `authority`. */
         payer: TAccountMetas[0];
         state: TAccountMetas[1];
         token: TAccountMetas[2];
-        systemProgram: TAccountMetas[3];
-        tokenProgram: TAccountMetas[4];
+        /**
+         * This program's ProgramData account. Checking its upgrade authority
+         * stops anyone else from initializing first and choosing the Ethereum
+         * bridge the program trusts.
+         */
+        programData: TAccountMetas[3];
+        systemProgram: TAccountMetas[4];
+        tokenProgram: TAccountMetas[5];
     };
     data: InitializeInstructionData;
 };
@@ -487,12 +564,12 @@ export function parseInitializeInstruction<
         InstructionWithAccounts<TAccountMetas> &
         InstructionWithData<ReadonlyUint8Array>
 ): ParsedInitializeInstruction<TProgram, TAccountMetas> {
-    if (instruction.accounts.length < 5) {
+    if (instruction.accounts.length < 6) {
         throw new SolanaError(
             SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
             {
                 actualAccountMetas: instruction.accounts.length,
-                expectedAccountMetas: 5,
+                expectedAccountMetas: 6,
             }
         );
     }
@@ -510,6 +587,7 @@ export function parseInitializeInstruction<
             payer: getNextAccount(),
             state: getNextAccount(),
             token: getNextAccount(),
+            programData: getNextAccount(),
             systemProgram: getNextAccount(),
             tokenProgram: getNextAccount(),
         },

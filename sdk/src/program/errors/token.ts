@@ -48,6 +48,22 @@ export const TOKEN_ERROR__PROOF_QUEUE_BATCH_ROOT_MISMATCH = 0x177e; // 6014
 export const TOKEN_ERROR__WITNESS_INDEX_OUTSIDE_PROOF_QUEUE_BATCH = 0x177f; // 6015
 /** InvalidDepositWitness: Deposit witness is malformed */
 export const TOKEN_ERROR__INVALID_DEPOSIT_WITNESS = 0x1780; // 6016
+/** NotUpgradeAuthority: Signer is not the program's upgrade authority */
+export const TOKEN_ERROR__NOT_UPGRADE_AUTHORITY = 0x1781; // 6017
+/** UnauthorizedAuthority: Signer is not the bridge authority */
+export const TOKEN_ERROR__UNAUTHORIZED_AUTHORITY = 0x1782; // 6018
+/** ZeroVk: Vkey must not be zero */
+export const TOKEN_ERROR__ZERO_VK = 0x1783; // 6019
+/** VkUpdateAlreadyPending: A vkey update is already pending; cancel it first */
+export const TOKEN_ERROR__VK_UPDATE_ALREADY_PENDING = 0x1784; // 6020
+/** NoPendingVkUpdate: No vkey update is pending */
+export const TOKEN_ERROR__NO_PENDING_VK_UPDATE = 0x1785; // 6021
+/** VkUpdateNotYetActive: The pending vkey update is not active yet */
+export const TOKEN_ERROR__VK_UPDATE_NOT_YET_ACTIVE = 0x1786; // 6022
+/** InvalidNewAuthority: New authority must not be the default pubkey */
+export const TOKEN_ERROR__INVALID_NEW_AUTHORITY = 0x1787; // 6023
+/** NotPendingAuthority: Signer is not the pending authority */
+export const TOKEN_ERROR__NOT_PENDING_AUTHORITY = 0x1788; // 6024
 
 export type TokenError =
     | typeof TOKEN_ERROR__COMMITMENT_MISMATCH
@@ -56,17 +72,25 @@ export type TokenError =
     | typeof TOKEN_ERROR__INPUT_SLOT_MISMATCH
     | typeof TOKEN_ERROR__INPUT_STORE_HASH_MISMATCH
     | typeof TOKEN_ERROR__INVALID_DEPOSIT_WITNESS
+    | typeof TOKEN_ERROR__INVALID_NEW_AUTHORITY
     | typeof TOKEN_ERROR__INVALID_OUTPUT_SLOT
     | typeof TOKEN_ERROR__LOCKED_AMOUNT_OVERFLOW
     | typeof TOKEN_ERROR__MINTED_EXCEEDS_LOCKED
+    | typeof TOKEN_ERROR__NO_PENDING_VK_UPDATE
+    | typeof TOKEN_ERROR__NOT_PENDING_AUTHORITY
     | typeof TOKEN_ERROR__NOT_TOKEN_BRIDGE_REQUEST
+    | typeof TOKEN_ERROR__NOT_UPGRADE_AUTHORITY
     | typeof TOKEN_ERROR__PROOF_QUEUE_BATCH_ACCOUNT_MISMATCH
     | typeof TOKEN_ERROR__PROOF_QUEUE_BATCH_ROOT_MISMATCH
     | typeof TOKEN_ERROR__PROOF_VERIFICATION_FAILED
     | typeof TOKEN_ERROR__QUEUE_CURSOR_MISMATCH
+    | typeof TOKEN_ERROR__UNAUTHORIZED_AUTHORITY
+    | typeof TOKEN_ERROR__VK_UPDATE_ALREADY_PENDING
+    | typeof TOKEN_ERROR__VK_UPDATE_NOT_YET_ACTIVE
     | typeof TOKEN_ERROR__WITNESS_INDEX_OUTSIDE_PROOF_QUEUE_BATCH
     | typeof TOKEN_ERROR__ZERO_MINT_AMOUNT
-    | typeof TOKEN_ERROR__ZERO_SYNC_COMMITTEE_HASH;
+    | typeof TOKEN_ERROR__ZERO_SYNC_COMMITTEE_HASH
+    | typeof TOKEN_ERROR__ZERO_VK;
 
 const tokenErrorMessages: Record<TokenError, string> = {
         [TOKEN_ERROR__COMMITMENT_MISMATCH]: `Recipient pubkey does not hash to the deposit commitment`,
@@ -75,17 +99,25 @@ const tokenErrorMessages: Record<TokenError, string> = {
         [TOKEN_ERROR__INPUT_SLOT_MISMATCH]: `Input slot does not match latest verified head`,
         [TOKEN_ERROR__INPUT_STORE_HASH_MISMATCH]: `Input store hash does not match latest verified store hash`,
         [TOKEN_ERROR__INVALID_DEPOSIT_WITNESS]: `Deposit witness is malformed`,
+        [TOKEN_ERROR__INVALID_NEW_AUTHORITY]: `New authority must not be the default pubkey`,
         [TOKEN_ERROR__INVALID_OUTPUT_SLOT]: `Output slot is not greater than input slot`,
         [TOKEN_ERROR__LOCKED_AMOUNT_OVERFLOW]: `Locked amount does not fit in a u64 token amount`,
         [TOKEN_ERROR__MINTED_EXCEEDS_LOCKED]: `locked_so_far is less than minted_so_far; this would cause a negative mint amount`,
+        [TOKEN_ERROR__NO_PENDING_VK_UPDATE]: `No vkey update is pending`,
+        [TOKEN_ERROR__NOT_PENDING_AUTHORITY]: `Signer is not the pending authority`,
         [TOKEN_ERROR__NOT_TOKEN_BRIDGE_REQUEST]: `VerifiedRequest is not a proof of state for the token bridge contract`,
+        [TOKEN_ERROR__NOT_UPGRADE_AUTHORITY]: `Signer is not the program's upgrade authority`,
         [TOKEN_ERROR__PROOF_QUEUE_BATCH_ACCOUNT_MISMATCH]: `Proof queue batch account is not the PDA for the next proof queue batch index`,
         [TOKEN_ERROR__PROOF_QUEUE_BATCH_ROOT_MISMATCH]: `Witness root does not match the committed proof queue batch root`,
         [TOKEN_ERROR__PROOF_VERIFICATION_FAILED]: `SP1 Groth16 proof verification failed`,
         [TOKEN_ERROR__QUEUE_CURSOR_MISMATCH]: `Queue cursor mismatch`,
+        [TOKEN_ERROR__UNAUTHORIZED_AUTHORITY]: `Signer is not the bridge authority`,
+        [TOKEN_ERROR__VK_UPDATE_ALREADY_PENDING]: `A vkey update is already pending; cancel it first`,
+        [TOKEN_ERROR__VK_UPDATE_NOT_YET_ACTIVE]: `The pending vkey update is not active yet`,
         [TOKEN_ERROR__WITNESS_INDEX_OUTSIDE_PROOF_QUEUE_BATCH]: `Witness index is outside the committed proof queue batch`,
         [TOKEN_ERROR__ZERO_MINT_AMOUNT]: `No new amount to mint: locked_so_far equals minted_so_far`,
         [TOKEN_ERROR__ZERO_SYNC_COMMITTEE_HASH]: `Next sync committee hash is zero`,
+        [TOKEN_ERROR__ZERO_VK]: `Vkey must not be zero`,
     };
 
 export function getTokenErrorMessage(code: TokenError): string {

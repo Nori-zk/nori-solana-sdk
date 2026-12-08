@@ -24,3 +24,5 @@ export const NORI_SOL_TOKEN_BRIDGE_STATE_SEED: ReadonlyUint8Array =
     new Uint8Array([83, 84, 65, 84, 69]);
 
 export const TOKEN_DECIMALS: number = 6;
+
+export const VK_UPDATE_DELAY_SECS: bigint = 0n;

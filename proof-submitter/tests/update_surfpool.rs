@@ -12,7 +12,9 @@ use {
     alloy_primitives::{Address, B256},
     anchor_lang::prelude::Pubkey,
     nori_sp1_helios_primitives::types::ProofOutputs,
-    proof_submitter::{load_update_proofs_dir, LoadedProof, SolanaProofSubmitter},
+    proof_submitter::{
+        load_update_proofs_dir, AuthorityCall, LoadedProof, SolanaProofSubmitter, SubmitterError,
+    },
     solana_keypair::Keypair,
     solana_rpc_client::nonblocking::rpc_client::RpcClient,
     solana_signer::Signer,
@@ -21,6 +23,12 @@ use {
 };
 
 const PROOFS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/example-proofs");
+/// Proofs from the proving program before the Glamsterdam rebuild: same SP1
+/// version and public values layout, a different program vkey.
+const OLD_PROOFS_DIR: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/example-proofs/pre-glamsterdam"
+);
 const PROGRAM_SO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../target/deploy/token.so");
 const SLOT_1: u64 = 11_298_144;
 const SLOT_2: u64 = 11_298_176;
@@ -67,6 +75,14 @@ async fn setup() -> SurfpoolHarness {
 }
 
 async fn setup_with(f: impl FnOnce(&mut NoriSolTokenBridgeInit)) -> SurfpoolHarness {
+    setup_from(&load_proofs()[0], f).await
+}
+
+/// Deploy, then initialize so that `first` is the next valid update.
+async fn setup_from(
+    first: &LoadedProof,
+    f: impl FnOnce(&mut NoriSolTokenBridgeInit),
+) -> SurfpoolHarness {
     let surfpool = Surfpool::start().await;
     let rpc_url = surfpool.rpc_url().to_string();
     let payer = funded_keypair(&surfpool.client(), 20 * 1_000_000_000).await;
@@ -90,10 +106,9 @@ async fn setup_with(f: impl FnOnce(&mut NoriSolTokenBridgeInit)) -> SurfpoolHarn
     // Initialize from the first proof's public values (verified_state_root
     // is not part of update-continuity checks; a real deployment uses the
     // execution state root at the start point).
-    let proofs = load_proofs();
-    let mut init_values = proofs[0]
+    let mut init_values = first
         .bridge_init(B256::ZERO, Address::ZERO)
-        .expect("init values from proof 0");
+        .expect("init values from the first proof");
     f(&mut init_values);
 
     submitter
@@ -241,4 +256,67 @@ async fn update_with_wrong_queue_address_fails() {
     let proofs = load_proofs();
     let code = expect_custom_error(h.submitter.submit_update(&proofs[0].wire).await);
     assert_eq!(code, ERR_QUEUE_ADDRESS_MISMATCH);
+}
+
+/// The stored vkey decides which proving program `update` accepts: a real
+/// proof from another program is refused until the authority rotates the
+/// bridge to that program's vkey, and the rotation keeps the chain going.
+#[tokio::test]
+async fn rotated_vkey_decides_which_proofs_update_accepts() {
+    let old = load_update_proofs_dir(OLD_PROOFS_DIR).expect("old proofs must parse");
+    let old_vk = old[0].program_vkey;
+    let h = setup_from(&old[0], |_| {}).await;
+    let initial_vk = read_state(&h).await.nori_bridge_vk;
+    assert_ne!(initial_vk, old_vk);
+
+    // The bridge starts on nori-elf's vkey: the submitter refuses locally,
+    // and the program refuses the proof itself.
+    let refused = h.submitter.submit_loaded_update(&old[0]).await;
+    assert!(matches!(refused, Err(SubmitterError::VkeyMismatch { .. })));
+    assert_proof_rejected(h.submitter.submit_update(&old[0].wire).await, initial_vk);
+
+    h.submitter
+        .submit_authority(&[
+            AuthorityCall::ProposeVkUpdate { new_vk: old_vk },
+            AuthorityCall::ExecuteVkUpdate,
+        ])
+        .await
+        .expect("the authority rotates the vkey");
+    assert_eq!(read_state(&h).await.nori_bridge_vk, old_vk);
+
+    for proof in &old {
+        h.submitter
+            .submit_loaded_update(proof)
+            .await
+            .expect("update under the rotated vkey");
+        let state = read_state(&h).await;
+        let out = outputs(proof);
+        assert_eq!(state.latest_head, out.output_slot);
+        assert_eq!(
+            state.latest_helios_store_input_hash,
+            <[u8; 32]>::from(out.output_store_hash)
+        );
+        assert_eq!(state.queue_cursor, out.output_queue_cursor);
+    }
+
+    // A proof for the vkey the bridge left is now the one refused, by the
+    // submitter and by the program (verification runs before continuity).
+    let current = &load_proofs()[0];
+    let refused = h.submitter.submit_loaded_update(current).await;
+    assert!(matches!(refused, Err(SubmitterError::VkeyMismatch { .. })));
+    assert_proof_rejected(h.submitter.submit_update(&current.wire).await, old_vk);
+}
+
+/// `submit_update` reports the program's proof rejection (6000) as
+/// `ProofRejected`, naming the vkey the bridge verifies against.
+fn assert_proof_rejected(
+    result: Result<proof_submitter::SolanaTransactionResult, SubmitterError>,
+    bridge_vk: [u8; 32],
+) {
+    match result {
+        Err(SubmitterError::ProofRejected { bridge_vk: named }) => {
+            assert_eq!(named, B256::from(bridge_vk))
+        }
+        other => panic!("expected ProofRejected, got {other:?}"),
+    }
 }
