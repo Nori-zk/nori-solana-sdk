@@ -14,6 +14,12 @@ import { type RpcConnection } from '../proofRequest/connectedRead.js';
  *   holds it. It reaches `provedOnSolana` once its batch's root is on
  *   Solana, and `minted` once the recipient's `minted_so_far` covers its
  *   leaf value.
+ * - The chains can move a token deposit past a step between two reads while
+ *   its connections stay up, for example while the app's tab is throttled in
+ *   the background, or when the recipient mints from another device. Each
+ *   waiting node therefore has an edge to every later node: from
+ *   `waitingForEthFinality` and `waitingForPreviousJobs` to `provedOnSolana`
+ *   and `minted`, and from `waitingForCurrentJobCompletion` to `minted`.
  * - The machine is `undetermined` until the lock and the bridge's state have
  *   been read, and again whenever an RPC dependency becomes unavailable.
  *   From there it enters whichever node the chains show.
@@ -49,11 +55,16 @@ export const DepositGraph = define({
 
         finalizedBehindPreviousJobs: { from: 'waitingForEthFinality', to: 'waitingForPreviousJobs', on: 'previousJobsAhead.next' },
         finalizedIntoCurrentJob: { from: 'waitingForEthFinality', to: 'waitingForCurrentJobCompletion', on: 'inCurrentJob.next' },
+        provedOnSolanaWhileWaitingForEthFinality: { from: 'waitingForEthFinality', to: 'provedOnSolana', on: 'provedOnSolana.next' },
+        mintedWhileWaitingForEthFinality: { from: 'waitingForEthFinality', to: 'minted', on: 'minted.next' },
 
         previousJobCommitted: { from: 'waitingForPreviousJobs', to: 'waitingForPreviousJobs', on: 'previousJobsAhead.next' },
         includedInCurrentJob: { from: 'waitingForPreviousJobs', to: 'waitingForCurrentJobCompletion', on: 'inCurrentJob.next' },
+        provedOnSolanaWhileWaitingForPreviousJobs: { from: 'waitingForPreviousJobs', to: 'provedOnSolana', on: 'provedOnSolana.next' },
+        mintedWhileWaitingForPreviousJobs: { from: 'waitingForPreviousJobs', to: 'minted', on: 'minted.next' },
 
         currentJobProvedOnSolana: { from: 'waitingForCurrentJobCompletion', to: 'provedOnSolana', on: 'provedOnSolana.next' },
+        mintedWhileWaitingForCurrentJobCompletion: { from: 'waitingForCurrentJobCompletion', to: 'minted', on: 'minted.next' },
 
         mintedSinceProvedOnSolana: { from: 'provedOnSolana', to: 'minted', on: 'minted.next' },
 

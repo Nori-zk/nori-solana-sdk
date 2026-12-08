@@ -16,6 +16,7 @@ import {
     switchMap,
     take,
     takeUntil,
+    throwError,
     timer,
     toArray,
 } from 'rxjs';
@@ -400,6 +401,25 @@ const WAITING_OR_FAILED = new Set<string>([
 ]);
 
 /**
+ * Whether a state of a machine built with `readThroughConnectionsOf` holds its value.
+ *
+ * @param state The state.
+ * @returns `true` while it is `current`.
+ */
+const isCurrent = <TState extends GraphState>(state: TState): state is Extract<TState, { node: 'current' }> =>
+    state.node === 'current';
+
+/**
+ * Whether a state of a machine built with `readThroughConnectionsOf` has failed.
+ *
+ * @param state The state.
+ * @returns `true` while it is `failedWhileLoading` or `failedWhileRefreshing`.
+ */
+const hasFailed = <TState extends GraphState>(
+    state: TState
+): state is Extract<TState, { node: 'failedWhileLoading' | 'failedWhileRefreshing' }> => FAILED.has(state.node);
+
+/**
  * The value a machine built with `readThroughConnectionsOf` holds, for
  * another machine's read: its data once it is `current`, or its error once
  * it fails. While it loads, refreshes or waits for a connection, nothing
@@ -411,14 +431,16 @@ const WAITING_OR_FAILED = new Set<string>([
 export function readMachineValue$<TState extends GraphState>(
     machine: StartedMachine<TState>
 ): Observable<Extract<TState, { node: 'current' }>['data']> {
-    return machine.state$.pipe(
-        filter((state) => state.node === 'current' || FAILED.has(state.node)),
-        take(1),
-        map((state) => {
-            if (state.node !== 'current') throw new Error((state.data as { error: string }).error);
-            return state.data as Extract<TState, { node: 'current' }>['data'];
-        })
-    );
+    return merge(
+        machine.state$.pipe(
+            filter(isCurrent),
+            map((state) => state.data)
+        ),
+        machine.state$.pipe(
+            filter(hasFailed),
+            switchMap((state) => throwError(() => new Error(String(state.data.error))))
+        )
+    ).pipe(take(1));
 }
 
 /**
@@ -433,8 +455,8 @@ export function readMachineValues$<TState extends GraphState>(
     machine: StartedMachine<TState>
 ): Observable<Extract<TState, { node: 'current' }>['data']> {
     return machine.state$.pipe(
-        filter((state) => state.node === 'current'),
-        map((state) => state.data as Extract<TState, { node: 'current' }>['data'])
+        filter(isCurrent),
+        map((state) => state.data)
     );
 }
 
@@ -453,11 +475,7 @@ export function readMachineChanged$<TState extends GraphState>(
     changed: (data: Extract<TState, { node: 'current' }>['data']) => boolean
 ): Observable<TState> {
     return machine.state$.pipe(
-        filter((state) =>
-            state.node === 'current'
-                ? changed(state.data as Extract<TState, { node: 'current' }>['data'])
-                : WAITING_OR_FAILED.has(state.node)
-        )
+        filter((state) => (isCurrent(state) ? changed(state.data) : WAITING_OR_FAILED.has(state.node)))
     );
 }
 

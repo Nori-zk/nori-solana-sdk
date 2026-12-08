@@ -221,6 +221,7 @@ export function createSolanaSignerTransactionMachine(
     checkTransportSupport(connections, 'calls', ['solana'], options.transportSupport ?? 'any');
     return startTransactionMachine(SolanaTransactionGraph, {
         ready: { instructions: instructionsToSendOf(instructions) },
+        madeForOf: ({ instructions: madeFor }) => ({ instructions: madeFor }),
         usable$: solanaCallsUsable$(connections.solana),
         waitingOn: ['solana'],
         receiptOf: ({ instructions, signature, lastValidBlockHeight }) =>
@@ -276,6 +277,7 @@ export function createSolanaWalletTransactionMachine(
     const walletUsable$ = solanaWalletUsable$(connections.solana);
     return startTransactionMachine(SolanaTransactionGraph, {
         ready: { instructions: instructionsToSendOf(instructions) },
+        madeForOf: ({ instructions: madeFor }) => ({ instructions: madeFor }),
         usable$: walletUsable$,
         waitingOn: ['solana.wallet'],
         receiptOf: ({ instructions, signature, lastValidBlockHeight }) =>

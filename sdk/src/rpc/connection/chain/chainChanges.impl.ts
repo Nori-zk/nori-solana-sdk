@@ -215,10 +215,15 @@ export function startChainChangesMachine<TTransport extends SubscriptionTranspor
                 ),
         };
     };
-    const subscriptions = Object.fromEntries(transports.map((transport) => [transport, held(transport)])) as Record<
-        TTransport,
-        HeldSubscription<TPush>
-    >;
+    // Each transport's subscription, in the order of `transports`.
+    const heldSubscriptions = transports.map((transport) => held(transport));
+    /**
+     * The subscription held on one of the transports.
+     *
+     * @param transport The transport.
+     * @returns Its subscription.
+     */
+    const subscriptionOn = (transport: TTransport): HeldSubscription<TPush> => heldSubscriptions[transports.indexOf(transport)];
 
     // The transports it can subscribe on: usable, in order, with a seat in their pool, and the subscription accepted by
     // the node on the session serving now. A subscribe that goes unanswered takes its transport out, so the machine
@@ -226,7 +231,7 @@ export function startChainChangesMachine<TTransport extends SubscriptionTranspor
     const subscribable$: Observable<TTransport[]> = combineLatest([
         usable$,
         ...transports.map((transport) =>
-            combineLatest([subscriptions[transport].hasSeat$, subscriptions[transport].acceptedNow$]).pipe(
+            combineLatest([subscriptionOn(transport).hasSeat$, subscriptionOn(transport).acceptedNow$]).pipe(
                 map(([hasSeat, accepted]) => hasSeat && accepted)
             )
         ),
@@ -268,7 +273,7 @@ export function startChainChangesMachine<TTransport extends SubscriptionTranspor
                 dataOnEntry$(state$, 'subscribed').pipe(
                     // A state's data holds the transport's name as a string: one `subscribable$` gave.
                     switchMap(({ transport }) =>
-                        subscriptions[transport as TTransport].events$(false).pipe(
+                        subscriptionOn(transport as TTransport).events$(false).pipe(
                             filter((event) => event.kind === 'notification'),
                             // The count is the machine's; what a push carries is `pushes$`'s.
                             map((): void => undefined),
@@ -300,7 +305,7 @@ export function startChainChangesMachine<TTransport extends SubscriptionTranspor
                     // loss is the pushes' to act on, so this stream never ends.
                     switchMap(({ transport, acknowledged }) =>
                         merge(
-                            subscriptions[transport as TTransport].events$(!acknowledged).pipe(
+                            subscriptionOn(transport as TTransport).events$(!acknowledged).pipe(
                                 filter((event) => event.kind === 'acknowledged'),
                                 map((): void => undefined),
                                 catchError(() => EMPTY)
@@ -416,7 +421,7 @@ export function startChainChangesMachine<TTransport extends SubscriptionTranspor
         map((state) => (state.node === 'subscribed' ? (state.data.transport as TTransport) : undefined)),
         distinctUntilChanged(),
         switchMap((transport) =>
-            transport === undefined ? EMPTY : subscriptions[transport].events$(false).pipe(catchError(() => EMPTY))
+            transport === undefined ? EMPTY : subscriptionOn(transport).events$(false).pipe(catchError(() => EMPTY))
         ),
         filter((event): event is Extract<SubscriptionEvent<TPush>, { kind: 'notification' }> => event.kind === 'notification'),
         map(({ result }) => result)
@@ -474,10 +479,10 @@ export function createChainChangesMachine<TFilter extends EthereumLogsFilter | u
     return startChainChangesMachine({
         subscribable$,
         // Only the transports its support lets it subscribe through are asked for a seat.
-        seatedOn: (started$) =>
-            Object.fromEntries(transports.map((transport) => [transport, seated(started$, transport)])) as Partial<
-                Record<SubscriptionTransport, Observable<SeatedSubscriptionEvent<EthereumPushOf<TFilter>>>>
-            >,
+        seatedOn: (started$): Partial<Record<SubscriptionTransport, Observable<SeatedSubscriptionEvent<EthereumPushOf<TFilter>>>>> => ({
+            ...(transports.includes('websocket') && { websocket: seated(started$, 'websocket') }),
+            ...(transports.includes('wallet') && { wallet: seated(started$, 'wallet') }),
+        }),
         // A gap longer than one log query counts as one change.
         poll$: (lastBlock, machine) =>
             forCalls$(chain, machine, (provider) => blockNumber$(provider, 'latest'), transportSupport).pipe(

@@ -61,6 +61,8 @@ export interface TransactionMachineStart<
 > {
     /** Its starting data in `ready`: what it is made for. */
     ready: TNodes['ready'];
+    /** What it is made for, from the data of any node the gate leaves, which each holds. */
+    madeForOf: (data: TNodes['ready']) => TNodes['ready'];
     /** Whether what sends it (a wallet, or the chain's connection) is usable, as it changes. */
     usable$: Observable<boolean>;
     /** What a send request waits on while it is not usable. */
@@ -127,10 +129,9 @@ export function startTransactionMachine<
         shareReplay(1)
     );
 
-    // What the transaction is made for: the fields `ready` holds, kept through the gate.
-    const madeForOf = (data: object) =>
-        Object.fromEntries(Object.keys(ready).map((field) => [field, (data as Record<string, unknown>)[field]]));
-    const keep = (_event: unknown, _dest: unknown, source: object) => madeForOf(source);
+    // What the transaction is made for, kept through the gate.
+    const { madeForOf } = start;
+    const keep = (_event: unknown, _dest: unknown, source: TNodes['ready']) => madeForOf(source);
     const gate = {
         // A request while what sends it is not usable errors into `notReadyToSend`.
         send: {
@@ -142,7 +143,7 @@ export function startTransactionMachine<
                     })
                 ),
             next: keep,
-            error: (_notReady: unknown, _dest: unknown, source: object) => ({ ...madeForOf(source), waitingOn }),
+            error: (_notReady: unknown, _dest: unknown, source: TNodes['ready']) => ({ ...madeForOf(source), waitingOn }),
         },
         readyToSend: { $: () => usable$.pipe(filter(Boolean)), next: keep },
         dismiss: { $: () => dismiss$, next: keep },
@@ -324,6 +325,7 @@ export function createSignerTransactionMachine(
     };
     return startTransactionMachine(TransactionGraph, {
         ready: { transaction: { ...call, nonce: options.nonce } },
+        madeForOf: ({ transaction }) => ({ transaction }),
         usable$: ethereumCallsUsable$(connections.ethereum, false, transportSupport),
         waitingOn: ['ethereum'],
         receiptOf: ({ transactionHash }) => createTransactionReceiptMachine(connections, transactionHash, options),
@@ -382,6 +384,7 @@ export function createWalletTransactionMachine(
     const walletUsable$ = transportUsable$(connections.ethereum, 'wallet');
     return startTransactionMachine(TransactionGraph, {
         ready: { transaction: { ...call, nonce: undefined } },
+        madeForOf: ({ transaction }) => ({ transaction }),
         usable$: walletUsable$,
         waitingOn: ['ethereum.wallet'],
         receiptOf: ({ transactionHash }) => createTransactionReceiptMachine(connections, transactionHash, options),
