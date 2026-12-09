@@ -2,10 +2,12 @@ import { define, type StateUnion } from '@yaw-rx/ystate';
 import { readThroughConnectionsOf } from '../rpc/connection/operations/readThroughConnections.js';
 import type { ProofRequestHistoryEntry } from './fetchProofRequestHistory.js';
 
+const noView: ProofRequestHistoryEntry[] = [];
+
 /** The value read through the connections and kept current: the submitting address, the view and the block of its oldest request. */
 const viewReadThroughConnections = readThroughConnectionsOf({
     target: '',
-    view: [] as ProofRequestHistoryEntry[],
+    view: noView,
     oldestBlock: 0,
 });
 

@@ -4,6 +4,18 @@ import type { EnqueuedProofRequest } from '../rpc/eth/enqueuedProofRequests.js';
 import type { ProofQueueBatchSummary } from '../rpc/solana/proofQueueBatchSummaries.js';
 import { type AsNodeData } from '../utils/machines.js';
 
+const noBatch: AsNodeData<ProofQueueBatchSummary> = {
+    proofQueueBatchIndex: 0n,
+    proofQueueBatchAddress: '',
+    root: '',
+    inputQueueCursor: 0n,
+    outputQueueCursor: 0n,
+    outputBlockNumber: 0n,
+    previousOutputBlockNumber: -1n,
+};
+const noTarget: string | undefined = undefined;
+const noRequests: EnqueuedProofRequest[] = [];
+
 /**
  * One committed proof queue batch's requests, for every submitting address
  * or one: read through the Ethereum connection over the batch's own block
@@ -14,9 +26,9 @@ import { type AsNodeData } from '../utils/machines.js';
  */
 export const ProofQueueBatchRequestsGraph = define(
     readThroughConnectionsOf({
-        batch: {} as AsNodeData<ProofQueueBatchSummary>,
-        target: undefined as string | undefined,
-        requests: [] as EnqueuedProofRequest[],
+        batch: noBatch,
+        target: noTarget,
+        requests: noRequests,
     })
 );
 

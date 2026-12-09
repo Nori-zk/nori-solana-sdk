@@ -364,7 +364,7 @@ const sameList = <TMember>(a: readonly TMember[], b: readonly TMember[]): boolea
 export function seatPool<TSubscription>(
     channel: Pick<PoolChannel<unknown>, 'url$' | 'serving$' | 'closes$'>,
     url: string,
-    networkConnectionProbe: Pick<ConnectionProbeMachine, 'checkNow'>,
+    networkConnectionProbe: ConnectionProbeMachine,
     evidenceOfTooManySubscriptions$: Observable<unknown>,
     evidenceOfTooManyPushes$: Observable<unknown>,
     subscriptionOnSession$: (sessionNumber: number, subscription: TSubscription) => Observable<SubscriptionEvent<unknown>>,
@@ -573,7 +573,7 @@ export function seatPool<TSubscription>(
         merge(
             cuts$.pipe(map((cut) => ({ cut }))),
             quietAgain$,
-            requestChanges.pipe(filter((change): change is { left: SeatRequest } => 'left' in change))
+            requestChanges.pipe(filter((change) => 'left' in change))
         ).pipe(
             scan((limits: Limits, event): Limits => {
                 if ('left' in event)
@@ -616,7 +616,7 @@ export function seatPool<TSubscription>(
     // Each subscription's pushes per second at the last cut it was on the channel for. Seating sorts by these, so the
     // order changes only at a cut, never because a subscription stopped pushing when it lost its seat.
     const pushesPerSecondAtCuts$ = replayLatest(
-        merge(cuts$, requestChanges.pipe(filter((change): change is { left: SeatRequest } => 'left' in change))).pipe(
+        merge(cuts$, requestChanges.pipe(filter((change) => 'left' in change))).pipe(
             scan((atCuts: ReadonlyMap<SeatRequest, number>, event) => {
                 const next = new Map(atCuts);
                 if ('left' in event) next.delete(event.left);
@@ -631,7 +631,7 @@ export function seatPool<TSubscription>(
     // on the channel was `only`, it is that one. If there was no `any` or `prefer` left to cut, it is every `only` one.
     const onlyNotCarriedForPushes$ = replayLatest(
         cuts$.pipe(
-            filter((cut): cut is Extract<Cut, { constraintExceeded: 'pushes' }> => cut.constraintExceeded === 'pushes'),
+            filter((cut) => cut.constraintExceeded === 'pushes'),
             map((cut) => cut.onlyNotCarried),
             startWith<readonly SeatRequest[]>([])
         )
@@ -751,11 +751,10 @@ export function seatPool<TSubscription>(
                     combineLatest([
                         chainPosition$,
                         allSubscriptionActivity$.pipe(
-                            filter((activity): activity is Extract<SubscriptionActivity, { received: unknown }> =>
-                                activity.request === request && 'received' in activity
-                            ),
+                            filter((activity) => activity.request === request),
+                            filter((activity) => 'received' in activity),
                             map(({ received }) => positionOfPush(received)),
-                            filter((position): position is bigint => position !== undefined),
+                            filter((position) => position !== undefined),
                             scan((newest: bigint, position) => (position > newest ? position : newest))
                         ),
                     ]).pipe(
@@ -837,10 +836,10 @@ export function seatPool<TSubscription>(
     const newestPositions$ = replayLatest(
         merge(
             allSubscriptionActivity$.pipe(
-                filter((activity): activity is Extract<SubscriptionActivity, { received: unknown }> => 'received' in activity),
+                filter((activity) => 'received' in activity),
                 map(({ request, received }) => ({ request, position: positionOfPush(received) }))
             ),
-            requestChanges.pipe(filter((change): change is { left: SeatRequest } => 'left' in change))
+            requestChanges.pipe(filter((change) => 'left' in change))
         ).pipe(
             scan((newest: ReadonlyMap<SeatRequest, bigint>, event) => {
                 const next = new Map(newest);
@@ -859,7 +858,7 @@ export function seatPool<TSubscription>(
         map(([current, newest, withASeat]) =>
             [...withASeat]
                 .map((request) => newest.get(request))
-                .filter((position): position is bigint => position !== undefined)
+                .filter((position) => position !== undefined)
                 .reduce<bigint | undefined>((greatest, position) => {
                     const lag = current - position;
                     return greatest === undefined || lag > greatest ? lag : greatest;
@@ -974,12 +973,12 @@ export function pooledClients<TChannel, TMessage, TClient, TSubscription>(
     channel: TChannel,
     poolChannel: PoolChannel<TMessage>,
     transport: PooledTransport<TChannel, TMessage, TClient, TSubscription>,
-    networkConnectionProbe: Pick<ConnectionProbeMachine, 'checkNow'>,
+    networkConnectionProbe: ConnectionProbeMachine,
     chainPosition$: Observable<bigint> = NEVER
 ) {
     const transportFailures$ = poolChannel.closes$.pipe(
         map(transportFailureOfClose),
-        filter((failure): failure is TransportFailure => failure !== undefined)
+        filter((failure) => failure !== undefined)
     );
     const evidenceOfTooManySubscriptions$ = transportFailures$.pipe(filter(transport.closeIndicatesTooManySubscriptions));
     const evidenceOfTooManyPushes$ = merge(

@@ -1,17 +1,15 @@
+import { type NodeData, type NodeState, type StateUnion } from '@yaw-rx/ystate';
 import { catchError, EMPTY, filter, map, merge, type Observable, of, share, switchMap, take, timer } from 'rxjs';
-import { type GraphState } from '../../utils/machines.js';
 import { messageOf } from '../../utils/messageOf.js';
 import { type ChainOn, type ConnectionChain, currentChain$, onChain, onOtherChain } from './chain/chain.js';
+import { type connectionOf } from './connection.js';
 import { type ResolvedHealthCheckTimings, retryDelayMs } from './healthCheckTimings.js';
 import { checkFailedWith, type ProbeCheckOutcome } from './probe/check.js';
 import { type ConnectionProbeMachine } from './probe/connectionProbe.impl.js';
 import { nodeDataOnEntry$, runOnceOnEntry$ } from '@yaw-rx/ystate/selectors';
 
-/** A probe check that failed, with why. */
-type FailedProbeCheck = Extract<ProbeCheckOutcome, { passed: false }>;
-
-/** What one entry into `connecting` was: the endpoint it checks, and how many checks had failed in a row before it. */
-type Attempt = { url: string; failedChecks: number };
+/** The nodes of a graph built with `connectionOf`, each live node carrying `TCarried`. */
+export type ConnectionNodes<TCarried extends NodeData> = ReturnType<typeof connectionOf<TCarried>>['nodes'];
 
 /**
  * The two checks `connecting` makes on each entry, an attempt: its probe, forced, and, once that passes, its chain
@@ -26,16 +24,16 @@ type Attempt = { url: string; failedChecks: number };
  *   - `chainChecked$`: the chain of what the connection is on, or why it could not be asked, once the probe passed,
  *     with how many checks had failed in a row before; nothing for a connection with no chain question.
  */
-export function connectingChecks(options: {
-    state$: Observable<GraphState>;
-    probe$: Observable<Pick<ConnectionProbeMachine, 'checkNow'>>;
+export function connectingChecks<TCarried extends NodeData, TNodes extends ConnectionNodes<TCarried>>(options: {
+    state$: Observable<StateUnion<TNodes>>;
+    probe$: Observable<ConnectionProbeMachine>;
     chain$?: ConnectionChain;
     expectedChain?: string;
-    url$: (data: unknown) => Observable<string>;
+    url$: (data: NodeState<TNodes, 'connecting'>['data']) => Observable<string>;
     before$?: (url: string) => Observable<unknown>;
 }) {
     const { chain$, expectedChain, before$ } = options;
-    const probeChecked$: Observable<ProbeCheckOutcome & Attempt> = runOnceOnEntry$(options.state$, 'connecting', (data) =>
+    const probeChecked$ = runOnceOnEntry$(options.state$, 'connecting', (data) =>
         options.url$(data).pipe(
             take(1),
             switchMap((url) =>
@@ -44,12 +42,12 @@ export function connectingChecks(options: {
                     switchMap(() => options.probe$.pipe(take(1))),
                     switchMap((probe) => probe.checkNow()),
                     catchError((error: unknown) => of(checkFailedWith({ reason: messageOf(error) }))),
-                    map((outcome) => ({ ...outcome, url, failedChecks: (data as { failedChecks?: number }).failedChecks ?? 0 }))
+                    map((outcome) => ({ ...outcome, url, failedChecks: data.failedChecks }))
                 )
             )
         )
     );
-    const chainChecked$: Observable<ChainOn & { failedChecks: number }> =
+    const chainChecked$ =
         chain$ === undefined || expectedChain === undefined
             ? EMPTY
             : probeChecked$.pipe(
@@ -69,7 +67,7 @@ export function connectingChecks(options: {
  *   carries, and what `wrongNetwork` carries besides (the wallet's `lastSwitchError`).
  * @returns The transitions, by name.
  */
-export function wrongNetworkTransitions<TCarried extends object, TWrongNetwork extends object = object>(options: {
+export function wrongNetworkTransitions<TCarried extends NodeData, TWrongNetwork extends NodeData>(options: {
     chainChecked$: Observable<ChainOn>;
     expectedChain: string | undefined;
     carry: (source: TCarried) => TCarried;
@@ -89,10 +87,10 @@ export function wrongNetworkTransitions<TCarried extends object, TWrongNetwork e
             next: (
                 { url, found, expected }: { url: string; found: string; expected: string },
                 _dest: unknown,
-                source: TCarried & { failedChecks: number }
+                source: ConnectionNodes<TCarried>['connecting']
             ) => ({
                 ...carry(source),
-                ...(wrongNetworkData as TWrongNetwork),
+                ...wrongNetworkData,
                 url,
                 found,
                 expected,
@@ -103,7 +101,7 @@ export function wrongNetworkTransitions<TCarried extends object, TWrongNetwork e
 }
 
 /** What the transitions of a graph built with `connectionOf` react to. */
-export interface ConnectionTransitionsOptions<TCarried extends object> {
+export interface ConnectionTransitionsOptions<TCarried extends NodeData, TNodes extends ConnectionNodes<TCarried>> {
     /** The probe's forced check, once per entry into `connecting`, with the endpoint it checked (`connectingChecks`). */
     probeChecked$: Observable<ProbeCheckOutcome & { url: string }>;
     /** The chain check, once the probe passed (`connectingChecks`). */
@@ -122,7 +120,7 @@ export interface ConnectionTransitionsOptions<TCarried extends object> {
     /** The owner is closing it. */
     close$: Observable<unknown>;
     /** The machine's states, from `currentNode$`. */
-    state$: Observable<GraphState>;
+    state$: Observable<StateUnion<TNodes>>;
     /** How long `waitingToRetry` waits before connecting again. */
     timings: ResolvedHealthCheckTimings;
     /** The data every live node carries besides its own, from the node it leaves. */
@@ -166,9 +164,11 @@ export function foundExpectedNetwork$(
  * @param options The checks, the expected chain, the signals, the machine's states and the timings.
  * @returns The transitions, by name.
  */
-export function connectionTransitions<TCarried extends object>(options: ConnectionTransitionsOptions<TCarried>) {
+export function connectionTransitions<TCarried extends NodeData, TNodes extends ConnectionNodes<TCarried>>(
+    options: ConnectionTransitionsOptions<TCarried, TNodes>
+) {
     const { probeChecked$, chainChecked$, expectedChain, carry, timings } = options;
-    type Source = TCarried & { failedChecks: number };
+    type Nodes = ConnectionNodes<TCarried>;
     return {
         checkFoundExpectedNetwork: {
             $: () => foundExpectedNetwork$(probeChecked$, chainChecked$, expectedChain),
@@ -182,15 +182,15 @@ export function connectionTransitions<TCarried extends object>(options: Connecti
             $: () =>
                 merge(
                     probeChecked$.pipe(
-                        filter((checked): checked is FailedProbeCheck & { url: string } => 'reason' in checked),
+                        filter((checked) => 'reason' in checked),
                         map(({ url, reason }) => ({ url, error: reason }))
                     ),
                     chainChecked$.pipe(
-                        filter((on): on is { url: string; error: string } => 'error' in on),
+                        filter((on) => 'error' in on),
                         map(({ url, error }) => ({ url, error }))
                     )
                 ),
-            next: ({ url, error }: { url: string; error: string }, _dest: unknown, source: Source) => ({
+            next: ({ url, error }: { url: string; error: string }, _dest: unknown, source: Nodes['connecting']) => ({
                 ...carry(source),
                 url,
                 failedChecks: source.failedChecks + 1,
@@ -204,9 +204,9 @@ export function connectionTransitions<TCarried extends object>(options: Connecti
         retryDue: {
             $: () =>
                 nodeDataOnEntry$(options.state$, 'waitingToRetry').pipe(
-                    switchMap((data) => timer(retryDelayMs((data as { failedChecks: number }).failedChecks, timings)))
+                    switchMap((data) => timer(retryDelayMs(data.failedChecks, timings)))
                 ),
-            next: (_due: unknown, _dest: unknown, source: Source) => ({
+            next: (_due: unknown, _dest: unknown, source: Nodes['waitingToRetry']) => ({
                 ...carry(source),
                 failedChecks: source.failedChecks,
             }),

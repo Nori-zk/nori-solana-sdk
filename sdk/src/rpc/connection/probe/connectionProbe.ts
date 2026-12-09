@@ -1,5 +1,8 @@
 import { define, type StateUnion } from '@yaw-rx/ystate';
 
+const noTransportFailure: { reason: string; code?: number } | undefined = undefined;
+const noCode: number | undefined = undefined;
+
 /**
  * The checks of one probe, each one shown as it happens: a connection's, the
  * test endpoints', or the network's union of them. Checks run one at a time
@@ -26,9 +29,9 @@ import { define, type StateUnion } from '@yaw-rx/ystate';
 export const ConnectionProbeGraph = define({
     nodes: {
         unknown: {},
-        checking: { startedAt: 0, transportFailure: undefined as { reason: string; code?: number } | undefined },
+        checking: { startedAt: 0, transportFailure: noTransportFailure },
         connected: { checkedAt: 0 },
-        disconnected: { since: 0, reason: '', code: undefined as number | undefined },
+        disconnected: { since: 0, reason: '', code: noCode },
     },
     edges: {
         firstCheckStarted: { from: 'unknown', to: 'checking', on: 'checkDue.next' },

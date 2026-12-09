@@ -1,3 +1,4 @@
+import { type RunningNode } from '@yaw-rx/ystate/selectors';
 import { type Address } from '@solana/kit';
 import { BehaviorSubject, defer, firstValueFrom, NEVER, Observable, of, Subject, throwError } from 'rxjs';
 import { TransportsNotProvidedError } from '../../rpc/connection/apiMethodTransportSupport.js';
@@ -23,8 +24,7 @@ import { EthRpcTransportError, NoWalletConfiguredError } from '../../rpc/eth/err
 import { SolanaRpcTransportError } from '../../rpc/solana/errors.js';
 import { createSolanaChangesMachine } from '../../rpc/solana/solanaChanges.impl.js';
 import { type SolanaRpc } from '../../rpc/solana/transport/http.js';
-import { QUEUE_ADDRESS, statesDuring, testSubscriber, waitForState } from '../testUtils.js';
-import { type GraphState } from '../../utils/machines.js';
+import { expectMachineStopped, QUEUE_ADDRESS, statesDuring, testSubscriber, waitForState } from '../testUtils.js';
 
 /**
  * A transport whose machine's node the test sets, standing in for a real
@@ -33,7 +33,7 @@ import { type GraphState } from '../../utils/machines.js';
  */
 function fakeTransport(name: string, node: string) {
     const url = `https://${name}.test`;
-    const state$ = new BehaviorSubject<GraphState>({ node, data: { url } });
+    const state$ = new BehaviorSubject<RunningNode>({ node, data: { url } });
     return {
         name,
         url,
@@ -238,7 +238,7 @@ describe('the chain changes machine', () => {
         await stateWhere(changes, (state) => state.node === 'subscribed' && changesOf(state) === before + 1);
 
         changes.stop();
-        expect(await firstValueFrom(changes.status$)).toBe('stopped');
+        await expectMachineStopped(changes);
     });
 
     test('the websocket stopping serving moves it to polling, and it subscribes again once the node accepts the subscription on the new session', async () => {
@@ -434,7 +434,7 @@ describe('the Solana changes machine', () => {
         chain.slot = 101;
         await stateWhere(changes, (state) => state.node === 'polling' && state.data.lastPolled === 101 && state.data.changes === 1);
         changes.stop();
-        expect(await firstValueFrom(changes.status$)).toBe('stopped');
+        await expectMachineStopped(changes);
     });
 
     test('with an address, a new slot is a change only when a transaction mentioning it landed after the last one polled', async () => {

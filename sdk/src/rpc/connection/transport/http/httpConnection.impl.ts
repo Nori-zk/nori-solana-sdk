@@ -12,14 +12,14 @@ import {
     take,
     timer,
 } from 'rxjs';
-import { type RunningMachine } from '@yaw-rx/ystate';
+import { type RunningMachine, type RunningMachineSet } from '@yaw-rx/ystate';
 import { type ConnectionChain } from '../../chain/chain.js';
 import { rpcChain } from '../../chain/rpc.js';
 import { connectingChecks, connectionTransitions, wrongNetworkTransitions } from '../../connection.impl.js';
 import { connectionReadyOutcomesTransitions } from '../../connectionReadyOutcomes.impl.js';
 import { type GrantedClients, grantedClients, type GrantedTransport } from './grants.js';
 import { pacedTransitions, probeFailedWhileOverwhelmed$ } from '../../pacedConnection.impl.js';
-import { currentNode$, type StartedMachine } from '../../../../utils/machines.js';
+import { currentNode$ } from '../../../../utils/machines.js';
 import { type HealthCheckTimings, resolveHealthCheckTimings, retryDelayMs } from '../../healthCheckTimings.js';
 import { HttpConnectionGraph, type HttpConnectionState } from './httpConnection.js';
 import { createHttpConnectionProbeMachine, urlOf } from '../../probe/probes/transports/httpProbe.impl.js';
@@ -39,7 +39,7 @@ export interface HttpConnectionEnvironment<TClient> extends HealthCheckTimings {
     /** The network machine came back online. */
     networkCameOnline$: Observable<unknown>;
     /** The connection's running probe: whether the RPC URL it is on is up. */
-    connectionProbe: Pick<ConnectionProbeMachine, 'state$' | 'checkNow'>;
+    connectionProbe: ConnectionProbeMachine;
     /** The connection's chain: the chain of the RPC URL it is on. */
     chain$: ConnectionChain;
     /** The transport's clients over the connection's grants, which every request to the endpoint goes through. */
@@ -90,7 +90,7 @@ export function createHttpConnectionMachine<TClient>(environment: HttpConnection
         probe$: of(connectionProbe),
         chain$,
         expectedChain,
-        url$: (data) => of(urls[(data as { failedChecks: number }).failedChecks % urls.length]),
+        url$: (data) => of(urls[data.failedChecks % urls.length]),
     });
 
     return HttpConnectionGraph.implement({
@@ -98,15 +98,15 @@ export function createHttpConnectionMachine<TClient>(environment: HttpConnection
             granted,
             state$: environment.connection$,
         }),
-        ...connectionReadyOutcomesTransitions<object>({
+        ...connectionReadyOutcomesTransitions({
             connectionProbe$: of(connectionProbe),
             chain$,
             expectedChain,
             state$: environment.connection$,
             carry: () => ({}),
         }),
-        ...wrongNetworkTransitions<object>({ chainChecked$, expectedChain, carry: () => ({}) }),
-        ...connectionTransitions<object>({
+        ...wrongNetworkTransitions({ chainChecked$, expectedChain, carry: () => ({}) }),
+        ...connectionTransitions({
             probeChecked$,
             chainChecked$,
             expectedChain,
@@ -158,7 +158,7 @@ export function httpConnection<TClient>(
         askChain: (client: TClient, url: string) => Observable<string>;
     }
 ) {
-    const started$ = new ReplaySubject<StartedMachine<HttpConnectionState>>(1);
+    const started$ = new ReplaySubject<RunningMachineSet<typeof HttpConnectionGraph.nodes, typeof HttpConnectionGraph.edges>>(1);
     const machine$ = new ReplaySubject<RunningMachine>(1);
     const granted = grantedClients(environment.transport, environment.quietSecondsToLift);
     const connection$ = currentNode$(started$);

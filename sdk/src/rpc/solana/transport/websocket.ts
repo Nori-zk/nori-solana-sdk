@@ -108,7 +108,7 @@ const slotOfPush = (push: unknown): bigint | undefined => {
 export function solanaWebsocket(
     config: ReconnectingWebSocketConfig<unknown>,
     network: NetworkMachine,
-    networkConnectionProbe: Pick<ConnectionProbeMachine, 'checkNow'>,
+    networkConnectionProbe: ConnectionProbeMachine,
     genesisHash: string,
     chainPosition$: Observable<bigint>
 ) {

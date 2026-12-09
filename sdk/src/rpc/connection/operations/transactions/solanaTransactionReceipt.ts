@@ -1,6 +1,8 @@
 import { define, type StateUnion } from '@yaw-rx/ystate';
 import { type SolanaSignatureStatus } from '../../../solana/signatureStatus.js';
 
+const noLastValidBlockHeight: number | undefined = undefined;
+
 /** The default the graph's nodes are typed by. */
 const noStatus: SolanaSignatureStatus = { slot: 0, confirmationStatus: null, err: null };
 
@@ -22,7 +24,7 @@ const noStatus: SolanaSignatureStatus = { slot: 0, confirmationStatus: null, err
  */
 export const SolanaTransactionReceiptGraph = define({
     nodes: {
-        pending: { signature: '', lastValidBlockHeight: undefined as number | undefined },
+        pending: { signature: '', lastValidBlockHeight: noLastValidBlockHeight },
         confirmed: { signature: '', status: noStatus },
         reverted: { signature: '', status: noStatus, errorName: '' },
         expired: { signature: '', lastValidBlockHeight: 0, blockHeight: 0 },

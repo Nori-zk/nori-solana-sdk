@@ -8,6 +8,7 @@ import {
     createFakeEthereumProvider,
     createFakeSolanaRpc,
     createTestConnections,
+    expectMachineStopped,
     FAST_POLL_INTERVAL_MS,
     FAST_TIMINGS,
     waitForNode,
@@ -52,7 +53,7 @@ describe('Solana\'s clock', () => {
         expect(estimate.trusted).toBe(true);
         expect(Math.abs(estimate.position - chains.solanaSlot())).toBeLessThanOrEqual(estimate.bandPositions + 2);
         clock.stop();
-        expect(await firstValueFrom(clock.status$)).toBe('stopped');
+        await expectMachineStopped(clock);
         chains.stop();
     }, 30_000);
 
@@ -96,7 +97,7 @@ describe('Ethereum\'s clock', () => {
         expect(estimate.trusted).toBe(true);
         expect(Math.abs(estimate.position - chains.ethereumBlock())).toBeLessThanOrEqual(estimate.bandPositions + 2);
         clock.stop();
-        expect(await firstValueFrom(clock.status$)).toBe('stopped');
+        await expectMachineStopped(clock);
         chains.stop();
     }, 30_000);
 

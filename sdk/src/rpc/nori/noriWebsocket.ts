@@ -105,7 +105,7 @@ const noriMessageKinds: WebSocketMessageKinds<unknown> = {
 export function noriWebsocket(
     config: Partial<ReconnectingWebSocketConfig<unknown>>,
     network: NetworkMachine,
-    networkConnectionProbe: Pick<ConnectionProbeMachine, 'checkNow'>,
+    networkConnectionProbe: ConnectionProbeMachine,
     heartBeatInterval: number = 3000,
     pongTimeoutMultiplier: number = 2
 ) {

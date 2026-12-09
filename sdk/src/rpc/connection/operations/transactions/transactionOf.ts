@@ -1,3 +1,4 @@
+import { type NodeData } from '@yaw-rx/ystate';
 import { type RpcConnection } from '../../../../proofRequest/connectedRead.js';
 
 /**
@@ -27,7 +28,7 @@ import { type RpcConnection } from '../../../../proofRequest/connectedRead.js';
  * @param sent What `sent` holds besides it, as its defaults.
  * @returns The nodes and edges.
  */
-export const transactionOf = <TMadeFor extends object, TRefusal extends object, TSent extends object>(
+export const transactionOf = <TMadeFor extends NodeData, TRefusal extends NodeData, TSent extends NodeData>(
     madeFor: TMadeFor,
     refusal: TRefusal,
     sent: TSent

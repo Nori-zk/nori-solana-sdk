@@ -2,6 +2,9 @@ import { define, type StateUnion } from '@yaw-rx/ystate';
 import { getBase64Decoder, type Instruction } from '@solana/kit';
 import { transactionOf } from './transactionOf.js';
 
+const noErrorCode: number | undefined = undefined;
+const noLogs: string[] = [];
+
 /**
  * One instruction of a Solana transaction to send, as the machine's state
  * shows it: the program it calls, its accounts with their roles
@@ -59,7 +62,7 @@ const noInstructions: InstructionToSend[] = [];
 export const SolanaTransactionGraph = define(
     transactionOf(
         { instructions: noInstructions },
-        { programAddress: '', errorCode: undefined as number | undefined, errorName: '', logs: [] as string[] },
+        { programAddress: '', errorCode: noErrorCode, errorName: '', logs: noLogs },
         { signature: '', lastValidBlockHeight: 0 }
     )
 );

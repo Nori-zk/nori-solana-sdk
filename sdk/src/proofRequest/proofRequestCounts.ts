@@ -2,6 +2,8 @@ import { define, type StateUnion } from '@yaw-rx/ystate';
 import { readThroughConnectionsOf } from '../rpc/connection/operations/readThroughConnections.js';
 import { type ProofRequestCounts } from './fetchProofRequestHistory.js';
 
+const noCounts: ProofRequestCounts | undefined = undefined;
+
 /**
  * How many proof requests a submitting address made, and how many have a
  * proof available, read through both connections
@@ -13,7 +15,7 @@ import { type ProofRequestCounts } from './fetchProofRequestHistory.js';
 export const ProofRequestCountsGraph = define(
     readThroughConnectionsOf({
         target: '',
-        counts: undefined as ProofRequestCounts | undefined,
+        counts: noCounts,
     })
 );
 

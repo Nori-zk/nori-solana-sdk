@@ -1,8 +1,14 @@
-import { type MachineStatus, type RunningMachine, type RunningNamespace } from '@yaw-rx/ystate';
-import { filter, type Observable, type ObservedValueOf, switchMap, take } from 'rxjs';
-
-/** A graph state, as a running machine's `state$` emits it: one of its nodes and that node's data. */
-export type GraphState = ObservedValueOf<RunningMachine['state$']>;
+import {
+    type AnyIncidenceMachine,
+    type EdgeDef,
+    type MachineStatus,
+    type NodeData,
+    type RunningMachine,
+    type RunningMachineSet,
+    type SupergraphStateUnion,
+    type TransitionDef,
+} from '@yaw-rx/ystate';
+import { filter, type Observable, switchMap, take } from 'rxjs';
 
 /**
  * An interface's shape as a graph node's data: the same fields as a type
@@ -18,9 +24,6 @@ export type AsNodeData<T> = { [K in keyof T]: T[K] };
  */
 export type StructFields<T> = { [K in keyof T as K extends keyof unknown[] | `${number}` ? never : K]: T[K] };
 
-/** A started machine, as far as its states go: a running namespace's `state$`. */
-export type StartedMachine<TState extends GraphState> = Pick<RunningNamespace<TState>, 'state$'>;
-
 /**
  * The node the machine is at, with its data, once it has started, and then
  * each node after that.
@@ -33,9 +36,12 @@ export type StartedMachine<TState extends GraphState> = Pick<RunningNamespace<TS
  * @param started$ Emits the running machine once `.start()` returns it.
  * @returns The node the machine is at, then each node after that.
  */
-export function currentNode$<TState extends GraphState>(
-    started$: Observable<StartedMachine<TState>>
-): Observable<TState> {
+export function currentNode$<
+    TNodes extends Record<string, NodeData>,
+    TEdges extends Record<string, EdgeDef<TNodes>>,
+    TTransitions extends Record<string, TransitionDef>,
+    TDeps extends Record<string, AnyIncidenceMachine>,
+>(started$: Observable<RunningMachineSet<TNodes, TEdges, TTransitions, TDeps>>): Observable<SupergraphStateUnion<TNodes, TEdges, TDeps>> {
     return started$.pipe(
         take(1),
         switchMap((machine) => machine.state$)
@@ -48,7 +54,7 @@ export function currentNode$<TState extends GraphState>(
  * @param machine The running machine.
  * @returns The machine's `stopped` status, once.
  */
-export function machineStopped(machine: { status$: Observable<MachineStatus> }): Observable<MachineStatus> {
+export function machineStopped(machine: RunningMachine): Observable<MachineStatus> {
     return machine.status$.pipe(
         filter((status) => status === 'stopped'),
         take(1)

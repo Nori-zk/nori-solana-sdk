@@ -14,9 +14,9 @@ export type ProbeCheckEnded = Extract<ConnectionProbeState, { node: 'connected' 
  * @param probe The running probe.
  * @returns The state the first check ended in, once.
  */
-export const firstCheckEnded$ = (probe: Pick<ConnectionProbeMachine, 'state$'>): Observable<ProbeCheckEnded> =>
+export const firstCheckEnded$ = (probe: ConnectionProbeMachine): Observable<ProbeCheckEnded> =>
     probe.state$.pipe(
-        filter((state): state is ProbeCheckEnded => state.node === 'connected' || state.node === 'disconnected'),
+        filter((state) => state.node === 'connected' || state.node === 'disconnected'),
         take(1)
     );
 
@@ -28,7 +28,7 @@ export const firstCheckEnded$ = (probe: Pick<ConnectionProbeMachine, 'state$'>):
  * @returns The probe's state as each such check ends.
  */
 export const checkEndedIn$ = <TNode extends ProbeCheckEnded['node']>(
-    probe: Pick<ConnectionProbeMachine, 'event$' | 'state$'>,
+    probe: ConnectionProbeMachine,
     node: TNode
 ): Observable<Extract<ProbeCheckEnded, { node: TNode }>> =>
     probe.event$.pipe(
@@ -48,12 +48,12 @@ export const checkEndedIn$ = <TNode extends ProbeCheckEnded['node']>(
  * @param probe The running probe.
  * @returns The state the check ends in, once.
  */
-export const nextCheckEnded$ = (probe: Pick<ConnectionProbeMachine, 'state$'>): Observable<ProbeCheckEnded> =>
+export const nextCheckEnded$ = (probe: ConnectionProbeMachine): Observable<ProbeCheckEnded> =>
     probe.state$.pipe(
         // The state the probe is in now, replayed as it is subscribed; then until its next check starts.
         skip(1),
         skipWhile((state) => state.node !== 'checking'),
-        filter((state): state is ProbeCheckEnded => state.node === 'connected' || state.node === 'disconnected'),
+        filter((state) => state.node === 'connected' || state.node === 'disconnected'),
         take(1)
     );
 
@@ -64,7 +64,7 @@ export const nextCheckEnded$ = (probe: Pick<ConnectionProbeMachine, 'state$'>): 
  * @param probe The running probe.
  * @returns Whether the check passed, once.
  */
-export const nextCheckPassed$ = (probe: Pick<ConnectionProbeMachine, 'state$'>): Observable<boolean> =>
+export const nextCheckPassed$ = (probe: ConnectionProbeMachine): Observable<boolean> =>
     nextCheckEnded$(probe).pipe(
         map(isNode('connected')),
         defaultIfEmpty(false)
@@ -77,7 +77,7 @@ export const nextCheckPassed$ = (probe: Pick<ConnectionProbeMachine, 'state$'>):
  * @param probe The running probe.
  * @returns Whether the forced check passed, once.
  */
-export const forcedCheckPassed$ = (probe: Pick<ConnectionProbeMachine, 'checkNow'>): Observable<boolean> =>
+export const forcedCheckPassed$ = (probe: ConnectionProbeMachine): Observable<boolean> =>
     probe.checkNow().pipe(
         map(({ passed }) => passed),
         defaultIfEmpty(false)
@@ -91,7 +91,7 @@ export const forcedCheckPassed$ = (probe: Pick<ConnectionProbeMachine, 'checkNow
  * @param probe The connection's probe, or `undefined` when not configured.
  * @returns `true` while it has found the connection disconnected.
  */
-export const foundDisconnected$ = (probe: Pick<ConnectionProbeMachine, 'state$'> | undefined): Observable<boolean> =>
+export const foundDisconnected$ = (probe: ConnectionProbeMachine | undefined): Observable<boolean> =>
     probe === undefined
         ? of(true)
         : probe.state$.pipe(
@@ -106,10 +106,10 @@ export const foundDisconnected$ = (probe: Pick<ConnectionProbeMachine, 'state$'>
  * @param probe The running probe.
  * @returns The transport failure each such check started with.
  */
-export const transportFailureCheckStarted$ = (probe: Pick<ConnectionProbeMachine, 'state$'>): Observable<TransportFailure> =>
+export const transportFailureCheckStarted$ = (probe: ConnectionProbeMachine): Observable<TransportFailure> =>
     probe.state$.pipe(
         // The state the probe is in now, replayed as it is subscribed.
         skip(1),
         map((state) => (state.node === 'checking' ? state.data.transportFailure : undefined)),
-        filter((failure): failure is TransportFailure => failure !== undefined)
+        filter((failure) => failure !== undefined)
     );

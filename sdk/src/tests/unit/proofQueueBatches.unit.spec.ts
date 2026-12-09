@@ -1,3 +1,4 @@
+import { type RunningMachineSet } from '@yaw-rx/ystate';
 import { isNode } from '@yaw-rx/ystate/selectors';
 import { filter, firstValueFrom, map, throwError, timeout } from 'rxjs';
 import { createBridgeStateMachine } from '../../proofQueue/bridgeState.impl.js';
@@ -65,7 +66,7 @@ async function setUp(queueCursor: number) {
  * @param machines The running machines, each with `stop()`.
  * @param closeConnections Closes the connections.
  */
-const stopAll = (machines: { stop(): void }[], closeConnections: () => void) => {
+const stopAll = (machines: RunningMachineSet[], closeConnections: () => void) => {
     for (const machine of machines) machine.stop();
     closeConnections();
 };

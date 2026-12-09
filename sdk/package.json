@@ -77,12 +77,12 @@
         "@nori-zk/ethereum-solana-bridge": "*",
         "@nori-zk/ethereum-solana-proof-queue-utils-glam": "0.0.1",
         "@nori-zk/pts-types": "7.0.2",
-        "@yaw-rx/ystate": "^0.2.0",
+        "@solana/program-client-core": "^8.3.0",
+        "@solana/rpc-spec-types": "^8.3.0",
+        "@yaw-rx/ystate": "0.2.1",
         "esm-iso-logger": "1.0.2",
         "ethers": "^6.16.0",
-        "rxjs": "^7.8.2",
-        "@solana/program-client-core": "^8.3.0",
-        "@solana/rpc-spec-types": "^8.3.0"
+        "rxjs": "^7.8.2"
     },
     "peerDependencies": {
         "@solana/kit": "^8.3.0"

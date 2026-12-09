@@ -3,6 +3,8 @@ import { readThroughConnectionsOf } from '../rpc/connection/operations/readThrou
 import { type ProofRequest } from '../rpc/eth/proofRequest.js';
 import { type AsNodeData } from '../utils/machines.js';
 
+const noProofRequest: AsNodeData<ProofRequest> | undefined = undefined;
+
 /**
  * The proof request a transaction enqueued, read through the Ethereum
  * connection (`readThroughConnectionsOf`): read at once, then again on each
@@ -13,7 +15,7 @@ import { type AsNodeData } from '../utils/machines.js';
 export const ProofRequestOfTransactionGraph = define(
     readThroughConnectionsOf({
         transactionHash: '',
-        proofRequest: undefined as AsNodeData<ProofRequest> | undefined,
+        proofRequest: noProofRequest,
     })
 );
 

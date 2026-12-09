@@ -1,26 +1,26 @@
+import { type RunningMachineSet } from '@yaw-rx/ystate';
 import { combineLatest, distinctUntilChanged, filter, map, merge, ReplaySubject, switchMap, take } from 'rxjs';
 import { ETHEREUM_NETWORKS } from '../chains/ethereum.const.js';
-import { type NoriSolTokenBridge } from '../program/accounts/noriSolTokenBridge.js';
-import { type createBridgeStateMachine as createBridgeStateAccountMachine } from '../proofQueue/bridgeState.impl.js';
+import { type BridgeStateGraph as BridgeGraphAccountGraph } from '../proofQueue/bridgeState.js';
 import {
     bothReady$,
     rpcDependencyBecameUnavailable$,
     unavailableRpcDependencies$,
 } from '../proofRequest/connectedRead.js';
 import { type ChainConnections } from '../rpc/connection/connections.js';
-import { currentNode$, type StartedMachine } from '../utils/machines.js';
+import { currentNode$ } from '../utils/machines.js';
 import { beaconSlotOf } from './beaconSlot.js';
-import { BridgeStateGraph, type BridgeStateState } from './bridgeState.js';
-import { type createFinalizedBlockMachine } from './finalizedBlock.impl.js';
+import { BridgeStateGraph, type BridgeStateGraph as BridgeGraphGraph } from './bridgeState.js';
+import { type FinalizedBlockGraph } from './finalizedBlock.js';
 import { isNode, nodeDataOnEntry$, runOnceOnEntry$ } from '@yaw-rx/ystate/selectors';
 import { heldAcrossTransitions } from '@yaw-rx/ystate/operators';
 
 /** The running machines the bridge state is read from. */
 export interface BridgeStateSources {
     /** The bridge program's state account, from `proofQueue`'s `createBridgeStateMachine`. */
-    bridgeStateAccount: ReturnType<typeof createBridgeStateAccountMachine>;
+    bridgeStateAccount: RunningMachineSet<typeof BridgeGraphAccountGraph.nodes, typeof BridgeGraphAccountGraph.edges>;
     /** Ethereum's latest finalized block, from `createFinalizedBlockMachine`. */
-    finalizedBlock: ReturnType<typeof createFinalizedBlockMachine>;
+    finalizedBlock: RunningMachineSet<typeof FinalizedBlockGraph.nodes, typeof FinalizedBlockGraph.edges>;
 }
 
 /** An Ethereum network's beacon genesis time (unix seconds) and slot time. */
@@ -58,14 +58,14 @@ export function createBridgeStateMachine(
     sources: BridgeStateSources,
     ethereumNetwork: BeaconTiming = ETHEREUM_NETWORKS.sepolia
 ) {
-    const started$ = new ReplaySubject<StartedMachine<BridgeStateState>>(1);
+    const started$ = new ReplaySubject<RunningMachineSet<typeof BridgeGraphGraph.nodes, typeof BridgeGraphGraph.edges>>(1);
     const state$ = currentNode$(started$);
 
     // Solana's latest_head and queue_cursor, each time the state account's held value changes them.
     const head$ = sources.bridgeStateAccount.state$.pipe(
         filter(isNode('current')),
         map(({ data }) => data.bridgeState),
-        filter((bridgeState): bridgeState is NoriSolTokenBridge => bridgeState !== undefined),
+        filter((bridgeState) => bridgeState !== undefined),
         map(({ latestHead, queueCursor }): Head => ({ latestHead, queueCursor })),
         distinctUntilChanged((a, b) => a.latestHead === b.latestHead && a.queueCursor === b.queueCursor),
         heldAcrossTransitions({ replayLatest: true })

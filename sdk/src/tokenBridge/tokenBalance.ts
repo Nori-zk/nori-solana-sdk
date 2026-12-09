@@ -1,6 +1,8 @@
 import { define, type StateUnion } from '@yaw-rx/ystate';
 import { readThroughConnectionsOf } from '../rpc/connection/operations/readThroughConnections.js';
 
+const noBalance: bigint | undefined = undefined;
+
 /**
  * An owner's balance of an SPL token (by default the bridged token), held
  * in its associated token account, read through the Solana connection
@@ -10,7 +12,7 @@ import { readThroughConnectionsOf } from '../rpc/connection/operations/readThrou
  * token account.
  */
 export const TokenBalanceGraph = define(
-    readThroughConnectionsOf({ owner: '', balance: undefined as bigint | undefined })
+    readThroughConnectionsOf({ owner: '', balance: noBalance })
 );
 
 /** The balance's state: a node of the graph and its data. */

@@ -3,6 +3,9 @@ import { NEVER, type Observable } from 'rxjs';
 import { type RpcConnection } from '../proofRequest/connectedRead.js';
 import { type BridgeUpdate } from '../rpc/solana/bridgeUpdates.js';
 
+const noUpdates: BridgeUpdate[] = [];
+const noUnavailableRpcDependencies$: Observable<RpcConnection[]> = NEVER;
+
 /** This graph holds the bridge's most recent updates. */
 export const RecentBridgeUpdatesGraph = define({
     nodes: {
@@ -10,12 +13,12 @@ export const RecentBridgeUpdatesGraph = define({
         // unavailableRpcDependencies$ names the RPC dependencies whose probe has found them disconnected, as that changes;
         // empty while it waits only for the past updates.
         undetermined: {
-            updates: [] as BridgeUpdate[],
+            updates: noUpdates,
             historyEnded: false,
-            unavailableRpcDependencies$: NEVER as Observable<RpcConnection[]>,
+            unavailableRpcDependencies$: noUnavailableRpcDependencies$,
         },
         // The most recent updates, oldest first, bounded in number. historyEnded is true when the node's history ran out before enough past updates were found.
-        holdingRecentBridgeUpdates: { updates: [] as BridgeUpdate[], historyEnded: false },
+        holdingRecentBridgeUpdates: { updates: noUpdates, historyEnded: false },
     },
     edges: {
         pastBridgeUpdatesRead: { from: 'undetermined', to: 'holdingRecentBridgeUpdates', on: 'pastBridgeUpdatesRead.next' },

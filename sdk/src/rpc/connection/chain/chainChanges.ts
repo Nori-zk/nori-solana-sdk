@@ -1,8 +1,13 @@
 import { define, type StateUnion } from '@yaw-rx/ystate';
 import { type SubscriptionTransport } from '../apiMethodTransportSupport.js';
 
+const noUnsupported: SubscriptionTransport[] = [];
+const defaultTransport: SubscriptionTransport = 'websocket';
+const noLastPolled: number | undefined = undefined;
+const noLostOn: SubscriptionTransport | undefined = undefined;
+
 /** What every live node carries: the changes counted so far, and the transports that refused to subscribe. */
-const counted = { changes: 0, unsupported: [] as SubscriptionTransport[] };
+const counted = { changes: 0, unsupported: noUnsupported };
 
 /**
  * Whether a chain has changed, for the machines to read again: on Ethereum
@@ -51,16 +56,16 @@ const counted = { changes: 0, unsupported: [] as SubscriptionTransport[] };
  */
 export const ChainChangesGraph = define({
     nodes: {
-        subscribed: { ...counted, transport: 'websocket' as SubscriptionTransport, acknowledged: false },
+        subscribed: { ...counted, transport: defaultTransport, acknowledged: false },
         polling: {
             ...counted,
-            lastPolled: undefined as number | undefined,
-            lostOn: undefined as SubscriptionTransport | undefined,
+            lastPolled: noLastPolled,
+            lostOn: noLostOn,
         },
         pollFailed: {
             ...counted,
-            lastPolled: undefined as number | undefined,
-            lostOn: undefined as SubscriptionTransport | undefined,
+            lastPolled: noLastPolled,
+            lostOn: noLostOn,
             error: '',
         },
     },

@@ -3,6 +3,9 @@ import { readThroughConnectionsOf } from '../rpc/connection/operations/readThrou
 import type { ProofRequestHistoryEntry } from './fetchProofRequestHistory.js';
 import type { ProofRequestHistoryCursor } from '../rpc/eth/proofRequestsByTarget.js';
 
+const noLoaded: ProofRequestHistoryEntry[] = [];
+const noCursor: ProofRequestHistoryCursor | undefined = undefined;
+
 /**
  * The pages of a submitting address's proof requests loaded so far, read
  * through the connections (`readThroughConnectionsOf`): the read the paged
@@ -18,8 +21,8 @@ import type { ProofRequestHistoryCursor } from '../rpc/eth/proofRequestsByTarget
 export const ProofRequestHistoryPagesGraph = define(
     readThroughConnectionsOf({
         target: '',
-        loaded: [] as ProofRequestHistoryEntry[],
-        cursor: undefined as ProofRequestHistoryCursor | undefined,
+        loaded: noLoaded,
+        cursor: noCursor,
     })
 );
 

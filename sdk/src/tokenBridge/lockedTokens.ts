@@ -1,6 +1,8 @@
 import { define, type StateUnion } from '@yaw-rx/ystate';
 import { readThroughConnectionsOf } from '../rpc/connection/operations/readThroughConnections.js';
 
+const noLockedTokens: bigint | undefined = undefined;
+
 /**
  * A recipient's locked tokens on the Ethereum token bridge as of one block,
  * read through the Ethereum connection (`readThroughConnectionsOf`) once: a
@@ -13,7 +15,7 @@ export const LockedTokensGraph = define(
     readThroughConnectionsOf({
         recipient: '',
         blockNumber: 0,
-        lockedTokens: undefined as bigint | undefined,
+        lockedTokens: noLockedTokens,
     })
 );
 

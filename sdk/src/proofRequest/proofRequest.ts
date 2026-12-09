@@ -8,12 +8,26 @@ import type {
 } from './getProofRequestStateSnapshot.js';
 import { ProofRequestState } from './types.js';
 
+const noSnapshot: UndeterminedProofRequestSnapshot | UnprocessedProofRequestSnapshot = { state: ProofRequestState.Undetermined };
+const noProofAvailableSnapshot: ProofAvailableProofRequestSnapshot = {
+    state: ProofRequestState.ProofAvailable,
+    requestId: 0n,
+    requestBlockNumber: 0n,
+    queueCursor: 0n,
+    proofQueueBatchIndex: 0n,
+    proofQueueBatchAddress: '',
+    root: '',
+    inputQueueCursor: 0n,
+    outputQueueCursor: 0n,
+    outputBlockNumber: 0n,
+    previousOutputBlockNumber: -1n, // sentinel: no previous proof queue batch (first-ever batch)
+    indexInBatch: 0n,
+};
+
 const { nodes, edges } = readThroughConnectionsOf({
     proofRequestTxHash: '',
     transaction: transactionFollowOf(''),
-    snapshot: { state: ProofRequestState.Undetermined } as
-        | UndeterminedProofRequestSnapshot
-        | UnprocessedProofRequestSnapshot,
+    snapshot: noSnapshot,
 });
 
 /**
@@ -44,20 +58,7 @@ export const ProofRequestStateGraph = define({
         ...nodes,
         proofAvailable: {
             proofRequestTxHash: '',
-            snapshot: {
-                state: ProofRequestState.ProofAvailable,
-                requestId: 0n,
-                requestBlockNumber: 0n,
-                queueCursor: 0n,
-                proofQueueBatchIndex: 0n,
-                proofQueueBatchAddress: '',
-                root: '',
-                inputQueueCursor: 0n,
-                outputQueueCursor: 0n,
-                outputBlockNumber: 0n,
-                previousOutputBlockNumber: -1n, // sentinel: no previous proof queue batch (first-ever batch)
-                indexInBatch: 0n,
-            } as ProofAvailableProofRequestSnapshot,
+            snapshot: noProofAvailableSnapshot,
         },
         transactionReplaced: { proofRequestTxHash: '', transaction: transactionFollowOf('') },
     },

@@ -1,4 +1,4 @@
-import { type RunningMachine } from '@yaw-rx/ystate';
+import { type SourceNodeData, type StateUnion, type RunningMachineSet } from '@yaw-rx/ystate';
 import {
     bufferTime,
     filter,
@@ -17,17 +17,11 @@ import {
     timer,
     withLatestFrom,
 } from 'rxjs';
-import { currentNode$, type StartedMachine } from '../../../../utils/machines.js';
+import { currentNode$ } from '../../../../utils/machines.js';
 import { type ConnectionChain } from '../../chain/chain.js';
 import { rpcChain } from '../../chain/rpc.js';
 import { SERVING_NODES } from '../../connection.js';
-import {
-    connectingChecks,
-    connectionTransitions,
-    foundExpectedNetwork$,
-    wrongNetworkTransitions,
-} from '../../connection.impl.js';
-import { type ProbeCheckOutcome } from '../../probe/check.js';
+import { connectingChecks, connectionTransitions, foundExpectedNetwork$, wrongNetworkTransitions } from '../../connection.impl.js';
 import { type ConnectionProbeMachine } from '../../probe/connectionProbe.impl.js';
 import { createWebSocketConnectionProbeMachine } from '../../probe/probes/transports/websocketProbe.impl.js';
 import { type HealthCheckTimings, resolveHealthCheckTimings, retryDelayMs } from '../../healthCheckTimings.js';
@@ -37,9 +31,7 @@ import { pooledClients, type PooledTransport } from './seatPool.js';
 import { type Transport } from '../transport.js';
 import {
     WebSocketConnectionGraph,
-    type WebSocketConnectionState,
     WebSocketConnectionWithWrongNetworkGraph,
-    type WebSocketConnectionWithWrongNetworkState,
 } from './websocketConnection.js';
 import { isNode, nodeDataOnEntry$ } from '@yaw-rx/ystate/selectors';
 
@@ -66,7 +58,8 @@ export interface WebSocketMessagesPerSecond {
 }
 
 /** Everything outside the graph that a websocket connection reacts to. */
-export interface WebSocketConnectionEnvironment extends Pick<HealthCheckTimings, 'retryBackoff' | 'healthCheckTimeoutMs'> {
+export interface WebSocketConnectionEnvironment<TNodes extends typeof WebSocketConnectionGraph.nodes>
+    extends Pick<HealthCheckTimings, 'retryBackoff' | 'healthCheckTimeoutMs'> {
     /** How many attempts may fail in a row before giving up (default: no limit). */
     maxFailedAttempts?: number;
     /** The URL the socket connects to, as it changes. */
@@ -74,7 +67,7 @@ export interface WebSocketConnectionEnvironment extends Pick<HealthCheckTimings,
     /** The held socket, once open: at once if it is, when it opens if not; errors if it fails to open. */
     socketOpen$: () => Observable<void>;
     /** The websocket's probe: whether the socket is up. */
-    connectionProbe: Pick<ConnectionProbeMachine, 'checkNow'>;
+    connectionProbe: ConnectionProbeMachine;
     /** The websocket's chain, for a websocket that can be asked it; one that cannot is on the expected chain once up. */
     chain$?: ConnectionChain;
     /** The chain the websocket should be on, for a websocket that can be asked it. */
@@ -98,11 +91,8 @@ export interface WebSocketConnectionEnvironment extends Pick<HealthCheckTimings,
      */
     overwhelmed$: Observable<boolean>;
     /** The running machine's states, from `currentNode$`. */
-    connection$: Observable<WebSocketConnectionState | WebSocketConnectionWithWrongNetworkState>;
+    connection$: Observable<StateUnion<TNodes>>;
 }
-
-/** What the nodes that serve carry. */
-type Serving = { url: string; checkedAt: number };
 
 /**
  * The transitions every websocket connection has: `connectionOf`'s, with
@@ -128,7 +118,9 @@ type Serving = { url: string; checkedAt: number };
  *   - `expectedChain`: the chain of its chain question, if it has one.
  *   - `timings`: the timings resolved.
  */
-function websocketTransitions(environment: WebSocketConnectionEnvironment) {
+function websocketTransitions<TNodes extends typeof WebSocketConnectionGraph.nodes>(
+    environment: WebSocketConnectionEnvironment<TNodes>
+) {
     const timings = resolveHealthCheckTimings(environment);
     const maxFailedAttempts = environment.maxFailedAttempts ?? Infinity;
     const ranOut = (failedChecks: number) => failedChecks + 1 >= maxFailedAttempts;
@@ -154,11 +146,11 @@ function websocketTransitions(environment: WebSocketConnectionEnvironment) {
     // Each failed attempt, the probe's or the chain check's, with whether it was the last one allowed.
     const failed$ = merge(
         probeChecked$.pipe(
-            filter((checked): checked is Extract<ProbeCheckOutcome, { passed: false }> & { url: string; failedChecks: number } => 'reason' in checked),
+            filter((checked) => 'reason' in checked),
             map(({ reason, failedChecks }) => ({ error: reason, failedChecks }))
         ),
         chainChecked$.pipe(
-            filter((checked): checked is { url: string; error: string; failedChecks: number } => 'error' in checked),
+            filter((checked) => 'error' in checked),
             map(({ error, failedChecks }) => ({ error, failedChecks }))
         )
     );
@@ -169,7 +161,7 @@ function websocketTransitions(environment: WebSocketConnectionEnvironment) {
     const foundExpectedNetworkWhileOverwhelmed$ = foundExpectedNetwork$(probeChecked$, chainChecked$, expectedChain).pipe(
         withLatestFrom(environment.overwhelmed$)
     );
-    const shared = connectionTransitions<object>({
+    const shared = connectionTransitions({
         probeChecked$: notLastProbeChecked$,
         chainChecked$: notLastChainChecked$,
         expectedChain,
@@ -200,15 +192,15 @@ function websocketTransitions(environment: WebSocketConnectionEnvironment) {
                     filter(([, overwhelmed]) => overwhelmed),
                     map(([found]) => found)
                 ),
-            next: ({ url }: { url: string }): Serving => ({ url, checkedAt: Date.now() }),
+            next: ({ url }: { url: string }) => ({ url, checkedAt: Date.now() }),
         },
         overwhelmed: {
             $: () => environment.overwhelmed$.pipe(filter((overwhelmed) => overwhelmed)),
-            next: (_indicated: unknown, _dest: unknown, source: Serving): Serving => ({ ...source }),
+            next: (_indicated: unknown, _dest: unknown, source: SourceNodeData<TNodes, 'ready'>) => ({ ...source }),
         },
         relieved: {
             $: () => environment.overwhelmed$.pipe(filter((overwhelmed) => !overwhelmed)),
-            next: (_inPlace: unknown, _dest: unknown, source: Serving): Serving => ({ ...source }),
+            next: (_inPlace: unknown, _dest: unknown, source: SourceNodeData<TNodes, 'overwhelmed'>) => ({ ...source }),
         },
         attemptsRanOut: {
             $: () =>
@@ -221,9 +213,9 @@ function websocketTransitions(environment: WebSocketConnectionEnvironment) {
         dropped: {
             $: () => environment.dropped$,
             // From `connecting`, the attempt counts; from a node that served, it is the first failure.
-            next: ({ error, url }: { error: string; url: string }, _dest: unknown, source: object) => ({
+            next: ({ error, url }: { error: string; url: string }, _dest: unknown, source: SourceNodeData<TNodes, 'connecting' | 'ready' | 'overwhelmed'>) => ({
                 url,
-                failedChecks: ('failedChecks' in source && typeof source.failedChecks === 'number' ? source.failedChecks : 0) + 1,
+                failedChecks: ('failedChecks' in source ? source.failedChecks : 0) + 1,
                 error,
             }),
         },
@@ -243,7 +235,7 @@ function websocketTransitions(environment: WebSocketConnectionEnvironment) {
  *   backoff and the attempts allowed.
  * @returns The implemented YState machine; `.close().start('connecting')` runs it.
  */
-export function createWebSocketConnectionMachine(environment: WebSocketConnectionEnvironment) {
+export function createWebSocketConnectionMachine(environment: WebSocketConnectionEnvironment<typeof WebSocketConnectionGraph.nodes>) {
     return WebSocketConnectionGraph.implement(websocketTransitions(environment).transitions);
 }
 
@@ -256,11 +248,13 @@ export function createWebSocketConnectionMachine(environment: WebSocketConnectio
  * @param environment As `createWebSocketConnectionMachine`'s, with the chain.
  * @returns The implemented YState machine; `.close().start('connecting')` runs it.
  */
-export function createWebSocketConnectionWithWrongNetworkMachine(environment: WebSocketConnectionEnvironment) {
+export function createWebSocketConnectionWithWrongNetworkMachine(
+    environment: WebSocketConnectionEnvironment<typeof WebSocketConnectionWithWrongNetworkGraph.nodes>
+) {
     const { transitions, chainChecked$, expectedChain, timings } = websocketTransitions(environment);
     return WebSocketConnectionWithWrongNetworkGraph.implement({
         ...transitions,
-        ...wrongNetworkTransitions<object>({ chainChecked$, expectedChain, carry: () => ({}) }),
+        ...wrongNetworkTransitions({ chainChecked$, expectedChain, carry: () => ({}) }),
         recheckDue: {
             $: () =>
                 nodeDataOnEntry$(environment.connection$, 'wrongNetwork').pipe(
@@ -312,7 +306,7 @@ export function websocketConnection<T, TClient, TSubscription>(
     environment: ReconnectingWebSocketConfig<T> & {
         heartbeat: WebSocketHeartbeat<T>;
         network: NetworkMachine;
-        networkConnectionProbe: Pick<ConnectionProbeMachine, 'checkNow'>;
+        networkConnectionProbe: ConnectionProbeMachine;
         transport: PooledTransport<ReconnectingWebSocketSubject<T>, T, TClient, TSubscription>;
         /** Asks the socket for its chain, for a websocket that can be asked it; errors when it gets no answer. */
         askChain?: (socket: ReconnectingWebSocketSubject<T>, url: string) => Observable<string>;
@@ -328,8 +322,10 @@ export function websocketConnection<T, TClient, TSubscription>(
     }
 ) {
     const { network, networkConnectionProbe, transport, heartbeat, askChain, expectedChain, chainPosition$, messageKinds } = environment;
-    const started$ = new ReplaySubject<StartedMachine<WebSocketConnectionState | WebSocketConnectionWithWrongNetworkState>>(1);
-    const connection$ = currentNode$(started$);
+    // Each graph's machine goes to its own subject, so its states are typed by its own graph; the socket follows either.
+    const started$ = new ReplaySubject<RunningMachineSet<typeof WebSocketConnectionGraph.nodes, typeof WebSocketConnectionGraph.edges>>(1);
+    const startedWithWrongNetwork$ = new ReplaySubject<RunningMachineSet<typeof WebSocketConnectionWithWrongNetworkGraph.nodes, typeof WebSocketConnectionWithWrongNetworkGraph.edges>>(1);
+    const connection$ = merge(currentNode$(started$), currentNode$(startedWithWrongNetwork$));
     const timings = resolveHealthCheckTimings(environment);
     const socket = new ReconnectingWebSocketSubject<T>(environment, connection$);
     // A socket is one session of the pools.
@@ -385,7 +381,7 @@ export function websocketConnection<T, TClient, TSubscription>(
     );
     const probeGotNoAnswer$ = probeCheckFailed$.pipe(filter(({ socketFailed }) => !socketFailed));
 
-    const machineEnvironment: WebSocketConnectionEnvironment = {
+    const machineEnvironment = {
         retryBackoff: environment.retryBackoff,
         healthCheckTimeoutMs: environment.healthCheckTimeoutMs,
         // Every one of the endpoint's addresses gets the attempts allowed, as the attempts go round them in turn.
@@ -404,19 +400,26 @@ export function websocketConnection<T, TClient, TSubscription>(
         networkWentOffline$: network.state$.pipe(filter(isNode('offline'))),
         networkCameOnline$: network.state$.pipe(filter(isNode('online'))),
         close$: socket.close$,
-        connection$,
         overwhelmed$: socket.url$.pipe(switchMap((url) => pooled.overwhelmedOf(url))),
     };
 
     // The seat pool of a URL the socket leaves is released.
     const leaving = socket.url$.pipe(pairwise()).subscribe(([left]) => pooled.release(left, `The websocket moved on from ${left}.`));
 
-    const connection: StartedMachine<WebSocketConnectionState | WebSocketConnectionWithWrongNetworkState> &
-        Pick<RunningMachine, 'status$' | 'event$'> =
-        chain$ !== undefined
-            ? createWebSocketConnectionWithWrongNetworkMachine(machineEnvironment).close().start('connecting')
-            : createWebSocketConnectionMachine(machineEnvironment).close().start('connecting');
-    started$.next(connection);
+    let connection;
+    if (chain$ !== undefined) {
+        connection = createWebSocketConnectionWithWrongNetworkMachine({ ...machineEnvironment, connection$: currentNode$(startedWithWrongNetwork$) })
+            .close()
+            .start('connecting');
+        startedWithWrongNetwork$.next(connection);
+        started$.complete();
+    } else {
+        connection = createWebSocketConnectionMachine({ ...machineEnvironment, connection$: currentNode$(started$) })
+            .close()
+            .start('connecting');
+        started$.next(connection);
+        startedWithWrongNetwork$.complete();
+    }
     // The probe, the pools and the socket end with the machine.
     connection.status$
         .pipe(

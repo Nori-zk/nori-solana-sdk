@@ -1,8 +1,11 @@
 import { type RequestWitness } from '@nori-zk/ethereum-solana-proof-queue-utils-glam';
 import { define, type StateUnion } from '@yaw-rx/ystate';
 import { readThroughConnectionsOf } from '../rpc/connection/operations/readThroughConnections.js';
-import { type AsNodeData } from '../utils/machines.js';
-import { type ProofAvailableProofRequestSnapshot, type VerifiedRequestWitness } from './getProofRequestStateSnapshot.js';
+import { type VerifiedRequestWitness } from './getProofRequestStateSnapshot.js';
+import { ProofRequestStateGraph } from './proofRequest.js';
+
+const noWitness: RequestWitness | undefined = undefined;
+const noVerifiedWitness: VerifiedRequestWitness | undefined = undefined;
 
 /**
  * A proven request's witness, read through the Ethereum connection
@@ -16,9 +19,9 @@ import { type ProofAvailableProofRequestSnapshot, type VerifiedRequestWitness } 
  */
 export const ProofRequestWitnessGraph = define(
     readThroughConnectionsOf({
-        proofAvailable: {} as AsNodeData<ProofAvailableProofRequestSnapshot>,
-        witness: undefined as RequestWitness | undefined,
-        verifiedWitness: undefined as VerifiedRequestWitness | undefined,
+        proofAvailable: ProofRequestStateGraph.nodes.proofAvailable.snapshot,
+        witness: noWitness,
+        verifiedWitness: noVerifiedWitness,
     })
 );
 

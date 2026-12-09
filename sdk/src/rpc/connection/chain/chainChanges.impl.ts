@@ -25,8 +25,8 @@ import {
     throwError,
     timer,
 } from 'rxjs';
-import { type RunningMachine } from '@yaw-rx/ystate';
-import { currentNode$, type StartedMachine } from '../../../utils/machines.js';
+import { type RunningMachine, type RunningMachineSet } from '@yaw-rx/ystate';
+import { currentNode$ } from '../../../utils/machines.js';
 import { messageOf } from '../../../utils/messageOf.js';
 import { MAX_BLOCK_RANGE_PER_QUERY } from '../../eth/blockRanges.js';
 import { blockNumber$ } from '../../eth/blockNumber.js';
@@ -131,7 +131,7 @@ export function startChainChangesMachine<TTransport extends SubscriptionTranspor
     pollIntervalMs,
 }: ChainChangesOptions<TTransport, TPush>) {
     const stoppedRunning$ = new Subject<void>();
-    const started$ = new ReplaySubject<StartedMachine<ChainChangesState>>(1);
+    const started$ = new ReplaySubject<RunningMachineSet<typeof ChainChangesGraph.nodes, typeof ChainChangesGraph.edges>>(1);
     const running$ = new ReplaySubject<RunningMachine>(1);
     const state$ = currentNode$(started$);
     const seated = seatedOn(running$);
@@ -186,10 +186,7 @@ export function startChainChangesMachine<TTransport extends SubscriptionTranspor
         holding.add(hasSeat$.connect());
         holding.add(asked.connect());
         const pushes$ = asked.pipe(
-            filter(
-                (event): event is Extract<SeatedSubscriptionEvent<TPush>, { kind: 'acknowledged' | 'received' }> =>
-                    event.kind === 'acknowledged' || event.kind === 'received'
-            ),
+            filter((event) => event.kind === 'acknowledged' || event.kind === 'received'),
             map(
                 (event): SubscriptionEvent<TPush> =>
                     event.kind === 'acknowledged' ? { kind: 'acknowledged' } : { kind: 'notification', result: event.event }
@@ -322,11 +319,8 @@ export function startChainChangesMachine<TTransport extends SubscriptionTranspor
                 entered$.pipe(
                     switchMap((state) =>
                         chosen$(state.data.unsupported, 'lostOn' in state.data ? state.data.lostOn : undefined).pipe(
-                            filter(
-                                (transport): transport is SubscriptionTransport =>
-                                    transport !== undefined &&
-                                    (state.node !== 'subscribed' || transport !== state.data.transport)
-                            )
+                            filter((transport) => transport !== undefined),
+                            filter((transport) => state.node !== 'subscribed' || transport !== state.data.transport)
                         )
                     )
                 ),
@@ -370,7 +364,7 @@ export function startChainChangesMachine<TTransport extends SubscriptionTranspor
                                                   switchMap((machine) => poll$(lastPolled, machine))
                                               )
                                           ),
-                                          filter((poll): poll is Poll => poll !== undefined)
+                                          filter((poll) => poll !== undefined)
                                       )
                             )
                         )
@@ -415,7 +409,7 @@ export function startChainChangesMachine<TTransport extends SubscriptionTranspor
         switchMap((transport) =>
             transport === undefined ? EMPTY : subscriptionOn(transport).events$(false).pipe(catchError(() => EMPTY))
         ),
-        filter((event): event is Extract<SubscriptionEvent<TPush>, { kind: 'notification' }> => event.kind === 'notification'),
+        filter((event) => event.kind === 'notification'),
         map(({ result }) => result)
     );
 
@@ -554,10 +548,8 @@ export const gapsOf$ = (changes: ChainChanges): Observable<number> =>
                 next === 'pushed' ? { pushes: pushes + 1, state } : { pushes, state: next },
             { pushes: 0 }
         ),
-        filter(
-            (counted): counted is { pushes: number; state: ChainChangesState } =>
-                counted.state !== undefined && followed(counted.state.data)
-        ),
+        filter((counted) => counted.state !== undefined),
+        filter((counted) => followed(counted.state.data)),
         map(({ pushes, state }) => state.data.changes - pushes),
         distinctUntilChanged()
     );

@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import { type AddressInfo } from 'node:net';
 import { type RunningMachine } from '@yaw-rx/ystate';
+import { isNode, type RunningNode } from '@yaw-rx/ystate/selectors';
 import { BehaviorSubject, firstValueFrom, NEVER } from 'rxjs';
 import { ConnectionNotReadyError } from '../../rpc/connection/connectionNotReady.js';
 import {
@@ -110,7 +111,7 @@ const TIMINGS = { ...FAST_TIMINGS, healthCheckIntervalMs: 60_000, healthCheckTim
 /** A predicate on a connection's states: it was overwhelmed and is ready again. */
 const relievedAfterOverwhelmed = () => {
     let overwhelmed = false;
-    return ({ node }: { node: string }) => {
+    return ({ node }: RunningNode) => {
         if (node === 'overwhelmed') overwhelmed = true;
         return overwhelmed && node === 'ready';
     };
@@ -277,7 +278,7 @@ describe('Solana http (kit) against an endpoint that rate-limits', () => {
         const stranded = readSlot(testSubscriber()).catch((error: unknown) => error);
         const movedOn = await waitForState(
             http.connection,
-            ({ node, data }) => node === 'ready' && (data as { url: string }).url === backupUrl,
+            (state) => isNode('ready')(state) && state.data.url === backupUrl,
             15_000
         );
         expect(movedOn).toBeDefined();

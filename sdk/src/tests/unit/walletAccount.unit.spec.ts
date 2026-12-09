@@ -1,3 +1,4 @@
+import { type RunningNode } from '@yaw-rx/ystate/selectors';
 import { BrowserProvider, Network } from 'ethers';
 import { BehaviorSubject, NEVER, of } from 'rxjs';
 import { type EthereumTransports } from '../../rpc/connection/connections.js';
@@ -15,7 +16,6 @@ import {
     waitForNode,
     waitForState,
 } from '../testUtils.js';
-import { type GraphState } from '../../utils/machines.js';
 
 /** How the fake wallet answers `eth_requestAccounts`. */
 type ShareAnswer = 'accept' | 'decline' | 'alreadyPending' | 'never';
@@ -26,7 +26,7 @@ type ShareAnswer = 'accept' | 'decline' | 'alreadyPending' | 'never';
  * machine's node. `emit` fires one of its EIP-1193 events.
  */
 function createAccountWallet() {
-    const state$ = new BehaviorSubject<GraphState>({ node: 'ready', data: {} });
+    const state$ = new BehaviorSubject<RunningNode>({ node: 'ready', data: {} });
     const answers = { shared: [] as string[], answer: 'accept' as ShareAnswer };
     const listeners = new Map<string, Set<(value: unknown) => void>>();
     const walletProvider = {

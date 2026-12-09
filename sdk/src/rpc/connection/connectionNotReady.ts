@@ -1,4 +1,4 @@
-import { type GraphState } from '../../utils/machines.js';
+import { type RunningNode } from '@yaw-rx/ystate/selectors';
 
 /** A transport, by chain and kind. */
 export type TransportName =
@@ -18,7 +18,7 @@ export type TransportName =
  * (`notConfigured`).
  */
 export type TransportState =
-    | { transport: TransportName; state: GraphState; noResponse?: string }
+    | { transport: TransportName; state: RunningNode; noResponse?: string }
     | { transport: TransportName; notConfigured: true };
 
 /**

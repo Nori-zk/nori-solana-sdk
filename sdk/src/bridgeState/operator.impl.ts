@@ -1,3 +1,4 @@
+import { type RunningMachineSet } from '@yaw-rx/ystate';
 import {
     distinctUntilChanged,
     filter,
@@ -19,9 +20,9 @@ import {
 } from '../proofRequest/connectedRead.js';
 import { type ChainConnections } from '../rpc/connection/connections.js';
 import { type BridgeUpdate } from '../rpc/solana/bridgeUpdates.js';
-import { currentNode$, type StartedMachine } from '../utils/machines.js';
-import { OperatorGraph, type OperatorState } from './operator.js';
-import { type createRecentBridgeUpdatesMachine } from './recentBridgeUpdates.impl.js';
+import { currentNode$ } from '../utils/machines.js';
+import { OperatorGraph } from './operator.js';
+import { type RecentBridgeUpdatesGraph } from './recentBridgeUpdates.js';
 import { isNode, nodeDataOnEntry$ } from '@yaw-rx/ystate/selectors';
 
 /**
@@ -84,7 +85,7 @@ function operatorReadingOf(updates: BridgeUpdate[]): OperatorReading {
             return update.blockTime === null || previous === null ? null : (update.blockTime - previous) * 1000;
         })
         .slice(-LAGGING_MAX_SAMPLES);
-    const timed = samples.filter((sample): sample is number => sample !== null);
+    const timed = samples.filter((sample) => sample !== null);
     const meanMs = timed.length === 0 ? 0 : timed.reduce((sum, sample) => sum + sample, 0) / timed.length;
     const sdMs =
         timed.length < 2
@@ -163,9 +164,9 @@ const isLaggingNow = (reading: OperatorReading): boolean =>
  */
 export function createOperatorMachine(
     connections: ChainConnections,
-    recentBridgeUpdates: ReturnType<typeof createRecentBridgeUpdatesMachine>
+    recentBridgeUpdates: RunningMachineSet<typeof RecentBridgeUpdatesGraph.nodes, typeof RecentBridgeUpdatesGraph.edges>
 ) {
-    const started$ = new ReplaySubject<StartedMachine<OperatorState>>(1);
+    const started$ = new ReplaySubject<RunningMachineSet<typeof OperatorGraph.nodes, typeof OperatorGraph.edges>>(1);
     const state$ = currentNode$(started$);
 
     // The reading of the recent bridge updates, each time they change.

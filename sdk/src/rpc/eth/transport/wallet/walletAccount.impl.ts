@@ -1,12 +1,12 @@
+import { type RunningMachineSet } from '@yaw-rx/ystate';
 import { BrowserProvider } from 'ethers';
 import { distinctUntilChanged, filter, map, merge, ReplaySubject, skip, switchMap, throwError } from 'rxjs';
 import { type ChainConnections, walletEventsOf$ } from '../../../connection/connections.js';
 import { dueOn, type ReadRetryBackoff, startReadThroughConnectionsMachine } from '../../../connection/operations/readThroughConnections.impl.js';
-import { type StartedMachine } from '../../../../utils/machines.js';
 import { eip1193Event$ } from '../../eip1193.js';
 import { NoWalletConfiguredError } from '../../errors.js';
 import { ethRpcRead$ } from '../../ethRpcRead.js';
-import { WalletAccountGraph, type WalletAccountState } from './walletAccount.js';
+import { WalletAccountGraph } from './walletAccount.js';
 import { createWalletAccountShareMachine } from './walletAccountShare.impl.js';
 import { isNode } from '@yaw-rx/ystate/selectors';
 
@@ -30,7 +30,7 @@ export function createWalletAccountMachine(connections: ChainConnections, backof
         switchMap((events) => eip1193Event$(events, 'accountsChanged'))
     );
     // The read, once started: the permission prompt is offered while it shows no account.
-    const read$ = new ReplaySubject<StartedMachine<WalletAccountState>>(1);
+    const read$ = new ReplaySubject<RunningMachineSet<typeof WalletAccountGraph.nodes, typeof WalletAccountGraph.edges>>(1);
     const share = createWalletAccountShareMachine(connections, {
         accountsChanged$,
         noAccountShared$: read$.pipe(

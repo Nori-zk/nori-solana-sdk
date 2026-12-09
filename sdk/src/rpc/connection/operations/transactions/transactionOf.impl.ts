@@ -1,3 +1,4 @@
+import { type NodeData, type RunningMachineSet } from '@yaw-rx/ystate';
 import { filter, map, type Observable, ReplaySubject, Subject, take, withLatestFrom } from 'rxjs';
 import { type RpcConnection } from '../../../../proofRequest/connectedRead.js';
 
@@ -10,7 +11,7 @@ export class NotReadyToSendError extends Error {
 }
 
 /** What a transaction's gate is given: what sends it, and what it is made for. */
-export interface TransactionGateOptions<TMadeFor extends object> {
+export interface TransactionGateOptions<TMadeFor extends NodeData> {
     /** Whether what sends it (a wallet, or the chain's connection) is usable, as it changes. */
     usable$: Observable<boolean>;
     /** What a send request waits on while it is not usable. */
@@ -29,7 +30,7 @@ export interface TransactionGateOptions<TMadeFor extends object> {
  * @param options What sends it, what a send request waits on, and what it is made for.
  * @returns The gate's transitions, and `send()` and `dismiss()`, the requests they take.
  */
-export function transactionTransitions<TMadeFor extends object>(options: TransactionGateOptions<TMadeFor>) {
+export function transactionTransitions<TMadeFor extends NodeData>(options: TransactionGateOptions<TMadeFor>) {
     const { usable$, waitingOn, madeForOf } = options;
     const send$ = new Subject<void>();
     const dismiss$ = new Subject<void>();
@@ -72,7 +73,7 @@ export function transactionTransitions<TMadeFor extends object>(options: Transac
  *   - `receipt$`: the receipt machine following it, once it is `sent`.
  *   - `stop()`: stops the machine and its receipt machine.
  */
-export function withTransactionControls<TMachine extends { stop(): void }, TSent, TReceipt extends { stop(): void }>(
+export function withTransactionControls<TMachine extends RunningMachineSet, TSent, TReceipt extends RunningMachineSet>(
     machine: TMachine,
     requests: { send(): void; dismiss(): void },
     sent$: Observable<TSent>,

@@ -2,6 +2,8 @@ import { define, type StateUnion } from '@yaw-rx/ystate';
 import { readThroughConnectionsOf } from '../rpc/connection/operations/readThroughConnections.js';
 import type { ProofRequestHistoryEntry } from './fetchProofRequestHistory.js';
 
+const noView: ProofRequestHistoryEntry[] = [];
+
 /**
  * A submitting address's newest N proof requests, newest first, read through
  * the connections (`readThroughConnectionsOf`) and kept current: the read the
@@ -17,7 +19,7 @@ import type { ProofRequestHistoryEntry } from './fetchProofRequestHistory.js';
 export const NewestProofRequestsGraph = define(
     readThroughConnectionsOf({
         target: '',
-        view: [] as ProofRequestHistoryEntry[],
+        view: noView,
         oldestBlock: 0,
     })
 );

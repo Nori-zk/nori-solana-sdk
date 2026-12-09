@@ -14,7 +14,7 @@ import {
     takeUntil,
     takeWhile,
 } from 'rxjs';
-import { type GraphState } from '../../../utils/machines.js';
+import { type NodeData, type NodeName, type StateUnion } from '@yaw-rx/ystate';
 import { messageOf } from '../../../utils/messageOf.js';
 import { type ConnectionProbeMachine } from '../probe/connectionProbe.impl.js';
 import { isNode, runOnceOnEntry$ } from '@yaw-rx/ystate/selectors';
@@ -52,8 +52,11 @@ export const chainChanges$ = (chain$: ConnectionChain): Observable<ChainOn> => c
  * @param chain$ The connection's chain.
  * @returns Each change, per entry into `node`.
  */
-export const chainChangesIn$ = (state$: Observable<GraphState>, node: string, chain$: ConnectionChain): Observable<ChainOn> =>
-    runOnceOnEntry$(state$, node, () => chainChanges$(chain$));
+export const chainChangesIn$ = <TNodes extends Record<string, NodeData>>(
+    state$: Observable<StateUnion<TNodes>>,
+    node: NodeName<TNodes>,
+    chain$: ConnectionChain
+): Observable<ChainOn> => runOnceOnEntry$(state$, node, () => chainChanges$(chain$));
 
 /**
  * Whether a chain subject's value is the expected chain.
@@ -99,7 +102,7 @@ const askedChain$ = (ask: (url: string) => Observable<string>, url: string): Obs
  */
 export const chainOfRpcUrl$ = (
     url: string,
-    probe: Pick<ConnectionProbeMachine, 'state$'>,
+    probe: ConnectionProbeMachine,
     ask: (url: string) => Observable<string>
 ): Observable<ChainOn> =>
     probe.state$.pipe(

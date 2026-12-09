@@ -3,10 +3,13 @@ import { readThroughConnectionsOf } from '../rpc/connection/operations/readThrou
 import type { ProofRequestHistoryEntry } from './fetchProofRequestHistory.js';
 import type { ProofRequestHistoryCursor } from '../rpc/eth/proofRequestsByTarget.js';
 
+const noLoaded: ProofRequestHistoryEntry[] = [];
+const noCursor: ProofRequestHistoryCursor | undefined = undefined;
+
 const { nodes, edges } = readThroughConnectionsOf({
     target: '',
-    loaded: [] as ProofRequestHistoryEntry[],
-    cursor: undefined as ProofRequestHistoryCursor | undefined,
+    loaded: noLoaded,
+    cursor: noCursor,
 });
 
 /**
@@ -27,7 +30,7 @@ const { nodes, edges } = readThroughConnectionsOf({
 export const ProofRequestHistoryGraph = define({
     nodes: {
         ...nodes,
-        allLoaded: { target: '', loaded: [] as ProofRequestHistoryEntry[] },
+        allLoaded: { target: '', loaded: noLoaded },
     },
     edges: {
         ...edges,

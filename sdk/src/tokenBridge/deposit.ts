@@ -2,6 +2,8 @@ import { define, type StateUnion } from '@yaw-rx/ystate';
 import { NEVER, type Observable } from 'rxjs';
 import { type RpcConnection } from '../proofRequest/connectedRead.js';
 
+const noUnavailableRpcDependencies$: Observable<RpcConnection[]> = NEVER;
+
 /**
  * This graph says where one token deposit is, read from the chains alone,
  * from its mined lock on Ethereum to its recipient's mint on Solana. A token
@@ -33,7 +35,7 @@ export const DepositGraph = define({
         undetermined: {
             lockTransactionHash: '',
             recipient: '',
-            unavailableRpcDependencies$: NEVER as Observable<RpcConnection[]>,
+            unavailableRpcDependencies$: noUnavailableRpcDependencies$,
         },
         // Ethereum has not finalized the lock's block yet.
         waitingForEthFinality: { requestId: 0n, requestBlockNumber: 0n },

@@ -1,3 +1,5 @@
+import { type NodeData } from '@yaw-rx/ystate';
+
 /** The nodes a connection serves requests in: `ready`, and `overwhelmed` where a graph spreads `pacedOf`. */
 export const SERVING_NODES: readonly string[] = ['ready', 'overwhelmed'];
 
@@ -24,7 +26,7 @@ export const SERVING_NODES: readonly string[] = ['ready', 'overwhelmed'];
  * @param carried The data every live node carries besides its own.
  * @returns The nodes and edges.
  */
-export const connectionOf = <TCarried extends object>(carried: TCarried) => ({
+export const connectionOf = <TCarried extends NodeData>(carried: TCarried) => ({
     nodes: {
         connecting: { ...carried, failedChecks: 0 },
         ready: { ...carried, url: '', checkedAt: 0 },
@@ -62,7 +64,7 @@ export const connectionOf = <TCarried extends object>(carried: TCarried) => ({
  * @param carried The data every live node carries besides its own.
  * @returns The node and edges.
  */
-export const wrongNetworkOf = <TCarried extends object>(carried: TCarried) => ({
+export const wrongNetworkOf = <TCarried extends NodeData>(carried: TCarried) => ({
     nodes: {
         wrongNetwork: { ...carried, url: '', found: '', expected: '', failedChecks: 0 },
     },

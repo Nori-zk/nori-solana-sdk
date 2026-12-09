@@ -3,6 +3,8 @@ import { readThroughConnectionsOf } from '../rpc/connection/operations/readThrou
 import type { EnqueuedProofRequest } from '../rpc/eth/enqueuedProofRequests.js';
 import type { ProofQueueBatchSummary } from '../rpc/solana/proofQueueBatchSummaries.js';
 
+const noTarget: string | undefined = undefined;
+
 /** A committed batch in view, with the filtered contract's request ids in it when there is a filter. */
 export interface ShownProofQueueBatch extends ProofQueueBatchSummary {
     /** The filtered contract's request ids in this batch; `undefined` without a filter. */
@@ -51,7 +53,7 @@ export const EMPTY_PROOF_QUEUE_BATCHES_VIEW: ProofQueueBatchesView = {
  * address), is its starting data.
  */
 export const ProofQueueBatchesGraph = define(
-    readThroughConnectionsOf({ target: undefined as string | undefined, view: EMPTY_PROOF_QUEUE_BATCHES_VIEW })
+    readThroughConnectionsOf({ target: noTarget, view: EMPTY_PROOF_QUEUE_BATCHES_VIEW })
 );
 
 /** The live view's state: a node of the graph and its data. */

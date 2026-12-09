@@ -2,6 +2,8 @@ import { define, type StateUnion } from '@yaw-rx/ystate';
 import { readThroughConnectionsOf } from '../rpc/connection/operations/readThroughConnections.js';
 import { type SolanaAccount } from '../rpc/solana/account.js';
 
+const noAccount: SolanaAccount | undefined = undefined;
+
 /**
  * A Solana account, read through the Solana connection
  * (`readThroughConnectionsOf`): read at once, then again each time it
@@ -11,7 +13,7 @@ import { type SolanaAccount } from '../rpc/solana/account.js';
 export const SolanaAccountGraph = define(
     readThroughConnectionsOf({
         address: '',
-        account: undefined as SolanaAccount | undefined,
+        account: noAccount,
     })
 );
 

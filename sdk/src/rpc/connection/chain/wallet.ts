@@ -7,7 +7,7 @@ export interface WalletChainSources {
     /** The wallet of each attempt to connect, as each starts. */
     attempt$: Observable<{ uuid: string; rdns: string }>;
     /** The wallet connection's running probe, once it exists. */
-    probe$: Observable<Pick<ConnectionProbeMachine, 'state$'>>;
+    probe$: Observable<ConnectionProbeMachine>;
     /** A wallet's `eth_chainId`, once. */
     ask: (uuid: string) => Observable<string>;
     /** Each chain a wallet's `chainChanged` names, in decimal. */

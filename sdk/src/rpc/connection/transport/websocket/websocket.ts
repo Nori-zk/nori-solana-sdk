@@ -1,3 +1,4 @@
+import { type RunningNode } from '@yaw-rx/ystate/selectors';
 import {
     buffer,
     catchError,
@@ -35,7 +36,6 @@ import {
     webSocket,
     type WebSocketSubjectConfig,
 } from 'rxjs/webSocket';
-import { type GraphState } from '../../../../utils/machines.js';
 import { type ChannelClose, type ConnectionChannel, type ReceivedMessage, type SentMessage } from './channel.js';
 import { SERVING_NODES } from '../../connection.js';
 import { type TransportFailure, transportFailureOfClose } from '../../probe/check.js';
@@ -86,8 +86,8 @@ export interface ReconnectingWebSocketConfig<T>
  * @param urls The endpoint's addresses.
  * @returns The address.
  */
-const urlOfAttempt = ({ data }: GraphState, urls: readonly string[]): string => {
-    const { url, failedChecks } = data as { url?: unknown; failedChecks?: unknown };
+const urlOfAttempt = ({ data }: RunningNode, urls: readonly string[]): string => {
+    const { url, failedChecks } = data;
     if (typeof url === 'string') return url;
     return urls[(typeof failedChecks === 'number' ? failedChecks : 0) % urls.length];
 };
@@ -247,7 +247,7 @@ export class ReconnectingWebSocketSubject<T> extends Subject<T> {
      * @param config The socket's configuration, the heartbeat and the timings.
      * @param connection$ The connection machine's states, from `currentNode$`.
      */
-    constructor(config: ReconnectingWebSocketConfig<T>, connection$: Observable<GraphState>) {
+    constructor(config: ReconnectingWebSocketConfig<T>, connection$: Observable<RunningNode>) {
         super();
         const urls = config.urls ?? [config.url];
 
@@ -269,7 +269,7 @@ export class ReconnectingWebSocketSubject<T> extends Subject<T> {
         );
         this.held$ = held;
         this.url$ = held.pipe(
-            filter((socket): socket is HeldSocket<T> => socket !== undefined),
+            filter((socket) => socket !== undefined),
             map((socket) => socket.url),
             startWith(urls[0]),
             distinctUntilChanged(),
@@ -303,7 +303,7 @@ export class ReconnectingWebSocketSubject<T> extends Subject<T> {
 
         this.transportFailures$ = closes$.pipe(
             map(transportFailureOfClose),
-            filter((failure): failure is TransportFailure => failure !== undefined)
+            filter((failure) => failure !== undefined)
         );
         this.reconnectRequested$ = this.reconnect.pipe(
             withLatestFrom(this.url$),
@@ -348,7 +348,7 @@ export class ReconnectingWebSocketSubject<T> extends Subject<T> {
             filter((serves) => serves),
             withLatestFrom(openSocketNumber$),
             map(([, number]) => number),
-            filter((number): number is number => number !== undefined)
+            filter((number) => number !== undefined)
         );
 
         this.holding = held.connect();

@@ -1,4 +1,4 @@
-import { type ResolveNodeData, type RunningMachine } from '@yaw-rx/ystate';
+import { type ResolveNodeData, type RunningMachine, type RunningMachineSet } from '@yaw-rx/ystate';
 import {
     type CallExceptionError,
     dataLength,
@@ -11,12 +11,12 @@ import {
 import { catchError, defer, filter, map, type Observable, of, race, ReplaySubject, switchMap, take } from 'rxjs';
 import { checkTransportSupport } from '../../../../proofRequest/connectedRead.js';
 import { type ChainConnections } from '../../connections.js';
-import { type StartedMachine, currentNode$ } from '../../../../utils/machines.js';
+import { currentNode$ } from '../../../../utils/machines.js';
 import { messageOf } from '../../../../utils/messageOf.js';
 import { type ApiMethodTransportSupport } from '../../apiMethodTransportSupport.js';
 import { ethereumCallsUsable$, forCalls$, transportUsable$ } from '../../connections.js';
 import { type RequestResult } from '../../transport/http/grants.js';
-import { TransactionGraph, type TransactionState, type TransactionToSend } from './transaction.js';
+import { TransactionGraph, type TransactionToSend } from './transaction.js';
 import { transactionTransitions, withTransactionControls } from './transactionOf.impl.js';
 import { createTransactionReceiptMachine, type TransactionReceiptMachineOptions } from './transactionReceipt.impl.js';
 import { isNode, runOnceOnEntry$ } from '@yaw-rx/ystate/selectors';
@@ -61,7 +61,7 @@ type MadeFor = { transaction: TransactionToSend };
  * @param machine The running transaction machine.
  * @returns The sent transaction, once it is sent.
  */
-const sent$ = (machine: StartedMachine<TransactionState>): Observable<SentTransaction> =>
+const sent$ = (machine: RunningMachineSet<typeof TransactionGraph.nodes, typeof TransactionGraph.edges>): Observable<SentTransaction> =>
     machine.state$.pipe(
         filter(isNode('sent')),
         map(({ data }) => data)
@@ -73,7 +73,7 @@ const sent$ = (machine: StartedMachine<TransactionState>): Observable<SentTransa
  * @param result How the send came back.
  * @returns `true` when it was sent.
  */
-const isSent = (result: SendResult): result is { answered: TransactionResponse } => 'answered' in result;
+const isSent = (result: SendResult) => 'answered' in result;
 
 /**
  * Whether the signer or the user declined to sign.
@@ -191,7 +191,7 @@ export function createSignerTransactionMachine(
         waitingOn: ['ethereum'],
         madeForOf: ({ transaction }) => ({ transaction }),
     });
-    const started$ = new ReplaySubject<StartedMachine<TransactionState>>(1);
+    const started$ = new ReplaySubject<RunningMachineSet<typeof TransactionGraph.nodes, typeof TransactionGraph.edges>>(1);
     const running$ = new ReplaySubject<RunningMachine>(1);
     // One send per entry into `sending`, the signer on this machine's provider, so it takes this machine's turns.
     const sendResult$ = runOnceOnEntry$(
@@ -275,7 +275,7 @@ export function createWalletTransactionMachine(
         waitingOn: ['ethereum.wallet'],
         madeForOf: ({ transaction }) => ({ transaction }),
     });
-    const started$ = new ReplaySubject<StartedMachine<TransactionState>>(1);
+    const started$ = new ReplaySubject<RunningMachineSet<typeof TransactionGraph.nodes, typeof TransactionGraph.edges>>(1);
     const running$ = new ReplaySubject<RunningMachine>(1);
     // One request to the wallet per entry into `sending`, on this machine's turns.
     const sendResult$ = runOnceOnEntry$(

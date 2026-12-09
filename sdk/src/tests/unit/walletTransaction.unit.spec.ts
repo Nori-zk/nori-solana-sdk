@@ -56,7 +56,7 @@ async function setUp(walletNode: string, ...answers: (() => Promise<FakeSentTran
 
 /** The nodes a machine is in while watched for 50 ms. */
 const nodesDuring = async (machine: Parameters<typeof statesDuring>[0]) =>
-    new Set((await statesDuring(machine, 50)).map((state) => (state as { node: string }).node));
+    new Set((await statesDuring(machine, 50)).map(({ node }) => node));
 
 describe('Ethereum transaction through the user\'s wallet', () => {
     test('waits in ready for a send request, then asks the wallet and ends sent; its receipt machine follows it until it is confirmed', async () => {

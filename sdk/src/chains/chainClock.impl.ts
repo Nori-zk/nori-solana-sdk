@@ -1,3 +1,4 @@
+import { type RunningMachineSet } from '@yaw-rx/ystate';
 import {
     defer,
     distinctUntilChanged,
@@ -28,7 +29,7 @@ import {
     type ReadRetryBackoff,
     startReadThroughConnectionsMachine,
 } from '../rpc/connection/operations/readThroughConnections.impl.js';
-import { currentNode$, type StartedMachine } from '../utils/machines.js';
+import { currentNode$ } from '../utils/machines.js';
 import {
     type ChainClockFittedSample,
     ChainClockGraph,
@@ -36,7 +37,6 @@ import {
     type ChainClockSampleState,
     type ChainClockState,
 } from './chainClock.js';
-import { type RunningMachine } from '@yaw-rx/ystate';
 import { isNode, nodeDataOnEntry$ } from '@yaw-rx/ystate/selectors';
 import { heldAcrossTransitions, untilStopped } from '@yaw-rx/ystate/operators';
 
@@ -338,10 +338,10 @@ export function positionReachedAt(estimate: ChainClockEstimate, now: number): nu
  * @param clock The chain's clock.
  * @returns The slot or block, once.
  */
-export function positionReached$(clock: StartedMachine<ChainClockState>): Observable<number> {
+export function positionReached$(clock: ChainClock): Observable<number> {
     return clock.state$.pipe(
         map((state) => positionReachedAt(estimateOf(state.data), Date.now())),
-        filter((position): position is number => position !== undefined),
+        filter((position) => position !== undefined),
         take(1)
     );
 }
@@ -502,7 +502,7 @@ export interface ChainClockOptions {
 export function startChainClockMachine(connections: ChainConnections, options: ChainClockOptions) {
     const { needs, transportSupport, readPosition, backoff } = options;
     checkTransportSupport(connections, 'calls', needs, transportSupport);
-    const started$ = new ReplaySubject<StartedMachine<ChainClockState>>(1);
+    const started$ = new ReplaySubject<RunningMachineSet<typeof ChainClockGraph.nodes, typeof ChainClockGraph.edges>>(1);
     const state$ = currentNode$(started$);
 
     // One sample per sample landed: due when the estimate it landed on says, and kept, with its own waits and
@@ -547,7 +547,7 @@ export function startChainClockMachine(connections: ChainConnections, options: C
         map(([{ data: { position, sentAt, receivedAt } }, state]) =>
             position === undefined ? undefined : estimateAfterSample(estimateOf(state.data), { position, sentAt, receivedAt })
         ),
-        filter((estimate): estimate is ChainClockEstimate => estimate !== undefined)
+        filter((estimate) => estimate !== undefined)
     );
     // The connection back, with the clock waiting for it, and whether the estimate it kept has a rate.
     const restored$ = sampleEvent$.pipe(
@@ -637,9 +637,7 @@ export interface ChainPositionEstimate {
  * @param clock The chain's clock.
  * @returns The estimate, at each slot or block.
  */
-export function chainPositionEstimateOf$(
-    clock: StartedMachine<ChainClockState> & Pick<RunningMachine, 'status$'>
-): Observable<ChainPositionEstimate> {
+export function chainPositionEstimateOf$(clock: ChainClock): Observable<ChainPositionEstimate> {
     return clock.state$.pipe(
         switchMap((state) => {
             const estimate = estimateOf(state.data);

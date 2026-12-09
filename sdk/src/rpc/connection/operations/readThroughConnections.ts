@@ -1,4 +1,7 @@
-import { define, type StateUnion } from '@yaw-rx/ystate';
+import { define, type NodeData, type StateUnion } from '@yaw-rx/ystate';
+
+const noWaitingOn: string[] = [];
+const noValue: unknown = undefined;
 
 /**
  * A value read through the connections and kept current: read for the
@@ -31,13 +34,13 @@ import { define, type StateUnion } from '@yaw-rx/ystate';
  * @param data The data the reading graph's nodes hold, as its defaults.
  * @returns The nodes and edges.
  */
-export const readThroughConnectionsOf = <TData extends object>(data: TData) => ({
+export const readThroughConnectionsOf = <TData extends NodeData>(data: TData) => ({
     nodes: {
         loading: { ...data, failedReads: 0 },
         current: { ...data },
         refreshing: { ...data, failedReads: 0 },
-        waitingForConnectionWhileLoading: { ...data, failedReads: 0, waitingOn: [] as string[] },
-        waitingForConnectionWhileRefreshing: { ...data, failedReads: 0, waitingOn: [] as string[] },
+        waitingForConnectionWhileLoading: { ...data, failedReads: 0, waitingOn: noWaitingOn },
+        waitingForConnectionWhileRefreshing: { ...data, failedReads: 0, waitingOn: noWaitingOn },
         failedWhileLoading: { ...data, failedReads: 0, error: '' },
         failedWhileRefreshing: { ...data, failedReads: 0, error: '' },
     },
@@ -97,7 +100,7 @@ export const readThroughConnectionsOf = <TData extends object>(data: TData) => (
 });
 
 /** The value read through the connections and kept current, alone: its data is `value`. */
-export const ReadThroughConnectionsGraph = define(readThroughConnectionsOf({ value: undefined as unknown }));
+export const ReadThroughConnectionsGraph = define(readThroughConnectionsOf({ value: noValue }));
 
 /** The graph's states: a node and its data. */
 export type ReadThroughConnectionsState = StateUnion<typeof ReadThroughConnectionsGraph.nodes>;

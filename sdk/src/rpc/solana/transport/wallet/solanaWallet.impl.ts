@@ -1,3 +1,4 @@
+import { type RunningMachineSet } from '@yaw-rx/ystate';
 import { runOnceOnEntry$ } from '@yaw-rx/ystate/selectors';
 import { address, getTransactionEncoder, signatureBytes, type TransactionSendingSigner } from '@solana/kit';
 import {
@@ -19,11 +20,11 @@ import {
     timer,
 } from 'rxjs';
 import { messageOf } from '../../../../utils/messageOf.js';
-import { currentNode$, type StartedMachine } from '../../../../utils/machines.js';
+import { currentNode$ } from '../../../../utils/machines.js';
 import { type RequestResult } from '../../../connection/transport/http/grants.js';
 import { requestErrorCode, USER_REJECTED_REQUEST } from '../../../eth/eip1193.js';
 import { browserWindow } from '../../../eth/transport/wallet/ethereumWallet.impl.js';
-import { SolanaWalletGraph, type SolanaWalletInfo, type SolanaWalletState } from './solanaWallet.js';
+import { SolanaWalletGraph, type SolanaWalletInfo } from './solanaWallet.js';
 
 /** An account a wallet shares (Wallet Standard `WalletAccount`). */
 export interface StandardWalletAccount {
@@ -187,7 +188,7 @@ export function solanaWallet(options: SolanaWalletOptions) {
     const connect$ = new Subject<void>();
     const disconnect$ = new Subject<void>();
     const close$ = new Subject<void>();
-    const started$ = new ReplaySubject<StartedMachine<SolanaWalletState>>(1);
+    const started$ = new ReplaySubject<RunningMachineSet<typeof SolanaWalletGraph.nodes, typeof SolanaWalletGraph.edges>>(1);
     const state$ = currentNode$(started$);
 
     // Every wallet that has registered itself, by name, and each one as it does.
@@ -206,10 +207,10 @@ export function solanaWallet(options: SolanaWalletOptions) {
     // The chosen wallet, from the wallet the machine carries.
     const chosen$ = state$.pipe(
         map(({ data }) => ('wallet' in data ? data.wallet.name : undefined)),
-        filter((name): name is string => name !== undefined),
+        filter((name) => name !== undefined),
         distinctUntilChanged(),
         map((name) => wallets.get(name)),
-        filter((wallet): wallet is StandardWallet => wallet !== undefined),
+        filter((wallet) => wallet !== undefined),
         share({ connector: () => new ReplaySubject(1), resetOnRefCountZero: false })
     );
     // The chosen wallet's changes, shared by the edges that follow them.
@@ -301,7 +302,7 @@ export function solanaWallet(options: SolanaWalletOptions) {
             $: () =>
                 chooseWallet$.pipe(
                     map((name) => wallets.get(name)),
-                    filter((wallet): wallet is StandardWallet => wallet !== undefined),
+                    filter((wallet) => wallet !== undefined),
                     map(infoOf)
                 ),
             next: (wallet) => ({ wallet }),
@@ -311,7 +312,7 @@ export function solanaWallet(options: SolanaWalletOptions) {
             $: () =>
                 supported$.pipe(
                     map(({ accounts }) => accountOn(accounts)),
-                    filter((account): account is StandardWalletAccount => account !== undefined)
+                    filter((account) => account !== undefined)
                 ),
             next: (account, _dest, { wallet }) => ({ wallet, account: account.address }),
         },
@@ -325,7 +326,7 @@ export function solanaWallet(options: SolanaWalletOptions) {
             $: () =>
                 connectingResult$.pipe(
                     map(({ standard }) => unsupportedReason(standard)),
-                    filter((reason): reason is string => reason !== undefined)
+                    filter((reason) => reason !== undefined)
                 ),
             next: (reason, _dest, { wallet }) => ({ wallet, reason }),
         },
@@ -342,7 +343,7 @@ export function solanaWallet(options: SolanaWalletOptions) {
             $: () =>
                 connectResult$.pipe(
                     map((result) => ('answered' in result ? accountOn(result.answered) : undefined)),
-                    filter((account): account is StandardWalletAccount => account !== undefined)
+                    filter((account) => account !== undefined)
                 ),
             next: (account, _dest, { wallet }) => ({ wallet, account: account.address }),
         },
@@ -370,7 +371,7 @@ export function solanaWallet(options: SolanaWalletOptions) {
             $: () =>
                 change$.pipe(
                     map(({ accounts }) => (accounts === undefined ? undefined : accountOn(accounts))),
-                    filter((account): account is StandardWalletAccount => account !== undefined)
+                    filter((account) => account !== undefined)
                 ),
             next: (account, _dest, source) => ({ wallet: source.wallet, account: account.address }),
         },

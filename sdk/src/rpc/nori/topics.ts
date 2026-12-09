@@ -5,7 +5,7 @@ import {
     type WebSocketServiceTopicSubscriptionMessage,
 } from '@nori-zk/pts-types';
 import { catchError, EMPTY, filter, map, type Observable, share, shareReplay, switchMap, throwError } from 'rxjs';
-import { type SeatedSubscriptionEvent, SeatPoolReleasedError } from '../connection/transport/websocket/seatPool.js';
+import { SeatPoolReleasedError } from '../connection/transport/websocket/seatPool.js';
 import { type NoriTopic, type NoriWebsocket } from './noriWebsocket.js';
 
 /** Each Nori websocket's topic streams, one per topic, so listeners share one server subscription. */
@@ -50,10 +50,7 @@ const getTopic$ = (nori: NoriWebsocket, topic: NoriTopic) => {
                         .topic$<WebSocketServiceTopicSubscriptionMessage>(topic, 'only')
                         .pipe(catchError((error: unknown) => (error instanceof SeatPoolReleasedError ? EMPTY : throwError(() => error))))
                 ),
-                filter(
-                    (event): event is Extract<SeatedSubscriptionEvent<WebSocketServiceTopicSubscriptionMessage>, { kind: 'received' }> =>
-                        event.kind === 'received'
-                ),
+                filter((event) => event.kind === 'received'),
                 map(({ event }) => event)
             )
             .pipe(TOPICS_WITH_CURRENT_VALUE.has(topic) ? shareReplay({ bufferSize: 1, refCount: true }) : share());
@@ -118,12 +115,7 @@ export const bridgeStateTopic$ = (nori: NoriWebsocket) =>
  */
 export const bridgeTimingsTopic$ = (nori: NoriWebsocket) =>
     getTopic$(nori,'timings.notices.transition').pipe(
-        filter(
-            (message): message is Extract<
-                WebSocketServiceTopicSubscriptionMessage,
-                { topic: 'timings.notices.transition' }
-            > => message.topic === 'timings.notices.transition'
-        ),
+        filter((message) => message.topic === 'timings.notices.transition'),
         shareReplay({ bufferSize: 1, refCount: true })
     );
 

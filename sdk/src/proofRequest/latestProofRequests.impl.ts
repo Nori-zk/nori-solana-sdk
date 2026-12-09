@@ -1,4 +1,4 @@
-import { type ResolveNodeData } from '@yaw-rx/ystate';
+import { type ResolveNodeData, type RunningMachineSet } from '@yaw-rx/ystate';
 import {
     concat,
     defaultIfEmpty,
@@ -36,7 +36,6 @@ import {
     startReadThroughConnectionsMachine,
 } from '../rpc/connection/operations/readThroughConnections.impl.js';
 import { positionReached$ } from '../chains/chainClock.impl.js';
-import { type StartedMachine } from '../utils/machines.js';
 import { LatestProofRequestsGraph } from './latestProofRequests.js';
 import { NewestProofRequestsGraph, type NewestProofRequestsState } from './newestProofRequests.js';
 import { isNode } from '@yaw-rx/ystate/selectors';
@@ -113,7 +112,7 @@ export function createLatestProofRequestsMachine(
     const retry$ = new Subject<void>();
     const stop$ = new Subject<void>();
     // The read machine the view follows: the first, then each one a reorg starts.
-    const readMachine$ = new ReplaySubject<StartedMachine<NewestProofRequestsState>>(1);
+    const readMachine$ = new ReplaySubject<RunningMachineSet<typeof NewestProofRequestsGraph.nodes, typeof NewestProofRequestsGraph.edges>>(1);
 
     // The newest block the node is known to have, on Ethereum's clock, once it has a sample.
     const ethereumBlock$ = connections.ethereum.clock$.pipe(
@@ -239,7 +238,7 @@ export function createLatestProofRequestsMachine(
             $: () =>
                 followed$.pipe(
                     map(({ requestsMissingFrom }) => requestsMissingFrom),
-                    filter((onScreen): onScreen is NewestRequests => onScreen !== undefined)
+                    filter((onScreen) => onScreen !== undefined)
                 ),
             next: (onScreen: NewestRequests) => ({ ...onScreen, failedReads: 0 }),
         },

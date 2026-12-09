@@ -1,6 +1,6 @@
 import { address, getBase64Decoder, type Address } from '@solana/kit';
-import { type RunningMachine } from '@yaw-rx/ystate';
-import { isNode } from '@yaw-rx/ystate/selectors';
+import { type RunningMachine, type RunningMachineSet } from '@yaw-rx/ystate';
+import { type RunningNode } from '@yaw-rx/ystate/selectors';
 import {
     getAddress,
     type JsonRpcProvider,
@@ -10,7 +10,6 @@ import {
     type TransactionRequest,
     zeroPadValue,
 } from 'ethers';
-import { type GraphState } from '../utils/machines.js';
 import {
     BehaviorSubject,
     defer,
@@ -29,11 +28,14 @@ import {
     throwError,
     timeout,
     timer,
-    toArray,
-} from 'rxjs';
+    toArray, type ObservedValueOf } from 'rxjs';
 import { NoriProofRequestQueue__factory } from '@nori-zk/ethereum-solana-bridge';
 import type { EthereumProvider } from '@nori-zk/ethereum-solana-bridge/iso-provider';
-import { getNoriSolTokenBridgeEncoder } from '../program/accounts/noriSolTokenBridge.js';
+import {
+    getNoriSolTokenBridgeEncoder,
+    NORI_SOL_TOKEN_BRIDGE_DISCRIMINATOR,
+    type NoriSolTokenBridge,
+} from '../program/accounts/noriSolTokenBridge.js';
 import { getProofRequestRootEntryEncoder } from '../program/accounts/proofRequestRootEntry.js';
 import { TOKEN_PROGRAM_ADDRESS } from '../program/programs/token.js';
 import { type ChainConnections } from '../rpc/connection/connections.js';
@@ -88,20 +90,30 @@ export function testSubscriber(): RunningMachine {
  * @param timeoutMs How long to wait.
  * @returns The machine's state in `node`, typed by its graph.
  */
-export function waitForNode<TState extends { node: string }, TNode extends TState['node']>(
-    machine: { state$: Observable<TState> },
-    node: TNode,
-    timeoutMs = 30_000
-): Promise<Extract<TState, { node: TNode }>> {
+export function waitForNode<TMachine extends RunningMachineSet, TName extends ObservedValueOf<TMachine['state$']>['node']>(
+    machine: TMachine,
+    node: TName,
+    timeoutMs?: number
+): Promise<Extract<ObservedValueOf<TMachine['state$']>, { node: TName }>>;
+export function waitForNode(machine: RunningMachine, node: string, timeoutMs = 30_000): Promise<RunningNode> {
     return firstValueFrom(
         machine.state$.pipe(
-            filter(isNode(node)),
+            filter((state) => state.node === node),
             timeout({
                 first: timeoutMs,
                 with: () => throwError(() => new Error(`Was not in ${node} within ${timeoutMs}ms.`)),
             })
         )
     );
+}
+
+/**
+ * Checks that a running machine is stopped.
+ *
+ * @param machine The running machine.
+ */
+export async function expectMachineStopped(machine: RunningMachine): Promise<void> {
+    expect(await firstValueFrom(machine.status$)).toBe('stopped');
 }
 
 /**
@@ -112,11 +124,12 @@ export function waitForNode<TState extends { node: string }, TNode extends TStat
  * @param timeoutMs How long to wait.
  * @returns The first state that matches.
  */
-export function waitForState<TState>(
-    machine: { state$: Observable<TState> },
-    matches: (state: TState) => boolean,
-    timeoutMs = 30_000
-): Promise<TState> {
+export function waitForState<TMachine extends RunningMachineSet>(
+    machine: TMachine,
+    matches: (state: ObservedValueOf<TMachine['state$']>) => boolean,
+    timeoutMs?: number
+): Promise<ObservedValueOf<TMachine['state$']>>;
+export function waitForState(machine: RunningMachine, matches: (state: RunningNode) => boolean, timeoutMs = 30_000): Promise<RunningNode> {
     return firstValueFrom(
         machine.state$.pipe(
             filter(matches),
@@ -137,12 +150,22 @@ export function waitForState<TState>(
  * @param timeoutMs How long the moves may take.
  * @returns The nodes it moved to, in order, once it reaches `until`.
  */
-export function nodesUntil<TState extends { node: string }>(
-    machine: { state$: Observable<TState> },
-    until: TState['node'] | ((state: TState) => boolean),
+export function nodesUntil<TMachine extends RunningMachineSet, TName extends ObservedValueOf<TMachine['state$']>['node']>(
+    machine: TMachine,
+    until: TName,
+    timeoutMs?: number
+): Promise<string[]>;
+export function nodesUntil<TMachine extends RunningMachineSet>(
+    machine: TMachine,
+    until: (state: ObservedValueOf<TMachine['state$']>) => boolean,
+    timeoutMs?: number
+): Promise<string[]>;
+export function nodesUntil(
+    machine: RunningMachine,
+    until: string | ((state: RunningNode) => boolean),
     timeoutMs = 30_000
 ): Promise<string[]> {
-    const reached = typeof until === 'string' ? (state: TState) => state.node === until : until;
+    const reached = typeof until === 'string' ? (state: RunningNode) => state.node === until : until;
     return firstValueFrom(
         machine.state$.pipe(
             skip(1),
@@ -161,7 +184,8 @@ export function nodesUntil<TState extends { node: string }>(
  * @param ms How long to watch it.
  * @returns Its states, in order, once the time is up.
  */
-export function statesDuring<TState>(machine: { state$: Observable<TState> }, ms: number): Promise<TState[]> {
+export function statesDuring<TMachine extends RunningMachineSet>(machine: TMachine, ms: number): Promise<ObservedValueOf<TMachine['state$']>[]>;
+export function statesDuring(machine: RunningMachine, ms: number): Promise<RunningNode[]> {
     return firstValueFrom(machine.state$.pipe(takeUntil(timer(ms)), toArray()));
 }
 
@@ -378,6 +402,37 @@ export function createContiguousBatches(
 }
 
 /**
+ * The bridge program's state account as the program holds it, at
+ * `latestHead`, with its queue at `queueCursor` and `proofQueueBatchCount`
+ * batches committed. Every other field is zero, with no vkey and no handover
+ * pending.
+ *
+ * @param latestHead The latest head proved.
+ * @param queueCursor The queue cursor.
+ * @param proofQueueBatchCount The batches committed.
+ * @returns The state account.
+ */
+export function createNoriSolTokenBridge(latestHead: bigint, queueCursor: bigint, proofQueueBatchCount: bigint): NoriSolTokenBridge {
+    return {
+        discriminator: NORI_SOL_TOKEN_BRIDGE_DISCRIMINATOR,
+        authority: TOKEN_PROGRAM_ADDRESS,
+        verifiedStateRoot: new Uint8Array(32),
+        latestHead,
+        noriBridgeVk: new Uint8Array(32),
+        latestHeliosStoreInputHash: new Uint8Array(32),
+        ethProofQueueAddress: new Uint8Array(20),
+        ethTokenBridgeAddress: new Uint8Array(20),
+        queueCursor,
+        proofQueueBatchCount,
+        pendingNoriBridgeVk: new Uint8Array(32),
+        pendingVkActivationTs: 0n,
+        // The default address: no handover pending.
+        pendingAuthority: address('11111111111111111111111111111111'),
+        reserved: new Uint8Array(128),
+    };
+}
+
+/**
  * A Solana RPC serving the bridge state and its proof queue batches as the
  * bridge program owns them, its finalized slot, the program's newest
  * transaction, and the expected genesis hash, which is what the connection's
@@ -425,22 +480,9 @@ export async function createFakeSolanaRpc(
         accounts.set(
             statePda,
             new Uint8Array(
-                getNoriSolTokenBridgeEncoder().encode({
-                    authority: TOKEN_PROGRAM_ADDRESS,
-                    verifiedStateRoot: new Uint8Array(32),
-                    latestHead: 0n,
-                    noriBridgeVk: new Uint8Array(32),
-                    latestHeliosStoreInputHash: new Uint8Array(32),
-                    ethProofQueueAddress: new Uint8Array(20),
-                    ethTokenBridgeAddress: new Uint8Array(20),
-                    queueCursor: batches.at(-1)?.outputQueueCursor ?? 0n,
-                    proofQueueBatchCount: BigInt(batches.length),
-                    pendingNoriBridgeVk: new Uint8Array(32),
-                    pendingVkActivationTs: 0n,
-                    // The default address: no handover pending.
-                    pendingAuthority: address('11111111111111111111111111111111'),
-                    reserved: new Uint8Array(128),
-                })
+                getNoriSolTokenBridgeEncoder().encode(
+                    createNoriSolTokenBridge(0n, batches.at(-1)?.outputQueueCursor ?? 0n, BigInt(batches.length))
+                )
             )
         );
         state.slot++;
@@ -662,7 +704,7 @@ export function createFakeWallet(
     sendTransaction: (transaction: TransactionRequest) => Promise<FakeSentTransaction> = () =>
         Promise.reject(new Error('The fake wallet sends nothing.'))
 ) {
-    const state$ = new BehaviorSubject<GraphState>({ node, data: {} });
+    const state$ = new BehaviorSubject<RunningNode>({ node, data: {} });
     const signer = { address: TARGET_A, sendTransaction } as unknown as JsonRpcSigner;
     const wallet = {
         connection: { state$ },

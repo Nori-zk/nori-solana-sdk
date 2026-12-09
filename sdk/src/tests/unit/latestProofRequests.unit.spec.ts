@@ -8,6 +8,7 @@ import {
     createFakeEthereumProvider,
     createFakeSolanaRpc,
     createTestConnections,
+    expectMachineStopped,
     FAST_TIMINGS,
     QUEUE_ADDRESS,
     waitForNode,
@@ -182,6 +183,6 @@ describe('latest proof requests machine', () => {
         await currentWith(latestProofRequests, '38:batch9,36:batch9');
         latestProofRequests.stop();
         close();
-        expect(await firstValueFrom(latestProofRequests.status$)).toBe('stopped');
+        await expectMachineStopped(latestProofRequests);
     });
 });

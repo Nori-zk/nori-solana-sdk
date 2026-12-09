@@ -1,13 +1,13 @@
-import { type RunningMachine } from '@yaw-rx/ystate';
+import { type RunningMachine, type RunningMachineSet } from '@yaw-rx/ystate';
 import { nodeOnEntry$, runOnceOnEntry$ } from '@yaw-rx/ystate/selectors';
 import { catchError, defer, filter, map, NEVER, type Observable, of, ReplaySubject, Subject, switchMap, take, withLatestFrom } from 'rxjs';
 import { type ChainConnections, walletProviderOf$ } from '../../../connection/connections.js';
 import { SERVING_NODES } from '../../../connection/connection.js';
 import { type RequestResult } from '../../../connection/transport/http/grants.js';
-import { type StartedMachine, currentNode$ } from '../../../../utils/machines.js';
+import { currentNode$ } from '../../../../utils/machines.js';
 import { messageOf } from '../../../../utils/messageOf.js';
 import { requestErrorCode, USER_REJECTED_REQUEST } from '../../eip1193.js';
-import { WalletAccountShareGraph, type WalletAccountShareState } from './walletAccountShare.js';
+import { WalletAccountShareGraph } from './walletAccountShare.js';
 
 /** How one ask to share an account came back: the wallet's answer, or what it failed with. */
 type ShareResult = RequestResult<unknown>;
@@ -46,7 +46,7 @@ export function createWalletAccountShareMachine(connections: ChainConnections, s
     const walletLeftReady$ = (connections.ethereum.wallet.connection?.state$ ?? NEVER).pipe(
         filter(({ node }) => !SERVING_NODES.includes(node))
     );
-    const started$ = new ReplaySubject<StartedMachine<WalletAccountShareState>>(1);
+    const started$ = new ReplaySubject<RunningMachineSet<typeof WalletAccountShareGraph.nodes, typeof WalletAccountShareGraph.edges>>(1);
     const running$ = new ReplaySubject<RunningMachine>(1);
     const state$ = currentNode$(started$);
 

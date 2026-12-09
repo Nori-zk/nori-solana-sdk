@@ -2,6 +2,9 @@ import { define, type StateUnion } from '@yaw-rx/ystate';
 import { type EthereumTransactionReceipt } from '../../../eth/transactionReceipt.js';
 import { readThroughConnectionsOf } from '../readThroughConnections.js';
 
+const noNonce: number | undefined = undefined;
+const noReceipt: EthereumTransactionReceipt | undefined = undefined;
+
 /**
  * An Ethereum transaction followed by its hash, read through the Ethereum
  * connection (`readThroughConnectionsOf`): read at once, then again on each
@@ -14,8 +17,8 @@ export const TransactionFollowGraph = define(
     readThroughConnectionsOf({
         transactionHash: '',
         from: '',
-        nonce: undefined as number | undefined,
-        receipt: undefined as EthereumTransactionReceipt | undefined,
+        nonce: noNonce,
+        receipt: noReceipt,
         minedNonce: 0,
     })
 );

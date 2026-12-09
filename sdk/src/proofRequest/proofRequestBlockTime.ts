@@ -1,6 +1,8 @@
 import { define, type StateUnion } from '@yaw-rx/ystate';
 import { readThroughConnectionsOf } from '../rpc/connection/operations/readThroughConnections.js';
 
+const noTimestampMs: number | undefined = undefined;
+
 /**
  * When the Ethereum block that enqueued a proof request was produced, read
  * through the Ethereum connection (`readThroughConnectionsOf`) once: a
@@ -11,7 +13,7 @@ import { readThroughConnectionsOf } from '../rpc/connection/operations/readThrou
 export const ProofRequestBlockTimeGraph = define(
     readThroughConnectionsOf({
         blockNumber: 0,
-        timestampMs: undefined as number | undefined,
+        timestampMs: noTimestampMs,
     })
 );
 

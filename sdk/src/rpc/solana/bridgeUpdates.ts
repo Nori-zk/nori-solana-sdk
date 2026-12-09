@@ -109,7 +109,7 @@ export const bridgeUpdatesBefore$ = (
                         from(newestFirst.filter(({ err }) => err === null)).pipe(
                             concatMap((entry) => transactionLogsOf$(rpc, entry)),
                             map((transaction) => bridgeUpdateOf(transaction, programAddress)),
-                            filter((update): update is BridgeUpdate => update !== undefined),
+                            filter((update) => update !== undefined),
                             take(count - found.length),
                             toArray(),
                             map((more) => ({

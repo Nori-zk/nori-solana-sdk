@@ -2,6 +2,9 @@ import { define, type StateUnion } from '@yaw-rx/ystate';
 import { readThroughConnectionsOf } from '../rpc/connection/operations/readThroughConnections.js';
 import { type SolanaTransactionLogs } from '../rpc/solana/transactionLogs.js';
 
+const noTransactions: SolanaTransactionLogs[] = [];
+const noLastSignature: string | undefined = undefined;
+
 /**
  * The logs of the finalized transactions mentioning an address, such as a
  * program's, read through the Solana connection
@@ -15,8 +18,8 @@ import { type SolanaTransactionLogs } from '../rpc/solana/transactionLogs.js';
 export const TransactionLogsGraph = define(
     readThroughConnectionsOf({
         address: '',
-        transactions: [] as SolanaTransactionLogs[],
-        lastSignature: undefined as string | undefined,
+        transactions: noTransactions,
+        lastSignature: noLastSignature,
     })
 );
 

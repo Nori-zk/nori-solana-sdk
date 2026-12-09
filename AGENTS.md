@@ -458,3 +458,19 @@ jk89 was sad the agents ignored his abstraction and worked around it
   a failure is a state.
 - Finding a shortcut means searching the whole codebase for the same
   pattern and fixing every instance.
+
+## Types
+
+1. **Code that is generic over a graph inherits the graph's generics.** A shared spread that reads its host's states is generic over the host's node map, constrained by the spread's own nodes. Its `state$` is `Observable<StateUnion<TNodes>>`, and the host's map is inferred from the caller. A fixed type in its place (`GraphState`, `RunningNode`, `object`) erases what the caller passed. Every read after that comes out `never` or `unknown`, and casts follow.
+
+2. **A generics problem is solved with generics.** Changing the API so the generic code no longer has to be written is not a fix. Taking a node's data instead of `state$`, a cast, an `is`, an `&` or a placeholder only moves the problem. The fix is the missing type parameter, threaded through.
+
+3. **A cast hides bugs.** `as`, `as unknown as` and a hand-written `x is T` tell the compiler to stop checking, so it can't find what is wrong. A fake typed with the real state shows how far the fake is from the real thing.
+
+4. **A type error is traced to where the type was lost before anything is blamed.** An error in a library's type is first assumed to be in the caller's code. A library change needs proof that the bug is the library's, shown against every consumer of it. Its strictness doesn't give way to make the caller compile.
+
+5. **A type problem is solved by iterating in scratch until it works.** It is never solved by changing the API, a cast or a predicate to get past it. Each attempt is shown to compile and to refuse what it should refuse, using the real types or exact copies of them.
+
+6. **A value takes the existing type highest in its hierarchy that gives everything it uses.** It is never a type assembled with `Pick`, `&` or an inline shape, and never a new copy of one that exists. When no existing type fits, that is raised as a question.
+
+7. **A change is explained before it is made: what it is and why, unhedged.** The work waits for a yes.

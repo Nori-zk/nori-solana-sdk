@@ -1,7 +1,7 @@
+import { type RunningMachineSet } from '@yaw-rx/ystate';
 import { type Address } from '@solana/kit';
 import { combineLatest, distinctUntilChanged, filter, map, type Observable, ReplaySubject, switchMap, take } from 'rxjs';
 import { type createBridgeStateMachine } from '../bridgeState/bridgeState.impl.js';
-import { type BridgeStateState } from '../bridgeState/bridgeState.js';
 import { type createFinalizedBlockMachine } from '../bridgeState/finalizedBlock.impl.js';
 import { type ProofAvailableProofRequestSnapshot } from '../proofRequest/getProofRequestStateSnapshot.js';
 import { createProofRequestOfTransactionMachine } from '../proofRequest/proofRequestOfTransaction.impl.js';
@@ -14,7 +14,7 @@ import { type ChainConnections } from '../rpc/connection/connections.js';
 import { type ReadRetryBackoff, readMachineValues$ } from '../rpc/connection/operations/readThroughConnections.impl.js';
 import { MAX_BATCH_SIZE } from '../rpc/nori/commitTimes.js';
 import { type ProofQueueBatchSummary } from '../rpc/solana/proofQueueBatchSummaries.js';
-import { currentNode$, type StartedMachine } from '../utils/machines.js';
+import { currentNode$ } from '../utils/machines.js';
 import { DepositGraph, type DepositState } from './deposit.js';
 import { type createMintedSoFarMachine } from './mintedSoFar.impl.js';
 import { nodeOnEntry$ } from '@yaw-rx/ystate/selectors';
@@ -163,7 +163,7 @@ export function createDepositMachine(
     transportSupport: ApiMethodTransportSupport = 'any'
 ) {
     const { lockTransactionHash, recipient } = deposit;
-    const started$ = new ReplaySubject<StartedMachine<DepositState>>(1);
+    const started$ = new ReplaySubject<RunningMachineSet<typeof DepositGraph.nodes, typeof DepositGraph.edges>>(1);
     const state$ = currentNode$(started$);
 
     const proofRequestMachine = createProofRequestOfTransactionMachine(
@@ -192,7 +192,7 @@ export function createDepositMachine(
 
     // Where the bridge is: its queue_cursor, and the job's block while it awaits a proof.
     const head$ = sources.bridgeState.state$.pipe(
-        filter((state): state is Exclude<BridgeStateState, { node: 'undetermined' }> => state.node !== 'undetermined'),
+        filter((state) => state.node !== 'undetermined'),
         map(
             (state): BridgeHead => ({
                 queueCursor: state.data.queueCursor,

@@ -23,7 +23,7 @@ import { isNode } from '@yaw-rx/ystate/selectors';
  * @returns The running machine. Its control:
  *   - `stop()`: stops the machine.
  */
-export function createNetworkMachine(networkConnectionProbe: Pick<NetworkConnectionProbeMachine, 'event$' | 'state$'>) {
+export function createNetworkMachine(networkConnectionProbe: NetworkConnectionProbeMachine) {
     const machine = NetworkGraph.implement({
         probePassed: {
             $: () => firstCheckEnded$(networkConnectionProbe).pipe(filter(isNode('connected'))),

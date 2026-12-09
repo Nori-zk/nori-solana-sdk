@@ -1,4 +1,5 @@
-import { BehaviorSubject, of } from 'rxjs';
+import { startProbeMachine } from '../rpc/connection/probe/connectionProbe.impl.js';
+import { BehaviorSubject, NEVER, of } from 'rxjs';
 import { type NetworkMachine } from '../rpc/connection/network.impl.js';
 import { checkFailedWith, checkPassedNow } from '../rpc/connection/probe/check.js';
 
@@ -149,8 +150,12 @@ export function networkProbe() {
     const internet = { up: true };
     return {
         internet,
-        probe: {
-            checkNow: () => of(internet.up ? checkPassedNow() : checkFailedWith({ reason: 'The internet is down.' })),
-        },
+        probe: startProbeMachine({
+            scheduled$: () => NEVER,
+            forced: () => ({
+                transportFailure: undefined,
+                check$: () => of(internet.up ? checkPassedNow() : checkFailedWith({ reason: 'The internet is down.' })),
+            }),
+        }),
     };
 }

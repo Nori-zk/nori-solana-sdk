@@ -1,4 +1,4 @@
-import { type ResolveNodeData, type RunningMachine } from '@yaw-rx/ystate';
+import { type ResolveNodeData, type RunningMachine, type RunningMachineSet } from '@yaw-rx/ystate';
 import {
     address,
     appendTransactionMessageInstructions,
@@ -24,7 +24,7 @@ import {
 import { catchError, defer, filter, map, type Observable, of, race, ReplaySubject, switchMap, take, throwError } from 'rxjs';
 import { checkTransportSupport } from '../../../../proofRequest/connectedRead.js';
 import { type ChainConnections } from '../../connections.js';
-import { type StartedMachine, currentNode$ } from '../../../../utils/machines.js';
+import { currentNode$ } from '../../../../utils/machines.js';
 import { messageOf } from '../../../../utils/messageOf.js';
 import { requestErrorCode, USER_REJECTED_REQUEST } from '../../../eth/eip1193.js';
 import { refusalOf, TOKEN_PROGRAM_ERROR_NAMES } from '../../../solana/programErrors.js';
@@ -36,7 +36,6 @@ import {
     type InstructionToSend,
     instructionsToSendOf,
     SolanaTransactionGraph,
-    type SolanaTransactionState,
 } from './solanaTransaction.js';
 import {
     createSolanaTransactionReceiptMachine,
@@ -93,7 +92,7 @@ type MadeFor = { instructions: InstructionToSend[] };
  * @param machine The running transaction machine.
  * @returns The sent transaction, once it is sent.
  */
-const sent$ = (machine: StartedMachine<SolanaTransactionState>): Observable<SentSolanaTransaction> =>
+const sent$ = (machine: RunningMachineSet<typeof SolanaTransactionGraph.nodes, typeof SolanaTransactionGraph.edges>): Observable<SentSolanaTransaction> =>
     machine.state$.pipe(
         filter(isNode('sent')),
         map(({ data }) => data)
@@ -105,7 +104,7 @@ const sent$ = (machine: StartedMachine<SolanaTransactionState>): Observable<Sent
  * @param result How the send came back.
  * @returns `true` when it was sent.
  */
-const isSent = (result: SendResult): result is { answered: SentSignature } => 'answered' in result;
+const isSent = (result: SendResult) => 'answered' in result;
 
 /**
  * Whether the signer or the user declined to sign.
@@ -235,7 +234,7 @@ export function createSolanaSignerTransactionMachine(
         waitingOn: ['solana'],
         madeForOf: ({ instructions: madeFor }) => ({ instructions: madeFor }),
     });
-    const started$ = new ReplaySubject<StartedMachine<SolanaTransactionState>>(1);
+    const started$ = new ReplaySubject<RunningMachineSet<typeof SolanaTransactionGraph.nodes, typeof SolanaTransactionGraph.edges>>(1);
     const running$ = new ReplaySubject<RunningMachine>(1);
     // One send per entry into `sending`, on this machine's turns.
     const sendResult$ = runOnceOnEntry$(
@@ -312,7 +311,7 @@ export function createSolanaWalletTransactionMachine(
         waitingOn: ['solana.wallet'],
         madeForOf: ({ instructions: madeFor }) => ({ instructions: madeFor }),
     });
-    const started$ = new ReplaySubject<StartedMachine<SolanaTransactionState>>(1);
+    const started$ = new ReplaySubject<RunningMachineSet<typeof SolanaTransactionGraph.nodes, typeof SolanaTransactionGraph.edges>>(1);
     const running$ = new ReplaySubject<RunningMachine>(1);
     // One request to the wallet per entry into `sending`, on this machine's turns.
     const sendResult$ = runOnceOnEntry$(

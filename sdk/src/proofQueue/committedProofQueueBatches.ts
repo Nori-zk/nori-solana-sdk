@@ -3,6 +3,9 @@ import { readThroughConnectionsOf } from '../rpc/connection/operations/readThrou
 import { type ProofQueueBatchSummary } from '../rpc/solana/proofQueueBatchSummaries.js';
 import { type AsNodeData } from '../utils/machines.js';
 
+const noCommitted: AsNodeData<ProofQueueBatchSummary>[] = [];
+const noBatchCount: bigint | undefined = undefined;
+
 /**
  * Each proof queue batch the bridge commits, read through the Solana
  * connection (`readThroughConnectionsOf`) from the bridge's batch accounts:
@@ -15,8 +18,8 @@ import { type AsNodeData } from '../utils/machines.js';
  */
 export const CommittedProofQueueBatchesGraph = define(
     readThroughConnectionsOf({
-        committed: [] as AsNodeData<ProofQueueBatchSummary>[],
-        batchCount: undefined as bigint | undefined,
+        committed: noCommitted,
+        batchCount: noBatchCount,
     })
 );
 

@@ -1,5 +1,7 @@
 import { define, type StateUnion } from '@yaw-rx/ystate';
 
+const noWallets: SolanaWalletInfo[] = [];
+
 /** A Solana wallet the browser offers, as it registers itself (Wallet Standard). */
 export interface SolanaWalletInfo {
     /** The wallet's name, unique among the registered wallets, for display. */
@@ -51,7 +53,7 @@ export const SolanaWalletGraph = define({
     nodes: {
         lookingForWallets: {},
         noWalletFound: {},
-        choosingWallet: { wallets: [] as SolanaWalletInfo[] },
+        choosingWallet: { wallets: noWallets },
         connecting: { wallet: noWallet },
         notConnected: { wallet: noWallet, lastConnectError: '' },
         askingToConnect: { wallet: noWallet },

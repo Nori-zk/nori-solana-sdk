@@ -3,6 +3,8 @@ import { connectionReadyOutcomesEdges } from '../../../connection/connectionRead
 import { connectionOf, wrongNetworkOf } from '../../../connection/connection.js';
 import { pacedOf } from '../../../connection/pacedConnection.js';
 
+const noWallets: WalletInfo[] = [];
+
 /** A wallet the browser offers, as it announces itself (EIP-6963). */
 export interface WalletInfo {
     /** Unique per page load. */
@@ -76,7 +78,7 @@ export const EthereumWalletGraph = define({
     nodes: {
         lookingForWallets: {},
         noWalletFound: {},
-        choosingWallet: { wallets: [] as WalletInfo[] },
+        choosingWallet: { wallets: noWallets },
         ...nodes,
         ready,
         ...paced.nodes,

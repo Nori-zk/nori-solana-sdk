@@ -78,7 +78,7 @@ const ethereumWebsocketTransport = (
 export function ethereumWebsocket(
     config: ReconnectingWebSocketConfig<unknown>,
     network: NetworkMachine,
-    networkConnectionProbe: Pick<ConnectionProbeMachine, 'checkNow'>,
+    networkConnectionProbe: ConnectionProbeMachine,
     expectedChainId: bigint,
     chainPosition$: Observable<bigint>
 ) {

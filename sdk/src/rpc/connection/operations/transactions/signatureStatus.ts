@@ -2,6 +2,10 @@ import { define, type StateUnion } from '@yaw-rx/ystate';
 import { type SolanaSignatureStatus } from '../../../solana/signatureStatus.js';
 import { readThroughConnectionsOf } from '../readThroughConnections.js';
 
+const noLastValidBlockHeight: number | undefined = undefined;
+const noStatus: SolanaSignatureStatus | undefined = undefined;
+const noBlockHeight: number | undefined = undefined;
+
 /**
  * A Solana transaction's status, read through the Solana connection
  * (`readThroughConnectionsOf`): read at once, then again when the
@@ -18,9 +22,9 @@ import { readThroughConnectionsOf } from '../readThroughConnections.js';
 export const SignatureStatusGraph = define(
     readThroughConnectionsOf({
         signature: '',
-        lastValidBlockHeight: undefined as number | undefined,
-        status: undefined as SolanaSignatureStatus | undefined,
-        blockHeight: undefined as number | undefined,
+        lastValidBlockHeight: noLastValidBlockHeight,
+        status: noStatus,
+        blockHeight: noBlockHeight,
     })
 );
 

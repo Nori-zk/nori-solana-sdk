@@ -1,3 +1,4 @@
+import { type RunningMachineSet } from '@yaw-rx/ystate';
 import { type Address } from '@solana/kit';
 import { combineLatest, distinctUntilChanged, filter, map, ReplaySubject, scan, startWith, switchMap, take } from 'rxjs';
 import { TOKEN_PROGRAM_ADDRESS } from '../program/programs/token.js';
@@ -9,9 +10,9 @@ import {
 import { type ChainConnections } from '../rpc/connection/connections.js';
 import { type BridgeUpdate, bridgeUpdateOf } from '../rpc/solana/bridgeUpdates.js';
 import { type createTransactionLogsMachine } from '../solana/transactionLogs.impl.js';
-import { currentNode$, type StartedMachine } from '../utils/machines.js';
+import { currentNode$ } from '../utils/machines.js';
 import { type createPastBridgeUpdatesMachine } from './pastBridgeUpdates.impl.js';
-import { RecentBridgeUpdatesGraph, type RecentBridgeUpdatesState } from './recentBridgeUpdates.js';
+import { RecentBridgeUpdatesGraph } from './recentBridgeUpdates.js';
 import { isNode, nodeDataOnEntry$ } from '@yaw-rx/ystate/selectors';
 import { heldAcrossTransitions } from '@yaw-rx/ystate/operators';
 
@@ -57,7 +58,7 @@ export function createRecentBridgeUpdatesMachine(
     bound: number,
     programAddress: Address = TOKEN_PROGRAM_ADDRESS
 ) {
-    const started$ = new ReplaySubject<StartedMachine<RecentBridgeUpdatesState>>(1);
+    const started$ = new ReplaySubject<RunningMachineSet<typeof RecentBridgeUpdatesGraph.nodes, typeof RecentBridgeUpdatesGraph.edges>>(1);
     const state$ = currentNode$(started$);
 
     // Every update the state account's transaction logs have brought since the start, kept while
@@ -67,7 +68,7 @@ export function createRecentBridgeUpdatesMachine(
         map(({ data }) =>
             data.transactions
                 .map((transaction) => bridgeUpdateOf(transaction, programAddress))
-                .filter((update): update is BridgeUpdate => update !== undefined)
+                .filter((update) => update !== undefined)
         ),
         scan((pulled, more) => mergedBridgeUpdates(bound, pulled, more), [] as BridgeUpdate[]),
         startWith([] as BridgeUpdate[]),

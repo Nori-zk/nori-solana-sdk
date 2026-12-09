@@ -2,6 +2,8 @@ import { define, type StateUnion } from '@yaw-rx/ystate';
 import { NEVER, type Observable } from 'rxjs';
 import { type RpcConnection } from '../proofRequest/connectedRead.js';
 
+const noUnavailableRpcDependencies$: Observable<RpcConnection[]> = NEVER;
+
 /**
  * Where the bridge is, from the chains alone: Solana's `latest_head` (the
  * beacon slot the bridge has proved up to) against Ethereum's finalized slot
@@ -20,7 +22,7 @@ export const BridgeStateGraph = define({
         // Until both sources (the Solana state account, Ethereum's finalized block) hold a value, and again when an RPC dependency becomes unavailable.
         // unavailableRpcDependencies$ names the RPC dependencies whose probe has found them disconnected, as that changes;
         // empty while it waits only for its sources.
-        undetermined: { unavailableRpcDependencies$: NEVER as Observable<RpcConnection[]> },
+        undetermined: { unavailableRpcDependencies$: noUnavailableRpcDependencies$ },
         // An update landed on Solana: decided on entry, against finality.
         updateLanded: { latestHead: 0n, queueCursor: 0n },
         // Solana has proved Ethereum up to its finalized slot: Ethereum's finalized slot is not past latest_head.

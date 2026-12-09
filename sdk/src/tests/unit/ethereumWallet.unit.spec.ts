@@ -1,3 +1,4 @@
+import { startProbeMachine } from '../../rpc/connection/probe/connectionProbe.impl.js';
 import { toQuantity } from 'ethers';
 import { BehaviorSubject, NEVER, of } from 'rxjs';
 import {
@@ -124,7 +125,7 @@ function startWallet(switchTimeoutMs?: number) {
             injectedProvider: undefined,
         },
         { state$: network$ } as unknown as NetworkMachine,
-        { checkNow: () => of(checkPassedNow()) },
+        startProbeMachine({ scheduled$: () => NEVER, forced: () => ({ transportFailure: undefined, check$: () => of(checkPassedNow()) }) }),
         NEVER
     );
     return { ...wallet, walletEvents, network$ };

@@ -278,7 +278,7 @@ function dependencyUnavailable$(connections: ChainConnections, need: RpcConnecti
     if (need === 'ethereum') {
         const { http, websocket, wallet } = connections.ethereum;
         const probes = [http.connectionProbe, websocket.connectionProbe, wallet.connectionProbe].filter(
-            (probe): probe is NonNullable<typeof probe> => probe !== undefined
+            (probe) => probe !== undefined
         );
         return probes.length === 0
             ? of(true)
@@ -364,7 +364,7 @@ export function waitingOnChanged$(
 function probeOf(
     connections: ChainConnections,
     { transport }: TransportState
-): Pick<ConnectionProbeMachine, 'checkNow'> | undefined {
+): ConnectionProbeMachine | undefined {
     if (transport === 'solana.http') return connections.solana.http.connectionProbe;
     const [chainName, kind] = transport.split('.') as [string, RequestTransport];
     if (chainName !== 'ethereum') return undefined;
@@ -403,7 +403,7 @@ export function notReadyAfterRecheck$(
     const checks = error.notReady
         .filter(gotNoResponse)
         .map((tried) => probeOf(connections, tried))
-        .filter((probe): probe is NonNullable<typeof probe> => probe !== undefined)
+        .filter((probe) => probe !== undefined)
         // A probe that stopped ends its check without an outcome: its connection closed.
         .map((probe) => probe.checkNow().pipe(defaultIfEmpty(undefined)));
     return combineLatest(checks).pipe(

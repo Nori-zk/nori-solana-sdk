@@ -22,10 +22,10 @@ import {
     timer,
     withLatestFrom,
 } from 'rxjs';
-import { type ResolveNodeData, type RunningMachine } from '@yaw-rx/ystate';
+import { type ResolveNodeData, type RunningMachine, type RunningMachineSet } from '@yaw-rx/ystate';
 import { BrowserProvider, toQuantity } from 'ethers';
 import { messageOf } from '../../../../utils/messageOf.js';
-import { currentNode$, type StartedMachine } from '../../../../utils/machines.js';
+import { currentNode$ } from '../../../../utils/machines.js';
 import { grantedClients, type GrantedSend, type RequestResult } from '../../../connection/transport/http/grants.js';
 import {
     type HealthCheckTimings,
@@ -62,7 +62,6 @@ import { chainId$ } from '../../chainId.js';
 import { type Transport } from '../../../connection/transport/transport.js';
 import {
     EthereumWalletGraph,
-    type EthereumWalletState,
     type WalletInfo,
 } from './ethereumWallet.js';
 import { isNode, runOnceOnEntry$ } from '@yaw-rx/ystate/selectors';
@@ -249,7 +248,7 @@ const walletAnswered = (result: RequestResult<unknown>): boolean => {
 export function ethereumWallet(
     options: EthereumWalletOptions,
     network: NetworkMachine,
-    networkConnectionProbe: Pick<ConnectionProbeMachine, 'checkNow'>,
+    networkConnectionProbe: ConnectionProbeMachine,
     chainPosition$: Observable<bigint>
 ) {
     const {
@@ -266,7 +265,7 @@ export function ethereumWallet(
     const switchToExpectedChain$ = new Subject<void>();
     const connectionProbe$ = new ReplaySubject<ConnectionProbeMachine>(1);
     const close$ = new Subject<void>();
-    const started$ = new ReplaySubject<StartedMachine<EthereumWalletState>>(1);
+    const started$ = new ReplaySubject<RunningMachineSet<typeof EthereumWalletGraph.nodes, typeof EthereumWalletGraph.edges>>(1);
     const state$ = currentNode$(started$);
 
     // Every wallet that has announced itself, by uuid, and each one as it does.
@@ -301,7 +300,8 @@ export function ethereumWallet(
     // The chosen wallet, by uuid, from the wallet the machine carries.
     const chosenUuid$ = state$.pipe(
         map(({ data }) => ('wallet' in data ? data.wallet.uuid : undefined)),
-        filter((uuid): uuid is string => uuid !== undefined && wallets.has(uuid)),
+        filter((uuid) => uuid !== undefined),
+        filter((uuid) => wallets.has(uuid)),
         distinctUntilChanged(),
         share({
             connector: () => new ReplaySubject(1),
@@ -412,7 +412,7 @@ export function ethereumWallet(
         probe$: connectionProbe$,
         chain$,
         expectedChain,
-        url$: (data) => of((data as { wallet: WalletInfo }).wallet.rdns),
+        url$: (data) => of(data.wallet.rdns),
     });
     // The wallet's `wrongNetwork` also carries why the last request to switch chain failed.
     const wrongNetworkData = { lastSwitchError: '' };
@@ -424,7 +424,7 @@ export function ethereumWallet(
             // A wallet's requests are granted per wallet.
             endpointOf: ({ wallet }) => wallet.uuid,
         }),
-        ...connectionReadyOutcomesTransitions<{ wallet: WalletInfo }, typeof wrongNetworkData>({
+        ...connectionReadyOutcomesTransitions({
             connectionProbe$,
             chain$,
             expectedChain,
@@ -432,13 +432,13 @@ export function ethereumWallet(
             carry: ({ wallet }) => ({ wallet }),
             wrongNetworkData,
         }),
-        ...wrongNetworkTransitions<{ wallet: WalletInfo }, typeof wrongNetworkData>({
+        ...wrongNetworkTransitions({
             chainChecked$,
             expectedChain,
             carry: ({ wallet }) => ({ wallet }),
             wrongNetworkData,
         }),
-        ...connectionTransitions<{ wallet: WalletInfo }>({
+        ...connectionTransitions({
             probeChecked$,
             chainChecked$,
             expectedChain,
@@ -475,7 +475,7 @@ export function ethereumWallet(
             $: () =>
                 chooseWallet$.pipe(
                     map((uuid) => wallets.get(uuid)?.info),
-                    filter((info): info is WalletInfo => info !== undefined)
+                    filter((info) => info !== undefined)
                 ),
             next: (wallet) => ({ wallet, failedChecks: 0 }),
         },
@@ -637,7 +637,7 @@ export function ethereumWallet(
                     state.node === 'ready' || state.node === 'overwhelmed' ? state.data.wallet.uuid : undefined
                 ),
                 distinctUntilChanged(),
-                filter((uuid): uuid is string => uuid !== undefined)
+                filter((uuid) => uuid !== undefined)
             )
             .subscribe((uuid) => {
                 serving?.made.forEach((client) => client.destroy());

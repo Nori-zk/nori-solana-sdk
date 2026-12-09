@@ -4,7 +4,7 @@ import { type ConnectionProbeMachine, startProbeMachine } from '../../connection
 import { forcedCheckPassed$, nextCheckPassed$ } from '../../connectionProbeOutcomes.js';
 
 /** A member of the union: a running probe, read through its `state$`, whose checks `checkNow()` forces. */
-type UnionMember = Pick<ConnectionProbeMachine, 'state$' | 'checkNow'>;
+type UnionMember = ConnectionProbeMachine;
 
 /**
  * The union of the members' checks: passed as soon as one passes, failed

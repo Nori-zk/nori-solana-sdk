@@ -1,5 +1,5 @@
+import { type RunningNode } from '@yaw-rx/ystate/selectors';
 import { distinctUntilChanged, map, type Observable, shareReplay, switchMap, take } from 'rxjs';
-import { type GraphState } from '../../../../../utils/machines.js';
 import { type ConnectionProbeMachine, createConnectionProbeMachine } from '../../connectionProbe.impl.js';
 import { type TransportFailure } from '../../check.js';
 
@@ -8,7 +8,7 @@ export interface HttpConnectionProbeSources {
     /** The endpoint's URLs, in the order the connection tries them. */
     urls: string[];
     /** The connection machine's states, from which the URL it is on is read. */
-    connection$: Observable<GraphState>;
+    connection$: Observable<RunningNode>;
     /** What the requests to one URL say of it, as they come back: those that reached it, and those that did not. */
     evidenceOf: (url: string) => { received$: Observable<unknown>; transportFailures$: Observable<TransportFailure> };
     /**
@@ -31,8 +31,8 @@ export interface HttpConnectionProbeSources {
  * @param urls The endpoint's URLs.
  * @returns The URL.
  */
-export const urlOf = ({ data }: GraphState, urls: string[]): string => {
-    const { url, failedChecks } = data as { url?: unknown; failedChecks?: unknown };
+export const urlOf = ({ data }: RunningNode, urls: string[]): string => {
+    const { url, failedChecks } = data;
     if (typeof url === 'string') return url;
     return urls[(typeof failedChecks === 'number' ? failedChecks : 0) % urls.length];
 };

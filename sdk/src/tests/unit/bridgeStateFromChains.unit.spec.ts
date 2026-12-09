@@ -1,8 +1,14 @@
-import { BehaviorSubject, firstValueFrom } from 'rxjs';
+import { firstValueFrom, map, ReplaySubject, Subject, take } from 'rxjs';
 import { createBridgeStateMachine, type BridgeStateSources } from '../../bridgeState/bridgeState.impl.js';
+import { FinalizedBlockGraph } from '../../bridgeState/finalizedBlock.js';
+import { type NoriSolTokenBridge } from '../../program/accounts/noriSolTokenBridge.js';
+import { BridgeStateGraph as BridgeStateAccountGraph } from '../../proofQueue/bridgeState.js';
+import { type ChainConnections } from '../../rpc/connection/connections.js';
+import { dueOn, startReadThroughConnectionsMachine } from '../../rpc/connection/operations/readThroughConnections.impl.js';
 import {
     createFakeEthereumProvider,
     createFakeSolanaRpc,
+    createNoriSolTokenBridge,
     createTestConnections,
     nodesUntil,
     waitForNode,
@@ -10,9 +16,6 @@ import {
 
 /** A beacon chain that starts at time 0, a slot every 12 s: a block at `12 n` s is in slot `n`. */
 const NETWORK = { beaconGenesisTime: 0, secondsPerSlot: 12 };
-
-/** A state of a read machine, as the bridge state machine reads its sources. */
-type SourceState = { node: string; data: Record<string, unknown> };
 
 /**
  * The two running machines the bridge state is read from, whose states the
@@ -22,17 +25,42 @@ type SourceState = { node: string; data: Record<string, unknown> };
  *
  * @returns The sources, and the switches that move them.
  */
-function sources() {
-    const account$ = new BehaviorSubject<SourceState>({ node: 'loading', data: { bridgeState: undefined } });
-    const block$ = new BehaviorSubject<SourceState>({ node: 'loading', data: { blockNumber: undefined, timestamp: undefined } });
+function sources(connections: ChainConnections) {
+    const bridgeState$ = new ReplaySubject<NoriSolTokenBridge>(1);
+    const bridgeStateChanged$ = new Subject<void>();
+    const block$ = new ReplaySubject<{ blockNumber: number; timestamp: number }>(1);
+    const blockChanged$ = new Subject<void>();
+    const sources: BridgeStateSources = {
+        bridgeStateAccount: startReadThroughConnectionsMachine(BridgeStateAccountGraph, {
+            connections,
+            read: () => bridgeState$.pipe(take(1), map((bridgeState) => ({ bridgeState }))),
+            refreshOn: () => dueOn(bridgeStateChanged$),
+            needs: ['solana'],
+        }),
+        finalizedBlock: startReadThroughConnectionsMachine(FinalizedBlockGraph, {
+            connections,
+            read: () => block$.pipe(take(1)),
+            refreshOn: () => dueOn(blockChanged$),
+            needs: ['ethereum'],
+        }),
+    };
     return {
-        sources: { bridgeStateAccount: { state$: account$ }, finalizedBlock: { state$: block$ } } as unknown as BridgeStateSources,
+        sources,
         /** The state account holds `latestHead` and `queueCursor`. */
-        head: (latestHead: bigint, queueCursor = 0n) =>
-            account$.next({ node: 'current', data: { bridgeState: { latestHead, queueCursor } } }),
+        head: (latestHead: bigint, queueCursor = 0n) => {
+            bridgeState$.next(createNoriSolTokenBridge(latestHead, queueCursor, 0n));
+            bridgeStateChanged$.next();
+        },
         /** Ethereum's finalized block is `blockNumber`, in beacon slot `slot`. */
-        finalized: (blockNumber: number, slot: number) =>
-            block$.next({ node: 'current', data: { blockNumber, timestamp: slot * 12 } }),
+        finalized: (blockNumber: number, slot: number) => {
+            block$.next({ blockNumber, timestamp: slot * 12 });
+            blockChanged$.next();
+        },
+        /** Stops both source machines. */
+        stopSources: () => {
+            sources.bridgeStateAccount.stop();
+            sources.finalizedBlock.stop();
+        },
     };
 }
 
@@ -42,9 +70,18 @@ async function setUp() {
     const solana = await createFakeSolanaRpc([]);
     const test = createTestConnections(ethereum.provider, solana.rpc);
     await Promise.all([waitForNode(test.ethereumConnection, 'ready'), waitForNode(test.solanaConnection, 'ready')]);
-    const moved = sources();
+    const moved = sources(test.connections);
     const bridge = createBridgeStateMachine(test.connections, moved.sources, NETWORK);
-    return { ...test, ...moved, bridge };
+    return {
+        ...test,
+        ...moved,
+        bridge,
+        /** Stops the source machines, then the test connections. */
+        close: () => {
+            moved.stopSources();
+            test.close();
+        },
+    };
 }
 
 describe('the bridge state, from the chains alone', () => {

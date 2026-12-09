@@ -20,10 +20,8 @@ import {
     throwError,
 } from 'rxjs';
 import { type ChainClock, chainPositionEstimateOf$ } from '../../chains/chainClock.impl.js';
-import { type ChainClockState } from '../../chains/chainClock.js';
 import { createEthereumClockMachine } from '../../chains/ethereumClock.impl.js';
 import { createSolanaClockMachine } from '../../chains/solanaClock.impl.js';
-import { type GraphState, type StartedMachine } from '../../utils/machines.js';
 import { messageOf } from '../../utils/messageOf.js';
 import { type Eip1193EventProvider, type Eip1193Events, requestErrorCode } from '../eth/eip1193.js';
 import { EthRpcTransportError, NoWalletConfiguredError } from '../eth/errors.js';
@@ -70,10 +68,10 @@ import { createNetworkMachine } from './network.impl.js';
 import { createNetworkConnectionProbeMachine } from './probe/probes/network/networkProbe.impl.js';
 import { createTestEndpointsConnectionProbeMachine, type NetworkOptions } from './probe/probes/network/testEndpointsProbe.impl.js';
 import { type SeatedSubscriptionEvent, SeatPoolReleasedError } from './transport/websocket/seatPool.js';
-import { isNode } from '@yaw-rx/ystate/selectors';
+import { isNode, type RunningNode } from '@yaw-rx/ystate/selectors';
 
 /** A machine's states, as far as being usable is concerned. */
-type MachineStates = StartedMachine<GraphState>;
+type MachineStates = RunningMachine;
 
 /** The transports that can serve subscriptions on Ethereum. */
 const ETHEREUM_SUBSCRIPTION_TRANSPORTS: readonly RequestTransport[] = ['websocket', 'wallet'];
@@ -260,14 +258,14 @@ export function ethereumChain(
      */
     const subscriptionTransportsFor = (support: ApiMethodTransportSupport): SubscriptionTransport[] =>
         providedSubscriptionTransports(support, configurersOrder.subscriptions, provided, ETHEREUM_SUBSCRIPTION_TRANSPORTS, 'ethereum').filter(
-            (transport): transport is SubscriptionTransport => transport !== 'http'
+            (transport) => transport !== 'http'
         );
 
     /**
      * The provider of a transport for a subscriber, while its machine is in
      * `state`: http's and the websocket's for the URL it serves over.
      */
-    const providerIn = (transport: RequestTransport, state: GraphState, subscriber: RunningMachine): EthereumProvider | undefined => {
+    const providerIn = (transport: RequestTransport, state: RunningNode, subscriber: RunningMachine): EthereumProvider | undefined => {
         if (transport === 'wallet') return wallet?.current(subscriber);
         const { url } = state.data;
         if (typeof url !== 'string') return undefined;
@@ -737,10 +735,12 @@ export function solanaChain({ http, websocket, wallet }: SolanaTransports, pollI
                   distinctUntilChanged()
               );
 
+    // Either websocket graph's machine; only its node is read.
+    const websocketConnection: RunningMachine | undefined = websocket?.connection;
     const websocketServes$: Observable<boolean> =
-        websocket === undefined
+        websocketConnection === undefined
             ? of(false)
-            : websocket.connection.state$.pipe(
+            : websocketConnection.state$.pipe(
                   map(({ node }) => SERVING_NODES.includes(node)),
                   distinctUntilChanged()
               );
@@ -827,8 +827,8 @@ export type Solana = ReturnType<typeof solanaChain>;
  * own endpoints.
  */
 export interface ChainConnections {
-    ethereum: Ethereum & { clock$: Observable<StartedMachine<ChainClockState> & Pick<RunningMachine, 'status$'>> };
-    solana: Solana & { clock$: Observable<StartedMachine<ChainClockState> & Pick<RunningMachine, 'status$'>> };
+    ethereum: Ethereum & { clock$: Observable<ChainClock> };
+    solana: Solana & { clock$: Observable<ChainClock> };
 }
 
 /** What the sdk's own functions reach a Solana chain object through; not on the object. */
@@ -997,7 +997,7 @@ function openConnections(options: ConnectionsOptions) {
     // The network's probe is the union of the fallback loop's probe and every connection's. Its members are passed in
     // once the transports exist, and the network machine is driven by it.
     const testEndpointsProbe = createTestEndpointsConnectionProbeMachine(options.network);
-    const probeMembers$ = new ReplaySubject<readonly Pick<ConnectionProbeMachine, 'state$' | 'checkNow'>[]>(1);
+    const probeMembers$ = new ReplaySubject<readonly ConnectionProbeMachine[]>(1);
     const networkConnectionProbe = createNetworkConnectionProbeMachine(probeMembers$, options.network?.probeIntervalMs ?? 15_000);
     const network = createNetworkMachine(networkConnectionProbe);
     const timings: HealthCheckTimings = {
@@ -1165,7 +1165,7 @@ function openConnections(options: ConnectionsOptions) {
             solanaHttpTransport?.connectionProbe,
             solanaWs?.connectionProbe,
             noriWs.connectionProbe,
-        ].filter((probe): probe is NonNullable<typeof probe> => probe !== undefined)
+        ].filter((probe) => probe !== undefined)
     );
 
     return {

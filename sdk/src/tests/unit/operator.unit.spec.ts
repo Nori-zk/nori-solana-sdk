@@ -1,6 +1,6 @@
-import { BehaviorSubject, firstValueFrom, take, toArray } from 'rxjs';
+import { firstValueFrom, NEVER, Subject, take, toArray } from 'rxjs';
 import { createOperatorMachine, LAGGING_MIN_SAMPLES } from '../../bridgeState/operator.impl.js';
-import { type createRecentBridgeUpdatesMachine } from '../../bridgeState/recentBridgeUpdates.impl.js';
+import { RecentBridgeUpdatesGraph } from '../../bridgeState/recentBridgeUpdates.js';
 import { type BridgeUpdate } from '../../rpc/solana/bridgeUpdates.js';
 import {
     createFakeEthereumProvider,
@@ -43,14 +43,27 @@ async function setUp() {
     const solana = await createFakeSolanaRpc([]);
     const test = createTestConnections(ethereum.provider, solana.rpc);
     await waitForNode(test.solanaConnection, 'ready');
-    const recent$ = new BehaviorSubject<{ node: string; data: Record<string, unknown> }>({ node: 'loading', data: {} });
-    const recentBridgeUpdates = { state$: recent$ } as unknown as ReturnType<typeof createRecentBridgeUpdatesMachine>;
-    const operator = createOperatorMachine(test.connections, recentBridgeUpdates);
+    // The recent bridge updates machine, holding each list of updates the test sets.
+    const held$ = new Subject<BridgeUpdate[]>();
+    const recent = RecentBridgeUpdatesGraph.implement({
+        pastBridgeUpdatesRead: { $: () => held$, next: (updates) => ({ updates, historyEnded: false }) },
+        anotherBridgeUpdateLanded: { $: () => held$, next: (updates) => ({ updates, historyEnded: false }) },
+        rpcDependencyBecameUnavailable: { $: () => NEVER, next: (_unavailable: never, _dest, source) => ({ ...source, unavailableRpcDependencies$: NEVER }) },
+    })
+        .close()
+        .start('undetermined');
+    const operator = createOperatorMachine(test.connections, recent);
     return {
         ...test,
         operator,
+        /** Stops the recent bridge updates machine, then the test connections. */
+        close: () => {
+            recent.stop();
+            test.close();
+        },
         /** The recent bridge updates machine holds `updates`, oldest first. */
-        holding: (updates: BridgeUpdate[]) => recent$.next({ node: 'holdingRecentBridgeUpdates', data: { updates } }),
+        holding: (updates: BridgeUpdate[]) =>
+            held$.next(updates),
     };
 }
 

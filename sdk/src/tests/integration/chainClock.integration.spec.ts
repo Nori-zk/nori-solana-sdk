@@ -2,7 +2,7 @@ import { firstValueFrom, filter, timeout } from 'rxjs';
 import { connectTo, validator, WAIT_MS, WS_URL } from './localValidator.js';
 import { bandAt, chainPositionEstimateOf$, positionAt } from '../../chains/chainClock.impl.js';
 import { createSolanaClockMachine } from '../../chains/solanaClock.impl.js';
-import { statesDuring, waitForNode } from '../testUtils.js';
+import { expectMachineStopped, statesDuring, waitForNode } from '../testUtils.js';
 
 describe('the Solana clock against a running surfpool', () => {
     test('it learns the slot time by sampling over http, and says where the chain is within one slot', async () => {
@@ -31,7 +31,7 @@ describe('the Solana clock against a running surfpool', () => {
         expect(Math.abs(estimate.position - Number(await validator.getSlot({ commitment: 'finalized' }).send()))).toBeLessThanOrEqual(3);
 
         clock.stop();
-        expect(await firstValueFrom(clock.status$)).toBe('stopped');
+        await expectMachineStopped(clock);
         connections.close();
     });
 

@@ -2,13 +2,17 @@ import { define, type StateUnion } from '@yaw-rx/ystate';
 import { NEVER, type Observable } from 'rxjs';
 import { type RpcConnection } from '../proofRequest/connectedRead.js';
 
+const noUnavailableRpcDependencies$: Observable<RpcConnection[]> = NEVER;
+const noOffAverageMs$: Observable<number> = NEVER;
+const noOffAverageSd$: Observable<number> = NEVER;
+
 /** This graph says whether the bridge's operators are making progress. */
 export const OperatorGraph = define({
     nodes: {
         // We don't know yet: the bridge state or the samples haven't been read, or an RPC we depend on is unavailable.
         // unavailableRpcDependencies$ names the RPC dependencies whose probe has found them disconnected, as that changes;
         // empty while it waits only for its reads.
-        undetermined: { unavailableRpcDependencies$: NEVER as Observable<RpcConnection[]> },
+        undetermined: { unavailableRpcDependencies$: noUnavailableRpcDependencies$ },
         // Updates are landing about as often as they usually do.
         progressing: {},
         // The next update is later than usual. It became due at dueAtMs, meanMs after the last update landed
@@ -18,8 +22,8 @@ export const OperatorGraph = define({
             dueAtMs: 0,
             meanMs: 0,
             sdMs: 0,
-            offAverageMs$: NEVER as Observable<number>,
-            offAverageSd$: NEVER as Observable<number>,
+            offAverageMs$: noOffAverageMs$,
+            offAverageSd$: noOffAverageSd$,
         },
     },
     edges: {

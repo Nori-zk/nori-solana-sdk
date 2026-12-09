@@ -1,6 +1,17 @@
 import { define, type StateUnion } from '@yaw-rx/ystate';
 import { readThroughConnectionsOf } from '../rpc/connection/operations/readThroughConnections.js';
 
+const noSamples: ChainClockFittedSample[] = [];
+const noSetAside: ChainClockFittedSample | undefined = undefined;
+const noMeanAt: number | undefined = undefined;
+const noMeanPosition: number | undefined = undefined;
+const noPositionsPerMs: number | undefined = undefined;
+const noSpreadOfSampleTimes: number | undefined = undefined;
+const noTotalWeight: number | undefined = undefined;
+const noResidualScale: number | undefined = undefined;
+const noWaitingOn: string[] = [];
+const noPosition: number | undefined = undefined;
+
 /**
  * One sample of a chain's position that the clock fits its estimate to: the
  * chain's slot or block, and the moments on our clock the request went out
@@ -29,26 +40,26 @@ export type ChainClockFittedSample = { position: number; sentAt: number; receive
  */
 const estimate = {
     /** The samples the line is fitted to, oldest first: every one since the line last restarted. */
-    samples: [] as ChainClockFittedSample[],
+    samples: noSamples,
     /** A sample the line could not explain, set aside; a second one in a row restarts the line from the two. */
-    setAside: undefined as ChainClockFittedSample | undefined,
+    setAside: noSetAside,
     /** The weighted mean of the samples' moments on our clock: each one midway through its round trip. */
-    meanAt: undefined as number | undefined,
+    meanAt: noMeanAt,
     /** The weighted mean of the samples' positions. */
-    meanPosition: undefined as number | undefined,
+    meanPosition: noMeanPosition,
     /** The chain's slots or blocks per ms of our clock: the line's slope. */
-    positionsPerMs: undefined as number | undefined,
+    positionsPerMs: noPositionsPerMs,
     /** The weighted spread of the samples' moments: the weighted sum of their squared distances from `meanAt`. */
-    spreadOfSampleTimes: undefined as number | undefined,
+    spreadOfSampleTimes: noSpreadOfSampleTimes,
     /** The sum of the samples' weights: one over the variance, in slots or blocks squared, of where each says the chain was. */
-    totalWeight: undefined as number | undefined,
+    totalWeight: noTotalWeight,
     /**
      * How far the samples fall from the line against what their own round
      * trips and whole-number readings explain: 1 when those explain it, more
      * when the chain's node answers further off, such as finality moving on
      * in lumps.
      */
-    residualScale: undefined as number | undefined,
+    residualScale: noResidualScale,
     /**
      * The sum, over every sample that landed while there was a line, of how
      * far it landed from where the line said it would be, squared, beyond
@@ -118,7 +129,7 @@ export const ChainClockGraph = define({
         unsynced: { ...estimate },
         tracking: { ...estimate },
         stale: { ...estimate },
-        waitingForConnection: { ...estimate, waitingOn: [] as string[] },
+        waitingForConnection: { ...estimate, waitingOn: noWaitingOn },
     },
     edges: {
         sampledWhileUnsynced: { from: 'unsynced', to: 'unsynced', on: 'sampleLeftRateUnknown.next' },
@@ -169,7 +180,7 @@ export type ChainClockState = StateUnion<typeof ChainClockGraph.nodes>;
  */
 export const ChainClockSampleGraph = define(
     readThroughConnectionsOf({
-        position: undefined as number | undefined,
+        position: noPosition,
         sentAt: 0,
         receivedAt: 0,
     })

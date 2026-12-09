@@ -1,3 +1,5 @@
+import { type NodeData } from '@yaw-rx/ystate';
+
 /**
  * A connection whose requests go through grants (`grantedClients`): every
  * request to its endpoint, whatever it is for, takes a turn from them, and
@@ -17,7 +19,7 @@
  * @param serving The data `ready` carries, which `overwhelmed` carries too.
  * @returns The node and edges.
  */
-export const pacedOf = <TServing extends object>(serving: TServing) => ({
+export const pacedOf = <TServing extends NodeData>(serving: TServing) => ({
     nodes: {
         overwhelmed: {
             ...serving,

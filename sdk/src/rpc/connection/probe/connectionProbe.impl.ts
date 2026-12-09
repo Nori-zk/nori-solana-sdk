@@ -1,3 +1,4 @@
+import { type RunningMachineSet } from '@yaw-rx/ystate';
 import {
     asapScheduler,
     combineLatest,
@@ -22,7 +23,7 @@ import {
     tap,
     timer,
 } from 'rxjs';
-import { currentNode$, type StartedMachine } from '../../../utils/machines.js';
+import { currentNode$ } from '../../../utils/machines.js';
 import {
     checkFailedWith,
     checkPassedNow,
@@ -74,7 +75,7 @@ interface QueuedProbeCheck extends ProbeCheck {
  * @returns The running probe, with `checkNow()`. Its owner ends it with `stop()`.
  */
 export function startProbeMachine({ scheduled$, forced }: ProbeChecks) {
-    const started$ = new ReplaySubject<StartedMachine<ConnectionProbeState>>(1);
+    const started$ = new ReplaySubject<RunningMachineSet<typeof ConnectionProbeGraph.nodes, typeof ConnectionProbeGraph.edges>>(1);
     const state$ = currentNode$(started$);
     const queued = new Subject<QueuedProbeCheck>();
     const checkStarted = new Subject<{ startedAt: number; transportFailure: TransportFailure | undefined }>();
@@ -86,11 +87,11 @@ export function startProbeMachine({ scheduled$, forced }: ProbeChecks) {
             next: (started: { startedAt: number; transportFailure: TransportFailure | undefined }) => started,
         },
         checkPassed: {
-            $: () => checkEnded.pipe(filter((outcome): outcome is Extract<ProbeCheckOutcome, { passed: true }> => outcome.passed)),
+            $: () => checkEnded.pipe(filter((outcome) => outcome.passed === true)),
             next: ({ at }: Extract<ProbeCheckOutcome, { passed: true }>) => ({ checkedAt: at }),
         },
         checkFailed: {
-            $: () => checkEnded.pipe(filter((outcome): outcome is Extract<ProbeCheckOutcome, { passed: false }> => !outcome.passed)),
+            $: () => checkEnded.pipe(filter((outcome) => outcome.passed === false)),
             next: ({ at, reason, code }: Extract<ProbeCheckOutcome, { passed: false }>) => ({ since: at, reason, code }),
         },
     });

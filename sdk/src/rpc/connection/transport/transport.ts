@@ -1,4 +1,4 @@
-import { type GraphState, type StartedMachine } from '../../../utils/machines.js';
+import { type RunningMachine } from '@yaw-rx/ystate';
 import { type ConnectionProbeMachine } from '../probe/connectionProbe.impl.js';
 
 /**
@@ -9,8 +9,8 @@ import { type ConnectionProbeMachine } from '../probe/connectionProbe.impl.js';
  * clients and controls beside them.
  */
 export interface Transport {
-    connection: StartedMachine<GraphState>;
-    connectionProbe: Pick<ConnectionProbeMachine, 'state$' | 'checkNow'>;
+    connection: RunningMachine;
+    connectionProbe: ConnectionProbeMachine;
     /** The transport's own clients and controls. */
     [member: string]: unknown;
 }

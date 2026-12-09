@@ -212,7 +212,7 @@ export function createProofRequestStateMachine(
     );
 
     const implemented = ProofRequestStateGraph.implement({
-        ...readMachineTransitions<ProofRequestNodeData<'current'>>(moves$),
+        ...readMachineTransitions<ProofRequestNodeData<'current'>, FollowedSnapshot>(moves$),
         // Neither proven nor replaced: the snapshot the read found.
         valueArrived: {
             $: () =>

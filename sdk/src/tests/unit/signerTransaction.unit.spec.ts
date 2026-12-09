@@ -79,7 +79,7 @@ async function setUp() {
 
 /** The nodes a machine is in while watched for 50 ms. */
 const nodesDuring = async (machine: Parameters<typeof statesDuring>[0]) =>
-    new Set((await statesDuring(machine, 50)).map((state) => (state as { node: string }).node));
+    new Set((await statesDuring(machine, 50)).map(({ node }) => node));
 
 describe('Ethereum transaction with a signer of the app\'s own', () => {
     test('waits in ready for a send request, then sends on the machine\'s own provider and ends sent, with its hash and sender', async () => {

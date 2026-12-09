@@ -1,9 +1,9 @@
 import { jest } from '@jest/globals';
-import { firstValueFrom, of } from 'rxjs';
+import { of } from 'rxjs';
 import { createNetworkMachine } from '../../rpc/connection/network.impl.js';
 import { createNetworkConnectionProbeMachine } from '../../rpc/connection/probe/probes/network/networkProbe.impl.js';
 import { createTestEndpointsConnectionProbeMachine } from '../../rpc/connection/probe/probes/network/testEndpointsProbe.impl.js';
-import { nodesUntil, statesDuring, waitForNode } from '../testUtils.js';
+import { expectMachineStopped, nodesUntil, statesDuring, waitForNode } from '../testUtils.js';
 
 const FIRST_ENDPOINT = 'https://first-test-endpoint.test/';
 const SECOND_ENDPOINT = 'https://second-test-endpoint.test/';
@@ -103,7 +103,7 @@ describe('network machine', () => {
         const { network, close } = startNetwork();
         await waitForNode(network, 'online');
         network.stop();
-        expect(await firstValueFrom(network.status$)).toBe('stopped');
+        await expectMachineStopped(network);
         close();
     });
 });

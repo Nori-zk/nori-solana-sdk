@@ -1,20 +1,25 @@
+import { type NodeData, type StateUnion } from '@yaw-rx/ystate';
 import { filter, map, type Observable, switchMap } from 'rxjs';
-import { type GraphState } from '../../utils/machines.js';
+import { type ConnectionNodes } from './connection.impl.js';
 import { chainChangesIn$, type ConnectionChain, onOtherChain } from './chain/chain.js';
 import { type ConnectionProbeMachine } from './probe/connectionProbe.impl.js';
 import { nextCheckEnded$, type ProbeCheckEnded } from './probe/connectionProbeOutcomes.js';
 import { isNode, runOnceOnEntry$ } from '@yaw-rx/ystate/selectors';
 
 /** What the transitions of a graph spreading `connectionReadyOutcomesEdges` react to. */
-export interface ConnectionReadyOutcomesTransitionsOptions<TCarried extends object, TWrongNetwork extends object = object> {
+export interface ConnectionReadyOutcomesTransitionsOptions<
+    TCarried extends NodeData,
+    TWrongNetwork extends NodeData,
+    TNodes extends ConnectionNodes<TCarried>,
+> {
     /** The connection's running probe, once it exists. */
-    connectionProbe$: Observable<Pick<ConnectionProbeMachine, 'state$'>>;
+    connectionProbe$: Observable<ConnectionProbeMachine>;
     /** The connection's chain. */
     chain$: ConnectionChain;
     /** The chain the connection should be on. */
     expectedChain: string;
     /** The connection machine's states, from `currentNode$`. */
-    state$: Observable<GraphState>;
+    state$: Observable<StateUnion<TNodes>>;
     /** The data every live node carries besides its own, from the node it leaves. */
     carry: (source: TCarried) => TCarried;
     /** What the graph's `wrongNetwork` carries besides what was found (the wallet's `lastSwitchError`). */
@@ -31,9 +36,9 @@ export interface ConnectionReadyOutcomesTransitionsOptions<TCarried extends obje
  * @param state$ The connection machine's states.
  * @returns The state each such check ends in.
  */
-export function probeCheckWhileReady$(
-    connectionProbe$: Observable<Pick<ConnectionProbeMachine, 'state$'>>,
-    state$: Observable<GraphState>
+export function probeCheckWhileReady$<TCarried extends NodeData, TNodes extends ConnectionNodes<TCarried>>(
+    connectionProbe$: Observable<ConnectionProbeMachine>,
+    state$: Observable<StateUnion<TNodes>>
 ): Observable<ProbeCheckEnded> {
     return runOnceOnEntry$(state$, 'ready', () => connectionProbe$.pipe(switchMap(nextCheckEnded$)));
 }
@@ -52,9 +57,11 @@ export function probeCheckWhileReady$(
  *   `wrongNetwork` carries besides.
  * @returns The transitions, by name.
  */
-export function connectionReadyOutcomesTransitions<TCarried extends object, TWrongNetwork extends object = object>(
-    options: ConnectionReadyOutcomesTransitionsOptions<TCarried, TWrongNetwork>
-) {
+export function connectionReadyOutcomesTransitions<
+    TCarried extends NodeData,
+    TWrongNetwork extends NodeData,
+    TNodes extends ConnectionNodes<TCarried>,
+>(options: ConnectionReadyOutcomesTransitionsOptions<TCarried, TWrongNetwork, TNodes>) {
     const { carry, expectedChain, wrongNetworkData } = options;
     const probeCheck$ = probeCheckWhileReady$(options.connectionProbe$, options.state$);
     return {
@@ -64,7 +71,7 @@ export function connectionReadyOutcomesTransitions<TCarried extends object, TWro
             next: (
                 { data }: Extract<ProbeCheckEnded, { node: 'connected' }>,
                 _dest: unknown,
-                source: TCarried & { url: string }
+                source: ConnectionNodes<TCarried>['ready']
             ) => ({ ...carry(source), url: source.url, checkedAt: data.checkedAt }),
         },
         backgroundCheckFoundOtherNetwork: {
@@ -76,8 +83,8 @@ export function connectionReadyOutcomesTransitions<TCarried extends object, TWro
             next: (
                 { url, found, expected }: { url: string; found: string; expected: string },
                 _dest: unknown,
-                source: TCarried
-            ) => ({ ...carry(source), ...(wrongNetworkData as TWrongNetwork), url, found, expected, failedChecks: 1 }),
+                source: ConnectionNodes<TCarried>['ready']
+            ) => ({ ...carry(source), ...wrongNetworkData, url, found, expected, failedChecks: 1 }),
         },
         backgroundCheckFailed: {
             $: () =>
@@ -85,7 +92,7 @@ export function connectionReadyOutcomesTransitions<TCarried extends object, TWro
             next: (
                 { data }: Extract<ProbeCheckEnded, { node: 'disconnected' }>,
                 _dest: unknown,
-                source: TCarried & { url: string }
+                source: ConnectionNodes<TCarried>['ready']
             ) => ({ ...carry(source), url: source.url, failedChecks: 1, error: data.reason }),
         },
     };

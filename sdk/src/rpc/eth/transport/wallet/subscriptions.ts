@@ -120,7 +120,7 @@ export function walletSubscriptionEvents$<TResult>(
  */
 export function walletSubscription$<TResult>(provider: Eip1193EventProvider, params: unknown[]): Observable<TResult> {
     return walletSubscriptionEvents$<TResult>(provider, params).pipe(
-        filter((event): event is Extract<SubscriptionEvent<TResult>, { kind: 'notification' }> => event.kind === 'notification'),
+        filter((event) => event.kind === 'notification'),
         map(({ result }) => result)
     );
 }

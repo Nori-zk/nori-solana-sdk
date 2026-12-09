@@ -15,6 +15,6 @@ import { chainOfRpcUrl$, chainPerAttempt, type ConnectionChain } from './chain.j
  */
 export const rpcChain = (
     attempt$: Observable<string>,
-    probe: Pick<ConnectionProbeMachine, 'state$'>,
+    probe: ConnectionProbeMachine,
     ask: (url: string) => Observable<string>
 ): ConnectionChain => chainPerAttempt(attempt$, (url) => chainOfRpcUrl$(url, probe, ask)).chain$;
