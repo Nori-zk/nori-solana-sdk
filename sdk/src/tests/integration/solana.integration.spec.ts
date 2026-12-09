@@ -319,13 +319,13 @@ describe('the Solana value machines, on a local validator', () => {
 });
 
 describe('the Solana websocket on the local validator', () => {
-    test('is ready once its socket opens and its probe passes, and a quiet socket stays ready across heartbeats: the node answers the ping', async () => {
+    test('is ready once its socket opens and its probe passes, and a quiet socket stays ready across heartbeats: the node answers getHealth', async () => {
         const connections = await connectTo(WS_URL);
         const websocket = connections.solana.websocket.connection;
         if (websocket === undefined) throw new Error('The connections have a Solana websocket.');
         await waitForNode(websocket, 'ready', WAIT_MS);
 
-        // With checks every 500 ms, a socket is pinged after 500 ms of quiet and dropped after 1000 ms without a reply.
+        // With checks every 500 ms, a socket sends getHealth after 500 ms of quiet and is dropped after 1000 ms without a reply.
         const quiet = await statesDuring(websocket, 4_000);
 
         expect(new Set(quiet.map(({ node }) => node))).toEqual(new Set(['ready']));

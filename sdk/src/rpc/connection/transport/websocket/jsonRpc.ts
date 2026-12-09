@@ -172,16 +172,19 @@ const HEARTBEAT_ID = 'heartbeat';
 /**
  * The heartbeat of an RPC node's websocket: a JSON-RPC request, sent once
  * nothing has been received for an interval, whose reply proves the socket
- * alive. A node replies to every request carrying an id, with an answer or
- * with an error for a method it does not serve, so any reply counts; a
- * socket that receives nothing for two intervals counts as dropped.
+ * alive. Not every endpoint replies to a method it does not serve (Helius
+ * leaves `ping` unanswered, where Solana's public endpoint answers it with
+ * `-32601`), so the request is one of the chain's own methods every node
+ * serves, given by the vendor. Any reply carrying its id counts, an error
+ * included: the node answered.
  *
+ * @param method A method every node of the chain serves, with no params.
  * @param intervalMs How long without receiving anything before sending it.
  * @returns The heartbeat.
  */
-export function jsonRpcHeartbeat(intervalMs: number): WebSocketHeartbeat<JsonRpcRequest, JsonRpcReceived> {
+export function jsonRpcHeartbeat(method: string, intervalMs: number): WebSocketHeartbeat<JsonRpcRequest, JsonRpcReceived> {
     return {
-        ping: request('ping', [], HEARTBEAT_ID),
+        ping: request(method, [], HEARTBEAT_ID),
         isPong: (message) => isJsonRpcReply(message) && message.id === HEARTBEAT_ID,
         intervalMs,
     };

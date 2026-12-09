@@ -107,8 +107,9 @@ const slotOfPush = (push: unknown): bigint | undefined => {
  * Opens a Solana RPC node's reconnecting websocket, which the Solana changes
  * machine subscribes on. A Solana node's websocket cannot be asked its
  * chain, so the configuration gives it (`genesisHash`).
- * Once nothing has been received for a check interval it pings
- * (`jsonRpcHeartbeat`), so a quiet socket that died is found.
+ * Once nothing has been received for a check interval it sends `getHealth`
+ * (`jsonRpcHeartbeat`), which every Solana node answers, so a quiet socket
+ * that died is found.
  *
  * @param config The websocket URL, the attempts allowed and the timings.
  * @param network The running network machine the connection follows.
@@ -126,7 +127,7 @@ export function solanaWebsocket(
 ) {
     const { healthCheckIntervalMs, healthCheckTimeoutMs } = resolveHealthCheckTimings(config);
     return websocketConnection({
-        heartbeat: jsonRpcHeartbeat(healthCheckIntervalMs),
+        heartbeat: jsonRpcHeartbeat('getHealth', healthCheckIntervalMs),
         ...config,
         decode: decodeSolanaJsonRpc,
         network,

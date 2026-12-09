@@ -76,8 +76,49 @@ describe('websocket connection', () => {
         );
 
         await waitForNode(websocket.connection,'ready');
-        const asked = server.received.map(({ method }) => method).filter((method) => method !== 'ping');
+        const asked = server.received.filter(({ id }) => id !== 'heartbeat').map(({ method }) => method);
         expect(asked).toEqual([]);
+        websocket.socket.complete();
+    });
+
+    test('a quiet Solana websocket on a node that leaves methods it does not serve unanswered, as Helius leaves ping, stays ready on one socket: its heartbeat is getHealth', async () => {
+        const server = websocketServer(({ method }) => (method === 'getHealth' ? { result: 'ok' } : 'noReply'));
+        const websocket = solanaWebsocket(
+            { url: SOLANA_URL, WebSocketCtor: server.WebSocketCtor, ...FAST_TIMINGS },
+            online,
+            networkProbe().probe,
+            EXPECTED_GENESIS_HASH,
+            NEVER
+        );
+
+        await waitForNode(websocket.connection, 'ready');
+        const quiet = await statesDuring(websocket.connection, 1_000);
+
+        expect(new Set(quiet.map(({ node }) => node))).toEqual(new Set(['ready']));
+        expect(server.sockets.length).toBe(1);
+        expect(new Set(server.received.filter(({ id }) => id === 'heartbeat').map(({ method }) => method))).toEqual(
+            new Set(['getHealth'])
+        );
+        websocket.socket.complete();
+    });
+
+    test('a heartbeat answered with an error still proves the socket alive: the node answered', async () => {
+        const server = websocketServer(({ method }) =>
+            method === 'getHealth' ? { error: { code: -32005, message: 'Node is unhealthy' } } : 'noReply'
+        );
+        const websocket = solanaWebsocket(
+            { url: SOLANA_URL, WebSocketCtor: server.WebSocketCtor, ...FAST_TIMINGS },
+            online,
+            networkProbe().probe,
+            EXPECTED_GENESIS_HASH,
+            NEVER
+        );
+
+        await waitForNode(websocket.connection, 'ready');
+        const quiet = await statesDuring(websocket.connection, 1_000);
+
+        expect(new Set(quiet.map(({ node }) => node))).toEqual(new Set(['ready']));
+        expect(server.sockets.length).toBe(1);
         websocket.socket.complete();
     });
 
@@ -101,7 +142,7 @@ describe('websocket connection', () => {
         await waitForNode(websocket.connection,'ready');
         const quiet = await statesDuring(websocket.connection, 500);
         expect(new Set(quiet.map(({ node }) => node))).toEqual(new Set(['ready']));
-        expect(server.received.some(({ method }) => method === 'ping')).toBe(true);
+        expect(server.received.some(({ id, method }) => id === 'heartbeat' && method === 'eth_chainId')).toBe(true);
 
         const dropped = waitForNode(websocket.connection,'waitingToRetry');
         server.silent.on = true;
@@ -124,7 +165,7 @@ describe('websocket connection', () => {
             )
         );
 
-        expect(server.received.slice(before).map(({ method }) => method)).not.toContain('ping');
+        expect(server.received.slice(before).map(({ id }) => id)).not.toContain('heartbeat');
         websocket.socket.complete();
     });
 

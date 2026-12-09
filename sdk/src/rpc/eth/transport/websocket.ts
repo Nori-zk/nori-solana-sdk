@@ -65,8 +65,9 @@ const ethereumWebsocketTransport = (
  * Opens an Ethereum node's reconnecting websocket (a `wss://` RPC URL),
  * checking on each socket that it serves the expected chain (`eth_chainId`,
  * then `eth_blockNumber`), so the connection has `wrongNetwork`. Once nothing
- * has been received for a check interval it pings (`jsonRpcHeartbeat`), so a
- * quiet socket that died is found.
+ * has been received for a check interval it sends `eth_chainId`
+ * (`jsonRpcHeartbeat`), which every Ethereum node answers, so a quiet socket
+ * that died is found.
  *
  * @param config The websocket URL, the attempts allowed and the timings.
  * @param network The running network machine the connection follows.
@@ -86,7 +87,7 @@ export function ethereumWebsocket(
 ) {
     const { healthCheckIntervalMs, healthCheckTimeoutMs } = resolveHealthCheckTimings(config);
     const connection = websocketConnection({
-        heartbeat: jsonRpcHeartbeat(healthCheckIntervalMs),
+        heartbeat: jsonRpcHeartbeat('eth_chainId', healthCheckIntervalMs),
         ...config,
         decode: decodeJsonRpc,
         network,
