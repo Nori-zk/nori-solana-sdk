@@ -85,6 +85,7 @@ export function checkConnectionsOptions(options: ConnectionsOptions): void {
                 expect(`ethereum.websocket[${index}].url`, entry?.url, isWebsocketUrl, 'a ws(s) URL')
             );
     }
+    expect('ethereum.pollIntervalMs', ethereum.pollIntervalMs, optional(isPositiveNumber), 'a number above 0');
     expect('ethereum.order.calls', ethereum.order?.calls, optional(isListOf(isRequestTransport)), 'a list of http, websocket, wallet');
     expect('ethereum.order.logs', ethereum.order?.logs, optional(isListOf(isRequestTransport)), 'a list of http, websocket, wallet');
     expect(
@@ -109,6 +110,7 @@ export function checkConnectionsOptions(options: ConnectionsOptions): void {
         if (solana.http === undefined && solana.websocket === undefined)
             problems.push('solana must have at least one of http and websocket without a cluster, got none');
     }
+    expect('solana.pollIntervalMs', solana.pollIntervalMs, optional(isPositiveNumber), 'a number above 0');
     const websockets = solana.websocket;
     if (websockets !== undefined) {
         if (!Array.isArray(websockets) || websockets.length === 0)

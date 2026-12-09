@@ -22,6 +22,7 @@ import {
     throwError,
 } from 'rxjs';
 import { type ChainClock, chainPositionEstimateOf$ } from '../../chains/chainClock.impl.js';
+import { ETHEREUM_NETWORKS } from '../../chains/ethereum.const.js';
 import { createEthereumClockMachine } from '../../chains/ethereumClock.impl.js';
 import { createSolanaClockMachine } from '../../chains/solanaClock.impl.js';
 import { messageOf } from '../../utils/messageOf.js';
@@ -63,7 +64,7 @@ import { SERVING_NODES } from './connection.js';
 import { RequestNotSentError } from './transport/http/grants.js';
 import { ConnectionNotReadyError, type TransportName, type TransportState } from './connectionNotReady.js';
 import { type ConnectionProbeMachine } from './probe/connectionProbe.impl.js';
-import { type HealthCheckTimings, resolveHealthCheckTimings } from './healthCheckTimings.js';
+import { type HealthCheckTimings } from './healthCheckTimings.js';
 import { type JsonRpcSubscription } from './transport/websocket/jsonRpc.js';
 import { createNetworkMachine } from './network.impl.js';
 import { createNetworkConnectionProbeMachine } from './probe/probes/network/networkProbe.impl.js';
@@ -208,6 +209,15 @@ function orderFor<TTransport extends RequestTransport>(
     );
 }
 
+/**
+ * How often Ethereum's chain changes machines poll while no transport can subscribe, by default: one slot, as a new
+ * block comes no more often.
+ */
+export const DEFAULT_ETHEREUM_POLL_INTERVAL_MS = ETHEREUM_NETWORKS.sepolia.secondsPerSlot * 1000;
+
+/** How often Solana's chain changes machines poll while its websocket does not serve, by default. */
+export const DEFAULT_SOLANA_POLL_INTERVAL_MS = 5_000;
+
 /** Whether a failure is the pool being released as its channel moved on: the asker asks the next pool. */
 const releasedAsTheChannelMovedOn = (error: unknown): boolean => error instanceof SeatPoolReleasedError;
 
@@ -220,13 +230,14 @@ const releasedAsTheChannelMovedOn = (error: unknown): boolean => error instanceo
  *
  * @param transports The configured transports.
  * @param order The configurer's order per kind of request.
- * @param pollIntervalMs How often the chain changes machine polls while no transport can subscribe.
+ * @param pollIntervalMs How often the chain changes machine polls while no transport can subscribe (default: one
+ *   slot, 12 s: a new block comes no more often).
  * @returns The chain object.
  */
 export function ethereumChain(
     transports: EthereumTransports,
     order: EthereumOrder = {},
-    pollIntervalMs = 5_000
+    pollIntervalMs = DEFAULT_ETHEREUM_POLL_INTERVAL_MS
 ) {
     const { http, websocket, wallet } = transports;
     const configured = (transport: RequestTransport) => transports[transport] !== undefined;
@@ -691,10 +702,10 @@ const SOLANA_ORDER: Record<RequestKind, RequestTransport[]> = {
  * wallet, which signs; each with its machine and `close()`.
  *
  * @param transports The transports.
- * @param pollIntervalMs How often the Solana changes machine polls while the websocket is not open.
+ * @param pollIntervalMs How often the Solana changes machine polls while the websocket is not open (default: 5 s).
  * @returns The Solana chain object.
  */
-export function solanaChain({ http, websocket, wallet }: SolanaTransports, pollIntervalMs = 5_000) {
+export function solanaChain({ http, websocket, wallet }: SolanaTransports, pollIntervalMs = DEFAULT_SOLANA_POLL_INTERVAL_MS) {
     // Solana's wallet only signs and sends, so it is no request transport.
     const provided: ProvidedTransports = { http: http !== undefined, websocket: websocket !== undefined };
     const configuredTransports: ConfiguredTransports = { chain: 'solana', order: SOLANA_ORDER, provided };
@@ -965,7 +976,12 @@ export interface EthereumWebsocketOptions {
  * wrapping round.
  */
 export interface ConnectionsOptions {
-    ethereum: { expectedChainId: bigint; order?: EthereumOrder } & (
+    ethereum: {
+        expectedChainId: bigint;
+        order?: EthereumOrder;
+        /** How often its chain changes machines poll while no transport can subscribe, in ms (default: 12000). */
+        pollIntervalMs?: number;
+    } & (
         | { http: { rpcUrls: string[] }; websocket?: EthereumWebsocketOptions[]; wallet?: true }
         | { http?: { rpcUrls: string[] }; websocket: EthereumWebsocketOptions[]; wallet?: true }
         | { http?: { rpcUrls: string[] }; websocket?: EthereumWebsocketOptions[]; wallet: true }
@@ -976,8 +992,10 @@ export interface ConnectionsOptions {
               http?: { rpcUrls: string[] };
               websocket?: SolanaWebsocketOptions[];
               wallet?: true;
+              /** How often its chain changes machines poll while the websocket does not serve, in ms (default: 5000). */
+              pollIntervalMs?: number;
           }
-        | ({ expectedGenesisHash: string; wallet?: true } & (
+        | ({ expectedGenesisHash: string; wallet?: true; pollIntervalMs?: number } & (
               | { http: { rpcUrls: string[] }; websocket?: SolanaWebsocketOptions[] }
               | { http?: { rpcUrls: string[] }; websocket: SolanaWebsocketOptions[] }
           ));
@@ -1032,7 +1050,6 @@ function openConnections(options: ConnectionsOptions) {
         ...(options.WebSocketCtor && { WebSocketCtor: options.WebSocketCtor }),
     };
     const { expectedChainId } = options.ethereum;
-    const { healthCheckIntervalMs } = resolveHealthCheckTimings(timings);
 
     // Each chain's one clock, as a stream: it emits the running clock, errors with its factory's refusal when the
     // chain cannot be sampled (`TransportsNotProvidedError`), and completes when the clock is closed. Each clock reads
@@ -1075,7 +1092,7 @@ function openConnections(options: ConnectionsOptions) {
     const ethereum = ethereumChain(
         { http: ethereumHttpTransport, websocket: ethereumWs, wallet: ethereumWalletTransport },
         options.ethereum.order,
-        healthCheckIntervalMs
+        options.ethereum.pollIntervalMs
     );
 
     const solanaOptions = options.solana;
@@ -1118,7 +1135,7 @@ function openConnections(options: ConnectionsOptions) {
             websocket: solanaWs,
             wallet: solanaWalletTransport,
         },
-        healthCheckIntervalMs
+        solanaOptions.pollIntervalMs
     );
     const chains = {
         ethereum: Object.assign(ethereum, {

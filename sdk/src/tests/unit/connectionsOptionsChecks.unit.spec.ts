@@ -114,15 +114,17 @@ describe('createConnections options', () => {
 
     test('every problem is listed at once, in one error', () => {
         const problems = problemsOf({
-            ethereum: { expectedChainId: 0n, http: { rpcUrls: [] } },
-            solana: { cluster: 'nowhere' },
+            ethereum: { expectedChainId: 0n, http: { rpcUrls: [] }, pollIntervalMs: 0 },
+            solana: { cluster: 'nowhere', pollIntervalMs: -5 },
             retries: { maxAttempts: 1.5 },
             healthChecks: { intervalMs: -1 },
         });
         expect(problems).toEqual([
             'ethereum.expectedChainId must be a bigint above 0, got 0n',
             'ethereum.http.rpcUrls must be a list of at least one http(s) URL, got []',
+            'ethereum.pollIntervalMs must be a number above 0, got 0',
             `solana.cluster must be one of ${Object.keys(PUBLIC_SOLANA_CLUSTERS).join(', ')}, got "nowhere"`,
+            'solana.pollIntervalMs must be a number above 0, got -5',
             'healthChecks.intervalMs must be a number above 0, got -1',
             'retries.maxAttempts must be a whole number above 0, got 1.5',
         ]);

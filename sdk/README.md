@@ -94,12 +94,14 @@ const { network, ethereum, solana, nori, close } = createConnections({
             logs: ['http', 'wallet'],
             subscriptions: ['websocket', 'wallet'],
         },
+        pollIntervalMs: 12_000, // optional: how often new blocks are polled while nothing can subscribe
     },
     solana: {
         cluster: 'devnet', // or { expectedGenesisHash, http: { rpcUrls } } for any other cluster
         http: { rpcUrls: ['https://…'] }, // optional: default, the cluster's public URL
         websocket: { url: 'wss://…' }, // optional: default, the ready http URL over wss
         wallet: true, // optional: the user's Solana wallet, to sign and send the app's Solana transactions
+        pollIntervalMs: 5_000, // optional: how often Solana is polled while the websocket does not serve
     },
     nori: { websocket: { url: 'wss://…' } }, // optional: default, wss://wss.solana.nori.it.com
     healthChecks: { intervalMs: 5_000, timeoutMs: 3_000 }, // optional, for every transport
@@ -259,7 +261,7 @@ On Ethereum, `createChainChangesMachine(connections.ethereum)` counts every new 
 | `{ signature, commitment }` | the transaction reaching the commitment | `signatureSubscribe` |
 
 - `subscribed`: subscribed on `data.transport`, the first transport in the chain's subscriptions order that is usable and serves the subscription (Solana's only one is its websocket); the node's acknowledgement (`acknowledged`) is where it starts following, and each push after it is a change. A transport that refuses the subscription (a wallet without `eth_subscribe`, a node refusing the filter) is recorded in `unsupported` and passed over (`subscriptionRefused`). A subscription that ends any other way is lost (`subscriptionLost`): it polls, holding the transport in `lostOn`, and subscribes on that transport again once it has been unusable and is usable again; another usable transport is subscribed on at once.
-- `polling`: no transport can subscribe; it polls the calls order every interval (5 s by default), and waits in `polling` while no transport in that order can take a call. `lastPolled` is the last block (on Solana, the last finalized slot) polled; the first poll, sent at once, is where it starts following. A new block is a change, or with a filter, a new block holding a matching log; on Solana, a new finalized slot, or with an address, a transaction mentioning it in a slot after it. On Ethereum, after a gap longer than one log query, it moves on to the latest block and counts one change instead of reading the gap.
+- `polling`: no transport can subscribe; it polls the calls order every interval (`ethereum.pollIntervalMs`, 12 s by default, one slot; `solana.pollIntervalMs`, 5 s by default; apart from `healthChecks.intervalMs`), and waits in `polling` while no transport in that order can take a call. `lastPolled` is the last block (on Solana, the last finalized slot) polled; the first poll, sent at once, is where it starts following. A new block is a change, or with a filter, a new block holding a matching log; on Solana, a new finalized slot, or with an address, a transaction mentioning it in a slot after it. On Ethereum, after a gap longer than one log query, it moves on to the latest block and counts one change instead of reading the gap.
 - `pollFailed`: a poll failed; it polls again after the interval, or subscribes once a transport can.
 - Moving between subscribing and polling counts a change, as one may fall between the two.
 
