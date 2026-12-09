@@ -23,7 +23,7 @@ import { EthRpcTransportError, NoWalletConfiguredError } from '../../rpc/eth/err
 import { SolanaRpcTransportError } from '../../rpc/solana/errors.js';
 import { createSolanaChangesMachine } from '../../rpc/solana/solanaChanges.impl.js';
 import { type SolanaRpc } from '../../rpc/solana/transport/http.js';
-import { QUEUE_ADDRESS, statesDuring, testSubscriber, waitForNode, waitForState } from '../testUtils.js';
+import { QUEUE_ADDRESS, statesDuring, testSubscriber, waitForState } from '../testUtils.js';
 import { type GraphState } from '../../utils/machines.js';
 
 /**
@@ -237,8 +237,8 @@ describe('the chain changes machine', () => {
         websocket.push();
         await stateWhere(changes, (state) => state.node === 'subscribed' && changesOf(state) === before + 1);
 
-        changes.close();
-        await waitForNode(changes, 'closed', 1_000);
+        changes.stop();
+        expect(await firstValueFrom(changes.status$)).toBe('stopped');
     });
 
     test('the websocket stopping serving moves it to polling, and it subscribes again once the node accepts the subscription on the new session', async () => {
@@ -261,7 +261,7 @@ describe('the chain changes machine', () => {
         websocket.events$.next({ kind: 'acknowledged' });
         const again = await stateWhere(changes, (state) => state.node === 'subscribed');
         expect(changesOf(again)).toBeGreaterThan(changesOf(polling));
-        changes.close();
+        changes.stop();
     });
 
     test('its pool giving the seat to another subscription moves it to polling, and a seat back moves it to subscribing', async () => {
@@ -279,7 +279,7 @@ describe('the chain changes machine', () => {
 
         websocket.seatAndAccept();
         await stateWhere(changes, (state) => state.node === 'subscribed' && state.data.acknowledged);
-        changes.close();
+        changes.stop();
     });
 
     test('a subscribe asked for with an `only` support takes an `only` seat', async () => {
@@ -290,7 +290,7 @@ describe('the chain changes machine', () => {
         );
         const changes = createChainChangesMachine(ethereum, undefined, { subscriptions: { only: ['websocket'] } });
         expect(websocket.asked[0]?.priority).toBe('only');
-        changes.close();
+        changes.stop();
     });
 
     test('a support that takes pushes only through a transport the app did not provide is refused when the machine is made', () => {
@@ -318,7 +318,7 @@ describe('the chain changes machine', () => {
         await stateWhere(changes, (state) => state.node === 'polling' && state.data.lastPolled === 100);
         const nodes = (await statesDuring(changes, 200)).map(({ node }) => node);
         expect(new Set(nodes)).toEqual(new Set(['polling']));
-        changes.close();
+        changes.stop();
     });
 
     test('with a logs filter, a block holding a matching log is a change, and a gap counts once unread', async () => {
@@ -341,7 +341,7 @@ describe('the chain changes machine', () => {
             (state) => state.node === 'polling' && state.data.lastPolled === head.number && state.data.changes === 2
         );
         expect(logs.reads).toBe(readsBeforeGap);
-        changes.close();
+        changes.stop();
     });
 });
 
@@ -403,12 +403,14 @@ describe('forSolana$', () => {
     });
 
     test('a request that got no response errors as unanswered; any other failure is thrown as is', async () => {
-        const { solana } = solanaOf('ready', fakeSolanaRpc({ slot: 7, failNext: false }));
+        const { solana, http } = solanaOf('ready', fakeSolanaRpc({ slot: 7, failNext: false }));
         const unanswered = await firstValueFrom(
             forSolana$(solana, subscriber, () => throwError(() => new SolanaRpcTransportError('no response', undefined)))
         ).catch((error: unknown) => error);
         expect(unanswered).toBeInstanceOf(ConnectionNotReadyError);
-        expect((unanswered as ConnectionNotReadyError).notReady[0].state.node).toBe('noResponse');
+        expect((unanswered as ConnectionNotReadyError).notReady).toEqual([
+            { transport: 'solana.http', state: { node: 'ready', data: { url: http.url } }, noResponse: 'no response' },
+        ]);
 
         await expect(
             firstValueFrom(forSolana$(solana, subscriber, () => throwError(() => new Error('account not found'))))
@@ -418,9 +420,7 @@ describe('forSolana$', () => {
     test('with no http configured, every read errors as not configured', async () => {
         const solana = solanaChain({}, 20);
         const failure = await firstValueFrom(forSolana$(solana, subscriber, () => of('never'))).catch((error: unknown) => error);
-        expect((failure as ConnectionNotReadyError).notReady).toEqual([
-            { transport: 'solana.http', state: { node: 'notConfigured', data: {} } },
-        ]);
+        expect((failure as ConnectionNotReadyError).notReady).toEqual([{ transport: 'solana.http', notConfigured: true }]);
     });
 });
 
@@ -433,8 +433,8 @@ describe('the Solana changes machine', () => {
         await stateWhere(changes, (state) => state.node === 'polling' && state.data.lastPolled === 100);
         chain.slot = 101;
         await stateWhere(changes, (state) => state.node === 'polling' && state.data.lastPolled === 101 && state.data.changes === 1);
-        changes.close();
-        await waitForNode(changes, 'closed', 1_000);
+        changes.stop();
+        expect(await firstValueFrom(changes.status$)).toBe('stopped');
     });
 
     test('with an address, a new slot is a change only when a transaction mentioning it landed after the last one polled', async () => {
@@ -450,7 +450,7 @@ describe('the Solana changes machine', () => {
         await stateWhere(changes, (state) => state.node === 'polling' && state.data.lastPolled === 102 && state.data.changes === 1);
         chain.slot = 103;
         await stateWhere(changes, (state) => state.node === 'polling' && state.data.lastPolled === 103 && state.data.changes === 1);
-        changes.close();
+        changes.stop();
     });
 
     test('subscribes for transactions mentioning the address once the websocket\'s pool seats it and the node accepts it, and polls once it stops serving', async () => {
@@ -471,7 +471,7 @@ describe('the Solana changes machine', () => {
 
         websocket.moveTo('waitingToRetry');
         await stateWhere(changes, (state) => state.node === 'polling' && state.data.lastPolled === 100);
-        changes.close();
+        changes.stop();
     });
 
     test('waits in polling while http cannot serve a read, and polls once it can', async () => {
@@ -483,6 +483,6 @@ describe('the Solana changes machine', () => {
         expect(waiting.map(({ node, data }) => [node, 'lastPolled' in data ? data.lastPolled : 'none'])).toEqual([['polling', undefined]]);
         http.moveTo('ready');
         await stateWhere(changes, (state) => state.node === 'polling' && state.data.lastPolled === 100);
-        changes.close();
+        changes.stop();
     });
 });

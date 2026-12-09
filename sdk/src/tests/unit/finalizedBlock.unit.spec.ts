@@ -25,7 +25,7 @@ describe('Ethereum\'s latest finalized block', () => {
         const current = await waitForNode(finalized, 'current');
 
         expect(current.data).toEqual(expect.objectContaining({ blockNumber: 450, timestamp: 450 * 12 }));
-        finalized.close();
+        finalized.stop();
         close();
     });
 
@@ -38,7 +38,7 @@ describe('Ethereum\'s latest finalized block', () => {
         ethereum.finalizedBlock = 482;
 
         await waitForState(finalized, (state) => state.node === 'current' && state.data.blockNumber === 482, 10_000);
-        finalized.close();
+        finalized.stop();
         close();
     }, 15_000);
 
@@ -53,7 +53,7 @@ describe('Ethereum\'s latest finalized block', () => {
 
         world.ethereumAnswers = true;
         await waitForNode(finalized, 'current', 10_000);
-        finalized.close();
+        finalized.stop();
         close();
     }, 15_000);
 });

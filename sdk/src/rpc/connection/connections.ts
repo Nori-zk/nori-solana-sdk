@@ -827,8 +827,8 @@ export type Solana = ReturnType<typeof solanaChain>;
  * own endpoints.
  */
 export interface ChainConnections {
-    ethereum: Ethereum & { clock$: Observable<StartedMachine<ChainClockState>> };
-    solana: Solana & { clock$: Observable<StartedMachine<ChainClockState>> };
+    ethereum: Ethereum & { clock$: Observable<StartedMachine<ChainClockState> & Pick<RunningMachine, 'status$'>> };
+    solana: Solana & { clock$: Observable<StartedMachine<ChainClockState> & Pick<RunningMachine, 'status$'>> };
 }
 
 /** What the sdk's own functions reach a Solana chain object through; not on the object. */
@@ -1131,7 +1131,7 @@ function openConnections(options: ConnectionsOptions) {
             const clock = start();
             clock$.next(clock);
             return () => {
-                clock.close();
+                clock.stop();
                 clock$.complete();
             };
         } catch (refused) {
@@ -1182,7 +1182,7 @@ function openConnections(options: ConnectionsOptions) {
         close: () => {
             completeEthereumClock();
             completeSolanaClock();
-            ethereumAccount?.close();
+            ethereumAccount?.stop();
             ethereum.http.close();
             ethereum.websocket.close();
             ethereum.wallet.close();
@@ -1191,7 +1191,7 @@ function openConnections(options: ConnectionsOptions) {
             solana.wallet.close();
             nori.transitions.close();
             nori.websocket.close();
-            network.close();
+            network.stop();
             networkConnectionProbe.stop();
             testEndpointsProbe.stop();
         },

@@ -1,5 +1,5 @@
-import { type RunningMachine, type RunningNamespace } from '@yaw-rx/ystate';
-import { type Observable, type ObservedValueOf, switchMap, take } from 'rxjs';
+import { type MachineStatus, type RunningMachine, type RunningNamespace } from '@yaw-rx/ystate';
+import { filter, type Observable, type ObservedValueOf, switchMap, take } from 'rxjs';
 
 /** A graph state, as a running machine's `state$` emits it: one of its nodes and that node's data. */
 export type GraphState = ObservedValueOf<RunningMachine['state$']>;
@@ -39,5 +39,18 @@ export function currentNode$<TState extends GraphState>(
     return started$.pipe(
         take(1),
         switchMap((machine) => machine.state$)
+    );
+}
+
+/**
+ * Emits once when the machine is stopped.
+ *
+ * @param machine The running machine.
+ * @returns The machine's `stopped` status, once.
+ */
+export function machineStopped(machine: { status$: Observable<MachineStatus> }): Observable<MachineStatus> {
+    return machine.status$.pipe(
+        filter((status) => status === 'stopped'),
+        take(1)
     );
 }

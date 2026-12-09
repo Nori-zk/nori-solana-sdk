@@ -42,7 +42,7 @@ describe('proof request of transaction machine', () => {
         expect(current.data.proofRequest).toEqual(
             expect.objectContaining({ requestId: 4n, target: TARGET_A, blockNumber: 112 })
         );
-        ofTransaction.close();
+        ofTransaction.stop();
         close();
     });
 
@@ -70,7 +70,7 @@ describe('proof request of transaction machine', () => {
         expect(mined.node === 'current' && mined.data.proofRequest).toEqual(
             expect.objectContaining({ requestId: 10n, blockNumber: 130 })
         );
-        ofTransaction.close();
+        ofTransaction.stop();
         close();
     });
 });

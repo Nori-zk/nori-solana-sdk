@@ -20,7 +20,7 @@ import { ProofRequestOfTransactionGraph } from './proofRequestOfTransaction.js';
  *   (default: any transport in the configurer's order).
  * @returns The running machine; `current` carries `proofRequest` once mined. Its controls:
  *   - `retry()`: reads again now, without waiting, while failed.
- *   - `close()`: moves the machine to `closed`.
+ *   - `stop()`: stops the machine.
  * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
 export const createProofRequestOfTransactionMachine = (

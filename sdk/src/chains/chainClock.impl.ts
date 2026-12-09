@@ -10,7 +10,6 @@ import {
     of,
     repeat,
     ReplaySubject,
-    Subject,
     switchMap,
     take,
     takeWhile,
@@ -37,11 +36,9 @@ import {
     type ChainClockSampleState,
     type ChainClockState,
 } from './chainClock.js';
+import { type RunningMachine } from '@yaw-rx/ystate';
 import { isNode, nodeDataOnEntry$ } from '@yaw-rx/ystate/selectors';
-import { heldAcrossTransitions } from '@yaw-rx/ystate/operators';
-
-/** A state of the clock but `closed`: one that carries an estimate. */
-export type LiveChainClockState = Exclude<ChainClockState, { node: 'closed' }>;
+import { heldAcrossTransitions, untilStopped } from '@yaw-rx/ystate/operators';
 
 /** The estimate a live node of the clock carries. */
 export type ChainClockEstimate = Extract<ChainClockState, { node: 'unsynced' }>['data'];
@@ -77,6 +74,15 @@ const WHOLE_POSITION_VARIANCE = 1 / 12;
  */
 const HALF_POSITION = 1 / 2;
 
+/**
+ * How many bands off the line a sample may land and still be one the line
+ * explains: three standard deviations, which a sample the line does explain
+ * passes 997 times in 1000. The band is one standard deviation, and each
+ * sample is timed for when the band reaches one position, so at one band a
+ * regular chain's samples would be set aside about one time in seven.
+ */
+const BANDS_A_SAMPLE_MAY_LAND_OFF = 3;
+
 /** The moment on our clock a sample is taken at: midway through its round trip. */
 const midpointOf = ({ sentAt, receivedAt }: ChainClockFittedSample): number => (sentAt + receivedAt) / 2;
 
@@ -101,21 +107,32 @@ const NO_LINE: ChainClockLine = {
  * position against our clock. Each sample weighs one over the variance of
  * where it says the chain was: its whole-number reading, and the moment
  * within its round trip, which at `positionsPerMs` is that many positions
- * wide. Without a rate yet, each counts its reading alone. There is no line
- * while the samples say the chain stood still or went back.
+ * wide. Without a rate yet, each counts its reading alone. An older sample
+ * also says less about where the chain is now, by what the chain has shown
+ * it adds for each ms (`addedPerMs`) since it was taken, so old samples fade
+ * at the rate the chain drifts. There is no line while the samples say the
+ * chain stood still or went back.
  *
  * @param samples The samples, oldest first.
  * @param positionsPerMs The rate the samples' round trips are weighted at, if known.
+ * @param addedPerMs What the chain has shown it adds, in slots or blocks squared, for each ms.
  * @returns The line's fields of the estimate, all `undefined` while there is no line.
  */
-function weightedLineThrough(samples: ChainClockFittedSample[], positionsPerMs: number | undefined): ChainClockLine {
+function weightedLineThrough(
+    samples: ChainClockFittedSample[],
+    positionsPerMs: number | undefined,
+    addedPerMs: number
+): ChainClockLine {
     if (samples.length < 2) return NO_LINE;
+    const newestAt = midpointOf(samples[samples.length - 1]);
     const points = samples.map((sample) => {
         const roundTripPositions = positionsPerMs === undefined ? 0 : positionsPerMs * (sample.receivedAt - sample.sentAt);
         return {
             at: midpointOf(sample),
             position: sample.position,
-            weight: 1 / (WHOLE_POSITION_VARIANCE + roundTripPositions ** 2 / 12),
+            weight:
+                1 /
+                (WHOLE_POSITION_VARIANCE + roundTripPositions ** 2 / 12 + addedPerMs * (newestAt - midpointOf(sample))),
         };
     });
     const totalWeight = points.reduce((sum, { weight }) => sum + weight, 0);
@@ -140,18 +157,20 @@ function weightedLineThrough(samples: ChainClockFittedSample[], positionsPerMs: 
 /**
  * The estimate with its samples replaced and its line fitted to them: once
  * to find the rate, then again with each sample weighted by its round trip
- * at that rate.
+ * at that rate, each older sample fading by what the chain has shown it
+ * adds for each ms since.
  *
  * @param estimate The estimate.
  * @param samples The samples to fit, oldest first.
  * @returns The estimate fitted to `samples`.
  */
 function fittedTo(estimate: ChainClockEstimate, samples: ChainClockFittedSample[]): ChainClockEstimate {
-    const first = weightedLineThrough(samples, undefined);
+    const addedPerMs = squaredErrorAddedPerMs(estimate);
+    const first = weightedLineThrough(samples, undefined, addedPerMs);
     return {
         ...estimate,
         samples,
-        ...(first.positionsPerMs === undefined ? first : weightedLineThrough(samples, first.positionsPerMs)),
+        ...(first.positionsPerMs === undefined ? first : weightedLineThrough(samples, first.positionsPerMs, addedPerMs)),
     };
 }
 
@@ -170,15 +189,44 @@ export function positionAt(estimate: ChainClockEstimate, now: number): number | 
 }
 
 /**
- * How far off, in slots or blocks, the estimate's position may be at `now`:
- * the line's uncertainty there, which grows with the distance from the
+ * What the chain has shown it adds, in slots or blocks squared, to how far
+ * off the estimate may be for each ms past its newest sample: what the
+ * samples' landings could not explain, over how far ahead their predictions
+ * reached.
+ *
+ * @param estimate The estimate.
+ * @returns The squared error added per ms; 0 before any sample landed while there was a line.
+ */
+const squaredErrorAddedPerMs = ({ unexplainedSquaredError, msPredictedAhead }: ChainClockEstimate): number =>
+    msPredictedAhead > 0 ? Math.max(0, unexplainedSquaredError) / msPredictedAhead : 0;
+
+/**
+ * How far the line's samples scatter around it, as a prediction from the
+ * line must count it. The scatter (`residualScale`) is measured on the same
+ * samples the line is fitted to, so with `n - 2` samples left over a
+ * prediction's error has `(n - 2) / (n - 4)` times the variance the scatter
+ * says, and no bound while `n - 2` is 2 or less: a line through four samples
+ * or fewer does not yet say where the chain is.
+ *
+ * @param estimate The estimate.
+ * @param residualScale The line's scatter.
+ * @returns The scatter a prediction counts; `Infinity` with four samples or fewer.
+ */
+const scatterOfAPrediction = (estimate: ChainClockEstimate, residualScale: number): number => {
+    const leftOver = estimate.samples.length - 2;
+    return leftOver <= 2 ? Infinity : (residualScale * leftOver) / (leftOver - 2);
+};
+
+/**
+ * How far off, in slots or blocks squared, the line itself may be at `now`:
+ * its uncertainty from its samples, which grows with the distance from the
  * samples' weighted mean moment.
  *
  * @param estimate The estimate.
  * @param now The moment on our clock.
- * @returns The band, or `undefined` while there is no line.
+ * @returns The squared error, or `undefined` while there is no line.
  */
-export function bandAt(estimate: ChainClockEstimate, now: number): number | undefined {
+function lineSquaredErrorAt(estimate: ChainClockEstimate, now: number): number | undefined {
     const { meanAt, spreadOfSampleTimes, totalWeight, residualScale } = estimate;
     if (
         meanAt === undefined ||
@@ -187,7 +235,24 @@ export function bandAt(estimate: ChainClockEstimate, now: number): number | unde
         residualScale === undefined
     )
         return undefined;
-    return Math.sqrt(residualScale * (1 / totalWeight + (now - meanAt) ** 2 / spreadOfSampleTimes));
+    return scatterOfAPrediction(estimate, residualScale) * (1 / totalWeight + (now - meanAt) ** 2 / spreadOfSampleTimes);
+}
+
+/**
+ * How far off, in slots or blocks, the estimate's position may be at `now`:
+ * the line's own uncertainty there, plus what the chain has shown it adds
+ * for each ms past the newest sample.
+ *
+ * @param estimate The estimate.
+ * @param now The moment on our clock.
+ * @returns The band, or `undefined` while there is no line.
+ */
+export function bandAt(estimate: ChainClockEstimate, now: number): number | undefined {
+    const lineSquaredError = lineSquaredErrorAt(estimate, now);
+    if (lineSquaredError === undefined) return undefined;
+    const newest = estimate.samples.at(-1);
+    const msPastNewest = newest === undefined ? 0 : Math.max(0, now - midpointOf(newest));
+    return Math.sqrt(lineSquaredError + squaredErrorAddedPerMs(estimate) * msPastNewest);
 }
 
 /**
@@ -200,17 +265,27 @@ export function bandAt(estimate: ChainClockEstimate, now: number): number | unde
  */
 function msUntilBand(estimate: ChainClockEstimate, now: number, band: number): number {
     const { meanAt, spreadOfSampleTimes, totalWeight, residualScale } = estimate;
+    const newest = estimate.samples.at(-1);
     if (
         meanAt === undefined ||
         spreadOfSampleTimes === undefined ||
         totalWeight === undefined ||
-        residualScale === undefined
+        residualScale === undefined ||
+        newest === undefined
     )
         return Infinity;
-    // band^2 = residualScale * (1 / totalWeight + d^2 / spread), solved for d, the distance from the mean moment.
-    const squared = spreadOfSampleTimes * (band ** 2 / residualScale - 1 / totalWeight);
-    if (squared <= 0) return 0;
-    return Math.max(0, meanAt + Math.sqrt(squared) - now);
+    // band^2 = scatter * (1 / totalWeight + d^2 / spread) + added * (d + meanAt - newestAt), solved for d, the
+    // distance from the mean moment, past the newest sample.
+    const scatter = scatterOfAPrediction(estimate, residualScale);
+    if (!Number.isFinite(scatter)) return 0;
+    const added = squaredErrorAddedPerMs(estimate);
+    const squaredTerm = scatter / spreadOfSampleTimes;
+    const constantTerm = scatter / totalWeight + added * (meanAt - midpointOf(newest)) - band ** 2;
+    const discriminant = added ** 2 - 4 * squaredTerm * constantTerm;
+    if (discriminant < 0) return 0;
+    const denominator = added + Math.sqrt(discriminant);
+    const distance = denominator === 0 ? 0 : (-2 * constantTerm) / denominator;
+    return Math.max(0, meanAt + distance - now);
 }
 
 /**
@@ -265,7 +340,6 @@ export function positionReachedAt(estimate: ChainClockEstimate, now: number): nu
  */
 export function positionReached$(clock: StartedMachine<ChainClockState>): Observable<number> {
     return clock.state$.pipe(
-        filter(isLive),
         map((state) => positionReachedAt(estimateOf(state.data), Date.now())),
         filter((position): position is number => position !== undefined),
         take(1)
@@ -292,8 +366,10 @@ export const msUntilBandPastTolerance = (estimate: ChainClockEstimate, now: numb
  *   as long as the time since the first sample, so the waits double until
  *   the samples show the chain moving, whatever its tick.
  * - After that, when the band would grow past one slot or block, less the
- *   newest sample's round trip so the sample lands in time. That takes
- *   longer the more samples agree with the line.
+ *   newest sample's round trip so the sample lands in time. The band grows
+ *   with the line's own uncertainty and with what the chain has shown it
+ *   adds past the newest sample, so the samples come no further apart than
+ *   the chain allows.
  *
  * @param estimate The estimate.
  * @param now The moment on our clock.
@@ -314,11 +390,18 @@ export function msUntilNextSample(estimate: ChainClockEstimate, now: number): nu
  * once it says where the chain is within one slot or block at the moment
  * that sample came back.
  *
+ * - While there is a line, the sample is first measured against it: how far
+ *   it landed from where the line said, squared, beyond the line's own
+ *   uncertainty and the sample's reading, is added to
+ *   `unexplainedSquaredError`, and how far past the line's newest sample the
+ *   prediction reached is added to `msPredictedAhead`. A sample set aside
+ *   for the first time is not measured, as it may be the chain's node
+ *   answering wrongly.
  * - While the estimate says where the chain is within one position, a
  *   sample the line cannot explain is set aside once. It cannot be
  *   explained when it is further from the line than the furthest of the
  *   line's own samples (at least the half position a whole-number reading
- *   may fall from it), plus the line's uncertainty there, plus half the
+ *   may fall from it), plus the estimate's uncertainty there, plus half the
  *   sample's round trip in positions. A second in a row means the chain or
  *   our clock really moved: the line restarts from the two.
  * - Otherwise the sample is added and the line fitted again, so it grows
@@ -342,39 +425,56 @@ export function estimateAfterSample(estimate: ChainClockEstimate, sample: ChainC
     const at = midpointOf(fitted);
     const predicted = positionAt(estimate, at);
     const band = bandAt(estimate, at);
-    const { positionsPerMs } = estimate;
+    const lineSquaredError = lineSquaredErrorAt(estimate, at);
+    const newest = estimate.samples.at(-1);
+    const { positionsPerMs, residualScale } = estimate;
+    const roundTripPositions = positionsPerMs === undefined ? 0 : positionsPerMs * (sample.receivedAt - sample.sentAt);
+    const measured: ChainClockEstimate =
+        predicted !== undefined &&
+        lineSquaredError !== undefined &&
+        Number.isFinite(lineSquaredError) &&
+        residualScale !== undefined &&
+        newest !== undefined &&
+        at > midpointOf(newest)
+            ? {
+                  ...taken,
+                  unexplainedSquaredError:
+                      estimate.unexplainedSquaredError +
+                      (sample.position - predicted) ** 2 -
+                      lineSquaredError -
+                      residualScale * (WHOLE_POSITION_VARIANCE + roundTripPositions ** 2 / 12),
+                  msPredictedAhead: estimate.msPredictedAhead + (at - midpointOf(newest)),
+              }
+            : taken;
+
     if (predicted !== undefined && band !== undefined && positionsPerMs !== undefined && band <= ONE_POSITION) {
         const furthest = estimate.samples.reduce(
             (most, line) => Math.max(most, Math.abs(line.position - (positionAt(estimate, midpointOf(line)) ?? line.position))),
             HALF_POSITION
         );
-        const allowed = furthest + band + (positionsPerMs * (sample.receivedAt - sample.sentAt)) / 2;
+        const allowed = furthest + BANDS_A_SAMPLE_MAY_LAND_OFF * band + roundTripPositions / 2;
         if (Math.abs(sample.position - predicted) > allowed) {
             if (estimate.setAside === undefined) return { ...taken, setAside: fitted };
-            return fittedTo({ ...taken, setAside: undefined }, [estimate.setAside, fitted]);
+            return fittedTo({ ...measured, setAside: undefined }, [estimate.setAside, fitted]);
         }
-        return fittedTo({ ...taken, setAside: undefined }, [...estimate.samples, fitted]);
+        return fittedTo({ ...measured, setAside: undefined }, [...estimate.samples, fitted]);
     }
 
-    const newest = estimate.samples.at(-1);
     const samples = newest !== undefined && fitted.position < newest.position ? [fitted] : [...estimate.samples, fitted];
-    return fittedTo({ ...taken, setAside: undefined }, samples);
+    return fittedTo({ ...measured, setAside: undefined }, samples);
 }
 
 /**
  * The estimate's fields of a state's data, without what only
  * `waitingForConnection` carries.
  *
- * @param data A live state's data.
+ * @param data A state's data.
  * @returns The estimate.
  */
-function estimateOf(data: LiveChainClockState['data']): ChainClockEstimate {
+function estimateOf(data: ChainClockState['data']): ChainClockEstimate {
     const { waitingOn: _waitingOn, ...estimate } = data as ChainClockEstimate & { waitingOn?: string[] };
     return estimate;
 }
-
-/** Whether a state of the clock carries an estimate. */
-const isLive = (state: ChainClockState): state is LiveChainClockState => state.node !== 'closed';
 
 /** How a chain's clock samples the chain. */
 export interface ChainClockOptions {
@@ -390,26 +490,24 @@ export interface ChainClockOptions {
 
 /**
  * Starts a chain's clock: samples the chain's position, each sample a
- * read-through machine made when it is due and closed when it lands, and
+ * read-through machine made when it is due and stopped when it lands, and
  * fits the estimate to them (`ChainClockGraph`).
  *
  * @param connections The two chains, with their running connectivity machines.
  * @param options What the samples read, through which transports.
- * @returns The running machine; its live nodes carry the estimate. Its control:
- *   - `close()`: moves the machine to `closed`, and closes the sample in flight.
+ * @returns The running machine; its nodes carry the estimate. Its control:
+ *   - `stop()`: stops the machine; the sample in flight stops with it.
  * @throws When the configuration cannot serve `options.transportSupport` (`apiMethodTransportSupport.ts`).
  */
 export function startChainClockMachine(connections: ChainConnections, options: ChainClockOptions) {
     const { needs, transportSupport, readPosition, backoff } = options;
     checkTransportSupport(connections, 'calls', needs, transportSupport);
-    const close$ = new Subject<void>();
     const started$ = new ReplaySubject<StartedMachine<ChainClockState>>(1);
     const state$ = currentNode$(started$);
-    const live$ = state$.pipe(filter(isLive));
 
     // One sample per sample landed: due when the estimate it landed on says, and kept, with its own waits and
     // retries, while the clock moves on its waits and failures. Each node the sample machine is at, until it lands.
-    const sampleEvent$: Observable<ChainClockSampleState> = live$.pipe(
+    const sampleEvent$: Observable<ChainClockSampleState> = state$.pipe(
         distinctUntilChanged((previous, next) => previous.data.samplesTaken === next.data.samplesTaken),
         switchMap((state) =>
             timer(msUntilNextSample(estimateOf(state.data), Date.now())).pipe(
@@ -432,7 +530,7 @@ export function startChainClockMachine(connections: ChainConnections, options: C
                         });
                         return sample.state$.pipe(
                             takeWhile((sampleState) => sampleState.node !== 'current', true),
-                            finalize(() => sample.close())
+                            finalize(() => sample.stop())
                         );
                     })
                 )
@@ -445,7 +543,7 @@ export function startChainClockMachine(connections: ChainConnections, options: C
     // has not landed.
     const landed$ = sampleEvent$.pipe(
         filter(isNode('current')),
-        withLatestFrom(live$),
+        withLatestFrom(state$),
         map(([{ data: { position, sentAt, receivedAt } }, state]) =>
             position === undefined ? undefined : estimateAfterSample(estimateOf(state.data), { position, sentAt, receivedAt })
         ),
@@ -454,7 +552,7 @@ export function startChainClockMachine(connections: ChainConnections, options: C
     // The connection back, with the clock waiting for it, and whether the estimate it kept has a rate.
     const restored$ = sampleEvent$.pipe(
         filter(isNode('loading')),
-        withLatestFrom(live$),
+        withLatestFrom(state$),
         map(([, clock]) => clock),
         filter(isNode('waitingForConnection')),
         map(({ data }) => estimateOf(data))
@@ -482,22 +580,22 @@ export function startChainClockMachine(connections: ChainConnections, options: C
             next: (estimate) => estimate,
         },
         sampleFailed: {
-            $: () => sampleEvent$.pipe(filter(isNode('failedWhileLoading')), withLatestFrom(live$)),
+            $: () => sampleEvent$.pipe(filter(isNode('failedWhileLoading')), withLatestFrom(state$)),
             next: ([{ data: { error } }, state]) => {
                 const estimate = estimateOf(state.data);
                 return { ...estimate, failedSamples: estimate.failedSamples + 1, error };
             },
         },
         bandPastTolerance: {
-            $: () => bandPastTolerance$.pipe(withLatestFrom(live$)),
+            $: () => bandPastTolerance$.pipe(withLatestFrom(state$)),
             next: ([, state]) => estimateOf(state.data),
         },
         connectionLost: {
-            $: () => sampleEvent$.pipe(filter(isNode('waitingForConnectionWhileLoading')), withLatestFrom(live$)),
+            $: () => sampleEvent$.pipe(filter(isNode('waitingForConnectionWhileLoading')), withLatestFrom(state$)),
             next: ([{ data: { waitingOn } }, state]) => ({ ...estimateOf(state.data), waitingOn }),
         },
         connectionsChanged: {
-            $: () => sampleEvent$.pipe(filter(isNode('waitingForConnectionWhileLoading')), withLatestFrom(live$)),
+            $: () => sampleEvent$.pipe(filter(isNode('waitingForConnectionWhileLoading')), withLatestFrom(state$)),
             next: ([{ data: { waitingOn } }, state]) => ({ ...estimateOf(state.data), waitingOn }),
         },
         connectionRestoredWithRateKnown: {
@@ -508,19 +606,15 @@ export function startChainClockMachine(connections: ChainConnections, options: C
             $: () => restored$.pipe(filter((estimate) => estimate.positionsPerMs === undefined)),
             next: (estimate) => estimate,
         },
-        close: {
-            $: () => close$,
-            next: () => ({}),
-        },
     });
 
     const running = machine.close().start('unsynced');
     started$.next(running);
 
-    return Object.assign(running, { close: () => close$.next() });
+    return running;
 }
 
-/** A running chain clock, with `close()`. */
+/** A running chain clock, with `stop()`. */
 export type ChainClock = ReturnType<typeof startChainClockMachine>;
 
 /** What a chain's clock says about where the chain is, at one moment. */
@@ -536,16 +630,18 @@ export interface ChainPositionEstimate {
 /**
  * Where the chain is, as its clock estimates it: once each time the chain
  * moves to its next slot or block on our clock, worked out from the estimate
- * with no request. Nothing while the clock has no rate or is closed; while
- * `stale` or waiting for a connection it still answers, untrusted.
+ * with no request. Nothing while the clock has no rate; while `stale` or
+ * waiting for a connection it still answers, untrusted. It ends when the
+ * clock stops.
  *
  * @param clock The chain's clock.
  * @returns The estimate, at each slot or block.
  */
-export function chainPositionEstimateOf$(clock: StartedMachine<ChainClockState>): Observable<ChainPositionEstimate> {
+export function chainPositionEstimateOf$(
+    clock: StartedMachine<ChainClockState> & Pick<RunningMachine, 'status$'>
+): Observable<ChainPositionEstimate> {
     return clock.state$.pipe(
         switchMap((state) => {
-            if (!isLive(state)) return EMPTY;
             const estimate = estimateOf(state.data);
             const { positionsPerMs } = estimate;
             if (positionsPerMs === undefined) return EMPTY;
@@ -567,6 +663,7 @@ export function chainPositionEstimateOf$(clock: StartedMachine<ChainClockState>)
                 }),
                 distinctUntilChanged((previous, next) => previous.position === next.position)
             );
-        })
+        }),
+        untilStopped(clock)
     );
 }

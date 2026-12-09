@@ -22,7 +22,7 @@ const ETHEREUM_CLOCK_TRANSPORT_SUPPORT: ApiMethodTransportSupport = { only: ['ht
  *
  * @param connections The two chains, with their running connectivity machines.
  * @param backoff How long a failed sample waits before reading again.
- * @returns The running clock (`ChainClockGraph`), with `close()`.
+ * @returns The running clock (`ChainClockGraph`), with `stop()`.
  * @throws When the configuration cannot serve the clock's transport support (`apiMethodTransportSupport.ts`).
  */
 export const createEthereumClockMachine = (connections: ChainConnections, backoff: ReadRetryBackoff = {}) =>

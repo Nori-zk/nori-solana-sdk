@@ -1,5 +1,5 @@
 import { jest } from '@jest/globals';
-import { of } from 'rxjs';
+import { firstValueFrom, of } from 'rxjs';
 import { createNetworkMachine } from '../../rpc/connection/network.impl.js';
 import { createNetworkConnectionProbeMachine } from '../../rpc/connection/probe/probes/network/networkProbe.impl.js';
 import { createTestEndpointsConnectionProbeMachine } from '../../rpc/connection/probe/probes/network/testEndpointsProbe.impl.js';
@@ -41,7 +41,7 @@ describe('network machine', () => {
             network,
             probe,
             close: () => {
-                network.close();
+                network.stop();
                 probe.stop();
                 loops.forEach((loop) => loop.stop());
             },
@@ -99,11 +99,11 @@ describe('network machine', () => {
         close();
     });
 
-    test('closes from any node', async () => {
+    test('stops from any node', async () => {
         const { network, close } = startNetwork();
         await waitForNode(network, 'online');
-        network.close();
-        await waitForNode(network, 'closed');
+        network.stop();
+        expect(await firstValueFrom(network.status$)).toBe('stopped');
         close();
     });
 });

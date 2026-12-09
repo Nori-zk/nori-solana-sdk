@@ -1,4 +1,4 @@
-import { filter, map, merge, Subject } from 'rxjs';
+import { filter, map, merge } from 'rxjs';
 import { NetworkGraph } from './network.js';
 import { checkEndedIn$, firstCheckEnded$ } from './probe/connectionProbeOutcomes.js';
 import { type NetworkConnectionProbeMachine } from './probe/probes/network/networkProbe.impl.js';
@@ -21,11 +21,9 @@ import { isNode } from '@yaw-rx/ystate/selectors';
  *
  * @param networkConnectionProbe The network's running probe.
  * @returns The running machine. Its control:
- *   - `close()`: moves the machine to `closed`.
+ *   - `stop()`: stops the machine.
  */
 export function createNetworkMachine(networkConnectionProbe: Pick<NetworkConnectionProbeMachine, 'event$' | 'state$'>) {
-    const close$ = new Subject<void>();
-
     const machine = NetworkGraph.implement({
         probePassed: {
             $: () => firstCheckEnded$(networkConnectionProbe).pipe(filter(isNode('connected'))),
@@ -51,15 +49,10 @@ export function createNetworkMachine(networkConnectionProbe: Pick<NetworkConnect
             $: () => checkEndedIn$(networkConnectionProbe, 'connected'),
             next: ({ data }) => ({ checkedAt: data.checkedAt }),
         },
-        close: {
-            $: () => close$,
-            next: () => ({}),
-        },
     });
 
-    const network = machine.close().start('checking');
-    return Object.assign(network, { close: () => close$.next() });
+    return machine.close().start('checking');
 }
 
-/** The running network machine, with `close()`. */
+/** The running network machine, with `stop()`. */
 export type NetworkMachine = ReturnType<typeof createNetworkMachine>;

@@ -49,7 +49,7 @@ export const signatureDue$ = (
  *   (default: any transport).
  * @returns The running machine; `current` carries the status. Its controls:
  *   - `retry()`: reads again now, without waiting, while failed.
- *   - `close()`: closes the signature trigger it owns.
+ *   - `stop()`: stops the machine and the signature trigger it owns.
  * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
 export const createSignatureStatusMachine = (

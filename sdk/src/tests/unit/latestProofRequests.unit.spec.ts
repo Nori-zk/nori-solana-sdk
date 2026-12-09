@@ -98,7 +98,7 @@ describe('latest proof requests machine', () => {
             latestProofRequests,
             '40:unprocessed,38:batch9,36:batch9,34:batch8'
         );
-        latestProofRequests.close();
+        latestProofRequests.stop();
         close();
     });
 
@@ -127,7 +127,7 @@ describe('latest proof requests machine', () => {
             latestProofRequests,
             '38:batch9,34:batch8,32:batch8'
         );
-        latestProofRequests.close();
+        latestProofRequests.stop();
         close();
     });
 
@@ -150,7 +150,7 @@ describe('latest proof requests machine', () => {
         requests.push({ requestId: 40n, blockNumber: 395, target: TARGET_A });
         await waitForNode(latestProofRequests, 'loading');
         await currentWith(latestProofRequests, '40:unprocessed,38:batch9,34:batch8');
-        latestProofRequests.close();
+        latestProofRequests.stop();
         close();
     });
 
@@ -180,8 +180,8 @@ describe('latest proof requests machine', () => {
         );
         network$.next('online');
         await currentWith(latestProofRequests, '38:batch9,36:batch9');
-        latestProofRequests.close();
+        latestProofRequests.stop();
         close();
-        await waitForNode(latestProofRequests, 'closed');
+        expect(await firstValueFrom(latestProofRequests.status$)).toBe('stopped');
     });
 });

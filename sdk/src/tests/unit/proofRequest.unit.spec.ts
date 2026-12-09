@@ -99,7 +99,7 @@ describe('proof request state machine', () => {
                 indexInBatch: 2n,
             })
         );
-        proofRequestState.close();
+        proofRequestState.stop();
         close();
     });
 
@@ -124,7 +124,7 @@ describe('proof request state machine', () => {
         const moves = nodesUntil(proofRequestState, 'proofAvailable');
         await solana.setBatches(batchesUpTo(8));
         expect(await moves).not.toContain('loading');
-        proofRequestState.close();
+        proofRequestState.stop();
         close();
     });
 
@@ -178,7 +178,7 @@ describe('proof request state machine', () => {
         await solana.setBatches(batchesUpTo(8));
         network$.next('online');
         await waitForNode(proofRequestState, 'proofAvailable');
-        proofRequestState.close();
+        proofRequestState.stop();
         close();
     });
 

@@ -47,7 +47,7 @@ const counted = { changes: 0, unsupported: [] as SubscriptionTransport[] };
  * - `pollFailed`: a poll failed; it polls again after the interval, or
  *   subscribes once a transport can.
  * - It starts `polling` with no `lastPolled`, and subscribes at once when a
- *   transport can. `closed` is terminal.
+ *   transport can.
  */
 export const ChainChangesGraph = define({
     nodes: {
@@ -63,7 +63,6 @@ export const ChainChangesGraph = define({
             lostOn: undefined as SubscriptionTransport | undefined,
             error: '',
         },
-        closed: {},
     },
     edges: {
         pushed: { from: 'subscribed', to: 'subscribed', on: 'pushes.next' },
@@ -79,10 +78,6 @@ export const ChainChangesGraph = define({
 
         pollAgain: { from: 'pollFailed', to: 'polling', on: 'pollDue.next' },
         transportReadyAfterFailedPoll: { from: 'pollFailed', to: 'subscribed', on: 'subscribable.next' },
-
-        closedWhileSubscribed: { from: 'subscribed', to: 'closed', on: 'close.next' },
-        closedWhilePolling: { from: 'polling', to: 'closed', on: 'close.next' },
-        closedAfterFailedPoll: { from: 'pollFailed', to: 'closed', on: 'close.next' },
     },
 });
 

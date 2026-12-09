@@ -218,7 +218,7 @@ export function sendSolanaTransaction$(
  * @param signer The app's signer, e.g. from `createKeyPairSignerFromBytes`; it signs every account at its address.
  * @param instructions The instructions, e.g. from the program's generated builders.
  * @param options The programs' error names, the commitment, the read backoff and the transport support.
- * @returns The running machine, with `send()`, `dismiss()`, `receipt$` and `close()` (`withTransactionControls`).
+ * @returns The running machine, with `send()`, `dismiss()`, `receipt$` and `stop()` (`withTransactionControls`).
  * @throws When the configuration cannot serve the transport support (`apiMethodTransportSupport.ts`).
  */
 export function createSolanaSignerTransactionMachine(
@@ -295,7 +295,7 @@ export function createSolanaSignerTransactionMachine(
  * @param connections The Ethereum and Solana chains, with their running connectivity machines.
  * @param instructions The instructions, e.g. from `mintCall$`; the wallet's account signs every account at its address.
  * @param options The programs' error names, the commitment, the read backoff and the transport support.
- * @returns The running machine, with `send()`, `dismiss()`, `receipt$` and `close()` (`withTransactionControls`).
+ * @returns The running machine, with `send()`, `dismiss()`, `receipt$` and `stop()` (`withTransactionControls`).
  * @throws When the configuration cannot serve the transport support (`apiMethodTransportSupport.ts`).
  */
 export function createSolanaWalletTransactionMachine(

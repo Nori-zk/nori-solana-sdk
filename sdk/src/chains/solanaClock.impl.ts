@@ -13,7 +13,7 @@ import { startChainClockMachine } from './chainClock.impl.js';
  *
  * @param connections The two chains, with their running connectivity machines.
  * @param backoff How long a failed sample waits before reading again.
- * @returns The running clock (`ChainClockGraph`), with `close()`.
+ * @returns The running clock (`ChainClockGraph`), with `stop()`.
  * @throws When the app gave Solana no http (`apiMethodTransportSupport.ts`).
  */
 export const createSolanaClockMachine = (connections: ChainConnections, backoff: ReadRetryBackoff = {}) =>

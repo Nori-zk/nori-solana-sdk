@@ -58,7 +58,7 @@ describe('a recipient\'s locked tokens on the Ethereum token bridge', () => {
 
         expect(current.data).toEqual(expect.objectContaining({ recipient, blockNumber: 420, lockedTokens: 4_200n }));
         expect(calls).toEqual([{ to: TOKEN_BRIDGE, block: 420 }]);
-        locked.close();
+        locked.stop();
         close();
     });
 
@@ -72,7 +72,7 @@ describe('a recipient\'s locked tokens on the Ethereum token bridge', () => {
 
         expect(new Set(states.map(({ node }) => node))).toEqual(new Set(['current']));
         expect(calls).toHaveLength(1);
-        locked.close();
+        locked.stop();
         close();
     });
 
@@ -89,7 +89,7 @@ describe('a recipient\'s locked tokens on the Ethereum token bridge', () => {
         world.ethereumAnswers = true;
         const current = await waitForNode(locked, 'current', 10_000);
         expect(current.data.lockedTokens).toBe(7n);
-        locked.close();
+        locked.stop();
         close();
     }, 15_000);
 

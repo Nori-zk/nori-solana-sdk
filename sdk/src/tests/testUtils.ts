@@ -848,9 +848,9 @@ export function createTestConnections(
         /** The Ethereum client a machine's requests go through. */
         ethereumClientOf: (machine: RunningMachine) => ethereumConnection.clientOf(ETHEREUM_URL, machine),
         close: () => {
-            ethereumClock.close();
+            ethereumClock.stop();
             ethereumClock$.complete();
-            solanaClock.close();
+            solanaClock.stop();
             solanaClock$.complete();
             ethereumClose$.next();
             solanaClose$.next();

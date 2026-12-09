@@ -81,7 +81,7 @@ const newestIndices = (batchCount: bigint, count: number): bigint[] =>
  *   sources' machines keep their own.
  * @returns The running machine; its states carry the view. Its controls:
  *   - `retry()`: reads again now, without waiting, while failed.
- *   - `close()`: moves the machine to `closed`.
+ *   - `stop()`: stops the machine.
  * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
 export function createProofQueueBatchesMachine(

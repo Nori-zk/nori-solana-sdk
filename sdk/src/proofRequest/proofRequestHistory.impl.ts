@@ -50,7 +50,7 @@ const lastPage = ({ cursor }: LoadedRequests) => cursor === undefined;
  *   - `readMachine`: the page read machine it owns.
  *   - `loadMore()`: loads the next page, while holding the requests loaded so far.
  *   - `retry()`: reads the failed page again now, without waiting.
- *   - `close()`: closes the read machine, which moves the machine to `closed`.
+ *   - `stop()`: stops the machine and its read machine.
  * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
 export function createProofRequestHistoryMachine(
@@ -83,10 +83,10 @@ export function createProofRequestHistoryMachine(
         start: { node: 'loading', data: start },
     });
 
-    // The read machine's moves, kept while the history moves on them, and the read machine closed once the
+    // The read machine's moves, kept while the history moves on them, and the read machine stopped once the
     // history stops following it.
     const moves$ = readMachineMoves$(readMachine, { node: 'loading', data: start }).pipe(
-        finalize(() => readMachine.close()),
+        finalize(() => readMachine.stop()),
         heldAcrossTransitions()
     );
     // The requests loaded so far as each page read finds them: the read machine's `current` data.
@@ -113,10 +113,15 @@ export function createProofRequestHistoryMachine(
         .close()
         .start('loading', undefined, { loading: start });
 
+    // ystate's own stop, kept before `stop` below replaces it on the machine.
+    const { stop } = machine;
     return Object.assign(machine, {
         readMachine,
         loadMore: () => loadMore$.next(),
         retry: () => readMachine.retry(),
-        close: () => readMachine.close(),
+        stop: () => {
+            stop();
+            readMachine.stop();
+        },
     });
 }

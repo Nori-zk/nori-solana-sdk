@@ -18,7 +18,7 @@ import { TransactionFollowGraph } from './transactionFollow.js';
  *   (default: any transport in the configurer's order).
  * @returns The running machine; `current` carries the transaction as the last read found it. Its controls:
  *   - `retry()`: reads again now, without waiting, while failed.
- *   - `close()`: closes the new-block trigger it owns.
+ *   - `stop()`: stops the machine and the new-block trigger it owns.
  * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
 export const createTransactionFollowMachine = (

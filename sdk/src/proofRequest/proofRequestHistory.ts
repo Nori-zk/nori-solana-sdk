@@ -22,7 +22,7 @@ const { nodes, edges } = readThroughConnectionsOf({
  * - Loss of a connection is only noticed while reading: `current` does no
  *   reads, and a `loadMore` while a connection is down moves to
  *   `refreshing`, which reports the loss straight away.
- * - `allLoaded` and `closed` are terminal.
+ * - `allLoaded` is terminal.
  */
 export const ProofRequestHistoryGraph = define({
     nodes: {

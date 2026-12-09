@@ -102,7 +102,7 @@ const isReplaced = ({ transaction, snapshot }: FollowedSnapshot): boolean =>
  * @returns The running machine; its states carry the snapshot. Its members and controls:
  *   - `readMachine`: the snapshot read machine it owns.
  *   - `retry()`: reads again now, without waiting, while failed.
- *   - `close()`: closes the read machine, which moves the machine to `closed`.
+ *   - `stop()`: stops the machine and its read machine.
  * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
 export function createProofRequestStateMachine(
@@ -197,10 +197,10 @@ export function createProofRequestStateMachine(
         start: readStart,
     });
 
-    // The read machine's moves, kept while the proof request moves on them, and the read machine closed once
+    // The read machine's moves, kept while the proof request moves on them, and the read machine stopped once
     // the proof request stops following it.
     const moves$ = readMachineMoves$(readMachine, readStart).pipe(
-        finalize(() => readMachine.close()),
+        finalize(() => readMachine.stop()),
         heldAcrossTransitions()
     );
     // The request as each snapshot read finds it: the read machine's `current` data.
@@ -251,9 +251,14 @@ export function createProofRequestStateMachine(
                     },
                 });
 
+    // ystate's own stop, kept before `stop` below replaces it on the machine.
+    const { stop } = machine;
     return Object.assign(machine, {
         readMachine,
         retry: () => readMachine.retry(),
-        close: () => readMachine.close(),
+        stop: () => {
+            stop();
+            readMachine.stop();
+        },
     });
 }

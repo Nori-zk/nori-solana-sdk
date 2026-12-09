@@ -161,7 +161,7 @@ export function sendTransaction$(signer$: Observable<Signer>, transaction: Trans
  *   (`JsonRpcSigner`) sends through that provider.
  * @param call The contract, the call's data and the value.
  * @param options The contract's error ABI, the nonce, the read backoff and the transport support.
- * @returns The running machine, with `send()`, `dismiss()`, `receipt$` and `close()` (`withTransactionControls`).
+ * @returns The running machine, with `send()`, `dismiss()`, `receipt$` and `stop()` (`withTransactionControls`).
  * @throws When the configuration cannot serve the transport support (`apiMethodTransportSupport.ts`).
  */
 export function createSignerTransactionMachine(
@@ -258,7 +258,7 @@ export function createSignerTransactionMachine(
  * @param connections The Ethereum and Solana chains, with their running connectivity machines.
  * @param call The contract, the call's data and the value.
  * @param options The contract's error ABI, the read backoff and the transport support.
- * @returns The running machine, with `send()`, `dismiss()`, `receipt$` and `close()` (`withTransactionControls`).
+ * @returns The running machine, with `send()`, `dismiss()`, `receipt$` and `stop()` (`withTransactionControls`).
  * @throws When the configuration cannot serve the transport support (`apiMethodTransportSupport.ts`).
  */
 export function createWalletTransactionMachine(

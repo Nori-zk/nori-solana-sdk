@@ -15,7 +15,6 @@ import { define, type StateUnion } from '@yaw-rx/ystate';
  *   `offline` event, is `wentOffline`.
  * - `offline` carries when it began, for the app's "you're offline"
  *   message, until a check the probe passes.
- * - `closed` ends the machine from any node and completes its streams.
  *
  * Both endpoint connectivity machines follow it: going `offline` pauses their
  * health checks instead of letting them fail and back off, and coming back
@@ -26,7 +25,6 @@ export const NetworkGraph = define({
         checking: {},
         online: { checkedAt: 0 },
         offline: { since: 0 },
-        closed: {},
     },
     edges: {
         connectivityConfirmed: {
@@ -53,21 +51,6 @@ export const NetworkGraph = define({
             from: 'offline',
             to: 'online',
             on: 'connectivityRestored.next',
-        },
-        closedWhileChecking: {
-            from: 'checking',
-            to: 'closed',
-            on: 'close.next',
-        },
-        closedWhileOnline: {
-            from: 'online',
-            to: 'closed',
-            on: 'close.next',
-        },
-        closedWhileOffline: {
-            from: 'offline',
-            to: 'closed',
-            on: 'close.next',
         },
     },
 });

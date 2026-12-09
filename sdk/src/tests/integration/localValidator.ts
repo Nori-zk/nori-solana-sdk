@@ -75,7 +75,7 @@ export async function landed(connections: Connections, signature: Signature) {
             state.data.status.confirmationStatus !== 'processed',
         WAIT_MS
     );
-    status.close();
+    status.stop();
 }
 
 /**

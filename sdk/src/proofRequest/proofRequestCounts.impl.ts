@@ -33,7 +33,7 @@ export type ProofRequestCountsQuery = Pick<
  *   `{ only: ['http', 'websocket'] }`.
  * @returns The running machine; `current` carries `counts`. Its controls:
  *   - `retry()`: reads again now, without waiting, while failed.
- *   - `close()`: moves the machine to `closed`.
+ *   - `stop()`: stops the machine and its triggers.
  * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
 export const createProofRequestCountsMachine = (
@@ -48,7 +48,7 @@ export const createProofRequestCountsMachine = (
         { address: addresses.proofQueueAddress, topics: [PROOF_REQUESTED_TOPIC] },
         transportSupport
     );
-    // A support the configuration cannot serve on Solana is refused here; the Ethereum trigger made for it closes.
+    // A support the configuration cannot serve on Solana is refused here; the Ethereum trigger made for it stops.
     const stateChanged = (() => {
         try {
             return createSolanaChangesMachine(
@@ -57,7 +57,7 @@ export const createProofRequestCountsMachine = (
                 transportSupport
             );
         } catch (refused) {
-            proofRequested.close();
+            proofRequested.stop();
             throw refused;
         }
     })();

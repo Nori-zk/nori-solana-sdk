@@ -102,7 +102,7 @@ async function bridgeOn(connections: Connections): Promise<string> {
             { commitment: 'confirmed' }
         );
         await sentAndConfirmed(initialize);
-        initialize.close();
+        initialize.stop();
     }
     const { value } = await validator.getAccountInfo(state, { encoding: 'base64' }).send();
     if (value === null) throw new Error('The bridge is initialized.');
@@ -184,10 +184,10 @@ describe('minting on a local validator', () => {
                 errorName: 'ZERO_MINT_AMOUNT',
             })
         );
-        minted.close();
-        balance.close();
-        mint.close();
-        mintAgain.close();
+        minted.stop();
+        balance.stop();
+        mint.stop();
+        mintAgain.stop();
         connections.close();
     });
 });

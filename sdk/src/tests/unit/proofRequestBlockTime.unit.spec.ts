@@ -21,7 +21,7 @@ describe('proof request block time machine', () => {
         const blockTime = createProofRequestBlockTimeMachine(connections, 112, FAST_TIMINGS);
         const current = await waitForNode(blockTime, 'current');
         expect(current.data).toEqual(expect.objectContaining({ blockNumber: 112, timestampMs: 112 * 12 * 1000 }));
-        blockTime.close();
+        blockTime.stop();
         close();
     });
 
@@ -33,7 +33,7 @@ describe('proof request block time machine', () => {
         ethereum.state.latestBlock = 112;
         const current = await waitForNode(blockTime, 'current');
         expect(current.data).toEqual(expect.objectContaining({ blockNumber: 112, timestampMs: 112 * 12 * 1000 }));
-        blockTime.close();
+        blockTime.stop();
         close();
     }, 60_000);
 });

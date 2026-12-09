@@ -115,7 +115,7 @@ describe('the Solana changes machine, on a local validator', () => {
         const changes = createSolanaChangesMachine(connections.solana);
         await waitForState(changes, (state) => state.node === 'subscribed' && state.data.acknowledged, WAIT_MS);
         await waitForState(changes, (state) => state.node === 'subscribed' && state.data.changes >= 2, WAIT_MS);
-        changes.close();
+        changes.stop();
         connections.close();
     });
 
@@ -136,8 +136,8 @@ describe('the Solana changes machine, on a local validator', () => {
                 waitForState(machine, (state) => state.node === 'subscribed' && state.data.changes >= 1, WAIT_MS)
             )
         );
-        accountChanges.close();
-        mentions.close();
+        accountChanges.stop();
+        mentions.stop();
         connections.close();
     });
 
@@ -149,7 +149,7 @@ describe('the Solana changes machine, on a local validator', () => {
 
         await airdrop(address);
         await waitForState(changes, (state) => state.node === 'polling' && state.data.changes >= 1, WAIT_MS);
-        changes.close();
+        changes.stop();
         connections.close();
     });
 });
@@ -165,7 +165,7 @@ describe('the Solana value machines, on a local validator', () => {
             WAIT_MS
         );
         expect(finalized.node === 'current' && finalized.data.status?.err).toBeNull();
-        status.close();
+        status.stop();
         connections.close();
     });
 
@@ -177,7 +177,7 @@ describe('the Solana value machines, on a local validator', () => {
         const expired = await waitForNode(receipt, 'expired', WAIT_MS);
         expect(expired.data.lastValidBlockHeight).toBe(lastValidBlockHeight);
         expect(expired.data.blockHeight).toBeGreaterThan(lastValidBlockHeight);
-        receipt.close();
+        receipt.stop();
         connections.close();
     });
 
@@ -195,7 +195,7 @@ describe('the Solana value machines, on a local validator', () => {
 
         await airdrop(address, 2n);
         await waitForState(account, (state) => state.node === 'current' && state.data.account?.lamports === 3_000_000_000n, WAIT_MS);
-        account.close();
+        account.stop();
         connections.close();
     });
 
@@ -216,7 +216,7 @@ describe('the Solana value machines, on a local validator', () => {
         expect(confirmed.data.signature).toBe(sent.data.signature);
         expect(confirmed.data.status.err).toBeNull();
         expect(confirmed.data.status.confirmationStatus).toBe('finalized');
-        transfer.close();
+        transfer.stop();
         connections.close();
     });
 
@@ -235,7 +235,7 @@ describe('the Solana value machines, on a local validator', () => {
             expect.objectContaining({ programAddress: SYSTEM_PROGRAM_ADDRESS, errorCode: 1, errorName: 'custom error 1' })
         );
         expect(refused.data.logs.length).toBeGreaterThan(0);
-        overdraft.close();
+        overdraft.stop();
         connections.close();
     });
 
@@ -265,7 +265,7 @@ describe('the Solana value machines, on a local validator', () => {
         const receipt = await firstValueFrom(transfer.receipt$);
         const confirmed = await waitForNode(receipt, 'confirmed', WAIT_MS);
         expect(confirmed.data.status.err).toBeNull();
-        transfer.close();
+        transfer.stop();
         connections.close();
     });
 
@@ -289,7 +289,7 @@ describe('the Solana value machines, on a local validator', () => {
         const declinedAgain = nodesUntil(transfer, 'declined', WAIT_MS);
         transfer.send();
         expect(await declinedAgain).toEqual(['sending', 'declined']);
-        transfer.close();
+        transfer.stop();
         connections.close();
     });
 
@@ -311,7 +311,7 @@ describe('the Solana value machines, on a local validator', () => {
         const logged = found.node === 'current' ? found.data.transactions.find((entry) => entry.signature === signature) : undefined;
         expect(logged?.err).toBeNull();
         expect(logged?.logs.length).toBeGreaterThan(0);
-        logs.close();
+        logs.stop();
         connections.close();
     });
 });
@@ -341,7 +341,7 @@ describe('the Solana websocket on the local validator', () => {
 
         const metrics = await firstValueFrom(metrics$.pipe(filter(({ pushesPerSecond }) => pushesPerSecond > 0)));
         expect(metrics).toEqual(expect.objectContaining({ seatRequests: 1, subscriptionsWithASeat: 1, sessionSubscriptions: 1 }));
-        changes.close();
+        changes.stop();
         connections.close();
     }, WAIT_MS);
 });

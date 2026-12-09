@@ -37,7 +37,7 @@ export interface WalletAccountShareSources {
  * @param sources The wallet's account changes, and whether it shares an account.
  * @returns The running machine. Its controls:
  *   - `shareAccount()`: asks the user to share an account, while none is shared or after a decline.
- *   - `close()`: stops the machine.
+ *   - `stop()`: stops the machine.
  */
 export function createWalletAccountShareMachine(connections: ChainConnections, sources: WalletAccountShareSources) {
     const { accountsChanged$, noAccountShared$ } = sources;
@@ -112,9 +112,8 @@ export function createWalletAccountShareMachine(connections: ChainConnections, s
 
     return Object.assign(machine, {
         shareAccount: () => shareAccount$.next(),
-        close: () => machine.stop(),
     });
 }
 
-/** A running wallet account share machine, with `shareAccount()` and `close()`. */
+/** A running wallet account share machine, with `shareAccount()` and `stop()`. */
 export type WalletAccountShare = ReturnType<typeof createWalletAccountShareMachine>;

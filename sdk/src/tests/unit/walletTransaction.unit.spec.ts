@@ -75,7 +75,7 @@ describe('Ethereum transaction through the user\'s wallet', () => {
         expect(confirmed.data).toEqual(
             expect.objectContaining({ transactionHash: MINED, receipt: expect.objectContaining({ status: 1 }) })
         );
-        transaction.close();
+        transaction.stop();
         close();
     });
 
@@ -90,7 +90,7 @@ describe('Ethereum transaction through the user\'s wallet', () => {
         await waitForNode(transaction, 'ready');
         expect(await nodesDuring(transaction)).toEqual(new Set(['ready']));
         expect(asked).toEqual([]);
-        transaction.close();
+        transaction.stop();
         close();
     });
 
@@ -105,7 +105,7 @@ describe('Ethereum transaction through the user\'s wallet', () => {
         transaction.send();
         await waitForNode(transaction, 'sent');
         expect(asked).toHaveLength(2);
-        transaction.close();
+        transaction.stop();
         close();
     });
 
@@ -115,7 +115,7 @@ describe('Ethereum transaction through the user\'s wallet', () => {
         refusing.send();
         const refused = await waitForNode(refusing, 'refused');
         expect(refused.data).toEqual({ transaction: expect.objectContaining(CALL), errorName: 'QueueFull' });
-        refusing.close();
+        refusing.stop();
         refusedByContract.close();
 
         const refusedByWallet = await setUp('ready', () => Promise.reject(new Error('Internal JSON-RPC error.')));
@@ -126,7 +126,7 @@ describe('Ethereum transaction through the user\'s wallet', () => {
             transaction: expect.objectContaining(CALL),
             error: expect.stringContaining('Internal JSON-RPC error'),
         });
-        failing.close();
+        failing.stop();
         refusedByWallet.close();
     });
 
@@ -148,7 +148,7 @@ describe('Ethereum transaction through the user\'s wallet', () => {
         state$.next({ node: 'ready', data: {} });
         expect(await nodesDuring(transaction)).toEqual(new Set(['sendFailed']));
         expect(asked).toHaveLength(1);
-        transaction.close();
+        transaction.stop();
         close();
     });
 });

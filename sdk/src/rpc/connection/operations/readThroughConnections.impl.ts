@@ -182,8 +182,6 @@ export interface ReadThroughConnectionsOptions<TData extends object, TPrevious e
     backoff?: ReadRetryBackoff;
     /** Reads again now, while failed. */
     retry$: Subject<void>;
-    /** Moves the machine to `closed`. */
-    close$: Subject<void>;
 }
 
 /**
@@ -220,7 +218,6 @@ export function readThroughConnectionsTransitions<TData extends object, TPreviou
         needs,
         transportSupport = 'any',
         retry$,
-        close$,
     } = options;
     const timings = resolveHealthCheckTimings(options.backoff);
     // Refused here, when the machine is made, if the configuration cannot serve the support.
@@ -456,10 +453,6 @@ export function readThroughConnectionsTransitions<TData extends object, TPreviou
                 ...ownDataOf<TData>(source),
                 failedReads: source.failedReads,
             }),
-        },
-        close: {
-            $: () => close$,
-            next: () => ({}),
         },
     };
     return { transitions, read$ };
@@ -716,10 +709,6 @@ export function readMachineTransitions<TData extends object>(moves$: Observable<
                 failedReads: source.failedReads,
             }),
         },
-        close: {
-            $: () => entered$('close'),
-            next: () => ({}),
-        },
     };
 }
 
@@ -732,10 +721,10 @@ type ReadThroughNodes<TData extends NodeData> = ReadThroughShape<TData>['nodes']
 /** What a machine on `readThroughConnectionsOf` reads, through which chains, and when it reads again. */
 export type ReadThroughConnectionsMachineOptions<TData extends NodeData, TPush = never> = Omit<
     ReadThroughConnectionsOptions<TData, TData, TPush>,
-    'state$' | 'started$' | 'retry$' | 'close$'
+    'state$' | 'started$' | 'retry$'
 > & {
-    /** Running machines this one owns, e.g. the chain changes machine its `refreshOn` gates on; its `close()` closes them too. */
-    owns?: { close(): void }[];
+    /** Running machines this one owns, e.g. the chain changes machine its `refreshOn` gates on; its `stop()` stops them too. */
+    owns?: { stop(): void }[];
     /** The node of the graph it starts in, with that node's data (default: `loading`, reading at once). */
     start?: { [TNode in keyof ReadThroughNodes<TData>]: { node: TNode; data: ReadThroughNodes<TData>[TNode] } }[keyof ReadThroughNodes<TData>];
 };
@@ -754,17 +743,16 @@ export type ReadThroughConnectionsMachineOptions<TData extends NodeData, TPush =
  * @param options What it reads, through which chains, and when it reads again.
  * @returns The running machine, whose `current` carries the value, with
  *   `retry()`, which reads again now, without waiting, while failed, and
- *   `close()`, which moves it to `closed`.
+ *   `stop()`, which stops it and the machines it owns.
  */
 export function startReadThroughConnectionsMachine<TData extends NodeData, TPush = never>(
     graph: IncidenceGraphSetMixin<ReadThroughNodes<TData>, ReadThroughShape<TData>['edges']>,
     options: ReadThroughConnectionsMachineOptions<NoInfer<TData>, TPush>
 ) {
     const retry$ = new Subject<void>();
-    const close$ = new Subject<void>();
     const started$ = new ReplaySubject<StartedMachine<StateUnion<ReadThroughNodes<TData>>>>(1);
     const running$ = new ReplaySubject<RunningMachine>(1);
-    // A support the configuration cannot serve is refused here; the machines this one owns were made for it, and close.
+    // A support the configuration cannot serve is refused here; the machines this one owns were made for it, and stop.
     const { transitions } = (() => {
         try {
             return readThroughConnectionsTransitions<TData, TData, TPush>({
@@ -772,10 +760,9 @@ export function startReadThroughConnectionsMachine<TData extends NodeData, TPush
                 state$: currentNode$(started$),
                 started$: running$,
                 retry$,
-                close$,
             });
         } catch (refused) {
-            for (const owned of options.owns ?? []) owned.close();
+            for (const owned of options.owns ?? []) owned.stop();
             throw refused;
         }
     })();
@@ -788,11 +775,13 @@ export function startReadThroughConnectionsMachine<TData extends NodeData, TPush
     started$.next(machine);
     running$.next(machine);
 
+    // ystate's own stop, kept before `stop` below replaces it on the machine.
+    const { stop } = machine;
     return Object.assign(machine, {
         retry: () => retry$.next(),
-        close: () => {
-            close$.next();
-            for (const owned of options.owns ?? []) owned.close();
+        stop: () => {
+            stop();
+            for (const owned of options.owns ?? []) owned.stop();
         },
     });
 }

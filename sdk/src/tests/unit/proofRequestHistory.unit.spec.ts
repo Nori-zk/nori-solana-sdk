@@ -108,7 +108,7 @@ describe('proof request counts machine', () => {
         );
         const counted = await waitForNode(proofRequestCounts, 'current');
         expect(counted.data.counts).toEqual({ total: 20, proofAvailable: 8, unprocessed: 12 });
-        proofRequestCounts.close();
+        proofRequestCounts.stop();
         close();
     });
 });

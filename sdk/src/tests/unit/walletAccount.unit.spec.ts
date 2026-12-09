@@ -85,7 +85,7 @@ describe('wallet account machine', () => {
         account.shareAccount();
         expect(await asked).toEqual(['askingToShareAccount', 'notAsking']);
         await waitForState(account, (state) => state.node === 'current' && state.data.account === TARGET_A);
-        account.close();
+        account.stop();
         close();
     });
 
@@ -103,7 +103,7 @@ describe('wallet account machine', () => {
         emit('accountsChanged', [TARGET_B]);
         expect(await askEnded).toEqual(['notAsking']);
         await waitForState(account, (state) => state.node === 'current' && state.data.account === TARGET_B);
-        account.close();
+        account.stop();
         close();
     });
 
@@ -117,7 +117,7 @@ describe('wallet account machine', () => {
         expect(await asked).toEqual(['askingToShareAccount', 'notAsking']);
         expect((await waitForNode(account.share, 'notAsking')).data.lastShareError).toContain('already pending');
         expect((await waitForNode(account, 'current')).data.account).toBeUndefined();
-        account.close();
+        account.stop();
         close();
     });
 
@@ -134,7 +134,7 @@ describe('wallet account machine', () => {
         state$.next({ node: 'overwhelmed', data: { ratePerSecond: 2 } });
 
         expect(new Set((await during).map(({ node }) => node))).toEqual(new Set(['askingToShareAccount']));
-        account.close();
+        account.stop();
         close();
     });
 
@@ -153,7 +153,7 @@ describe('wallet account machine', () => {
 
         state$.next({ node: 'ready', data: {} });
         await waitForNode(account, 'current');
-        account.close();
+        account.stop();
         close();
     });
 });

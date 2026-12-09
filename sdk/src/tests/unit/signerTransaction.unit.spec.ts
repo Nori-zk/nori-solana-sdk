@@ -100,7 +100,7 @@ describe('Ethereum transaction with a signer of the app\'s own', () => {
         // The signer sends on the machine's own provider: the connection's client, whose requests take its turns.
         expect(connectedTo).toHaveLength(1);
         expect(connectedTo[0]).toBe(ethereumClientOf(transaction));
-        transaction.close();
+        transaction.stop();
         close();
     });
 
@@ -118,7 +118,7 @@ describe('Ethereum transaction with a signer of the app\'s own', () => {
         transaction.send();
         await waitForNode(transaction, 'sent');
         expect(asked).toHaveLength(1);
-        transaction.close();
+        transaction.stop();
         close();
     });
 
@@ -133,7 +133,7 @@ describe('Ethereum transaction with a signer of the app\'s own', () => {
             transactionHash: MINED,
             receipt: expect.objectContaining({ transactionHash: MINED, status: 1 }),
         });
-        transaction.close();
+        transaction.stop();
         close();
     });
 
@@ -145,7 +145,7 @@ describe('Ethereum transaction with a signer of the app\'s own', () => {
         const receipt = await firstValueFrom(transaction.receipt$);
         const ended = await waitForNode(receipt, 'reverted');
         expect(ended.data).toEqual(expect.objectContaining({ receipt: expect.objectContaining({ status: 0 }) }));
-        transaction.close();
+        transaction.stop();
         close();
     });
 
@@ -162,7 +162,7 @@ describe('Ethereum transaction with a signer of the app\'s own', () => {
         transaction.send();
         await waitForNode(transaction, 'sent');
         expect(asked).toHaveLength(2);
-        transaction.close();
+        transaction.stop();
         close();
     });
 
@@ -177,7 +177,7 @@ describe('Ethereum transaction with a signer of the app\'s own', () => {
         transaction.send();
         await waitForNode(transaction, 'sent');
         expect(asked).toHaveLength(2);
-        transaction.close();
+        transaction.stop();
         close();
     });
 
@@ -194,7 +194,7 @@ describe('Ethereum transaction with a signer of the app\'s own', () => {
         });
         expect(await nodesDuring(transaction)).toEqual(new Set(['sendFailed']));
         expect(asked).toHaveLength(1);
-        transaction.close();
+        transaction.stop();
         close();
     });
 
@@ -212,7 +212,7 @@ describe('Ethereum transaction with a signer of the app\'s own', () => {
         await waitForNode(transaction, 'ready');
         expect(await nodesDuring(transaction)).toEqual(new Set(['ready']));
         expect(asked).toEqual([]);
-        transaction.close();
+        transaction.stop();
         close();
     });
 
@@ -227,7 +227,7 @@ describe('Ethereum transaction with a signer of the app\'s own', () => {
         transaction.dismiss();
 
         await waitForNode(transaction, 'ready');
-        transaction.close();
+        transaction.stop();
         network$.next('online');
         close();
     });
@@ -245,7 +245,7 @@ describe('Ethereum transaction with a signer of the app\'s own', () => {
         ethereum.latestBlock += 1;
         const replaced = await waitForNode(receipt, 'replaced');
         expect(replaced.data).toEqual({ transactionHash: UNMINED });
-        transaction.close();
+        transaction.stop();
         close();
     });
 
@@ -261,8 +261,8 @@ describe('Ethereum transaction with a signer of the app\'s own', () => {
         await waitForNode(again, 'sent');
 
         expect(asked.map(({ nonce }) => nonce)).toEqual([undefined, 5]);
-        again.close();
-        pending.close();
+        again.stop();
+        pending.stop();
         close();
     });
 
@@ -272,7 +272,7 @@ describe('Ethereum transaction with a signer of the app\'s own', () => {
         transaction.send();
         const receipt = await firstValueFrom(transaction.receipt$);
 
-        transaction.close();
+        transaction.stop();
 
         const states = await statesDuring(receipt.readMachine, 50);
         expect(states.at(-1)?.node).toBe('closed');

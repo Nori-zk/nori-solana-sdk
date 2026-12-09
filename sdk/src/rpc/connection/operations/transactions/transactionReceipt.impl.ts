@@ -1,5 +1,5 @@
 import { defaultIfEmpty, filter, map, type Observable, switchMap, takeUntil, withLatestFrom } from 'rxjs';
-import { chainPositionEstimateOf$, type LiveChainClockState, positionAt } from '../../../../chains/chainClock.impl.js';
+import { chainPositionEstimateOf$, positionAt } from '../../../../chains/chainClock.impl.js';
 import { type ChainConnections } from '../../connections.js';
 import { replaced } from '../../../eth/transactionFollow.js';
 import { type ApiMethodTransportSupport } from '../../apiMethodTransportSupport.js';
@@ -41,7 +41,7 @@ export type BlocksPendingEstimate = { blocks: number; trusted: boolean };
  *     at each new block. Nothing until Ethereum's clock has a rate; it errors with the clock's refusal when
  *     Ethereum cannot be sampled, and completes when the machine leaves `pending` or stops.
  *   - `retry()`: reads it again now, without waiting, while the read machine failed.
- *   - `close()`: stops the machine and closes its read machine.
+ *   - `stop()`: stops the machine and its read machine.
  * @throws When the configuration cannot serve the transport support (`apiMethodTransportSupport.ts`).
  */
 export function createTransactionReceiptMachine(
@@ -79,7 +79,7 @@ export function createTransactionReceiptMachine(
     const blocksPendingEstimate$: Observable<BlocksPendingEstimate> = connections.ethereum.clock$.pipe(
         switchMap((clock) =>
             chainPositionEstimateOf$(clock).pipe(
-                withLatestFrom(clock.state$.pipe(filter((state): state is LiveChainClockState => state.node !== 'closed'))),
+                withLatestFrom(clock.state$),
                 map(([{ position, trusted }, { data }]) => ({
                     blocks: position - Math.floor(positionAt(data, startedAt) ?? position),
                     trusted,
@@ -94,13 +94,15 @@ export function createTransactionReceiptMachine(
         )
     );
 
+    // ystate's own stop, kept before `stop` below replaces it on the machine.
+    const { stop } = machine;
     return Object.assign(machine, {
         readMachine,
         blocksPendingEstimate$,
         retry: () => readMachine.retry(),
-        close: () => {
-            machine.stop();
-            readMachine.close();
+        stop: () => {
+            stop();
+            readMachine.stop();
         },
     });
 }

@@ -182,7 +182,7 @@ describe('read machines over a rate-limited endpoint', () => {
         expect(test.turnedAway.ethereum.turnedAway).toBeGreaterThan(0);
         // None waited on the connection or failed: an overwhelmed connection still serves.
         for (const path of nodes) expect(path.filter((node) => /waiting|failed/i.test(node))).toEqual([]);
-        for (const machine of machines) machine.close();
+        for (const machine of machines) machine.stop();
         test.close();
     }, 40_000);
 });

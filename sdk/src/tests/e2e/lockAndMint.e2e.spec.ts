@@ -93,28 +93,28 @@ describe('a token deposit from Ethereum to Solana', () => {
 
             // The machines an app starts once, which a token deposit observes.
             const bridgeStateAccount = createBridgeStateAccountMachine(connections);
-            closers.push(() => bridgeStateAccount.close());
+            closers.push(() => bridgeStateAccount.stop());
             const finalizedBlock = createFinalizedBlockMachine(connections);
-            closers.push(() => finalizedBlock.close());
+            closers.push(() => finalizedBlock.stop());
             const bridgeState = createBridgeStateMachine(connections, { bridgeStateAccount, finalizedBlock }, ETHEREUM_NETWORKS[network]);
             closers.push(() => bridgeState.stop());
             const mintedSoFar = createMintedSoFarMachine(connections, recipient.address);
-            closers.push(() => mintedSoFar.close());
+            closers.push(() => mintedSoFar.stop());
             const balance = createTokenBalanceMachine(connections, recipient.address);
-            closers.push(() => balance.close());
+            closers.push(() => balance.stop());
 
             // Before this run's lock: the batches committed so far, which cannot hold its request, and what the
             // recipient minted and holds.
             const { bridgeState: before } = (await waitForNode(bridgeStateAccount, 'current', STEP_MS)).data;
             const committedBatches = createCommittedProofQueueBatchesMachine(connections, before.proofQueueBatchCount);
-            closers.push(() => committedBatches.close());
+            closers.push(() => committedBatches.stop());
             const mintedBefore = (await waitForNode(mintedSoFar, 'current', STEP_MS)).data.minted ?? 0n;
             const balanceBefore = (await waitForNode(balance, 'current', STEP_MS)).data.balance ?? 0n;
 
             // The lock on Ethereum, for the recipient.
             const lock$ = lockCall$(ethTokenBridgeAddress, recipient.address, LOCK_WEI).pipe(
                 map((call) => createSignerTransactionMachine(connections, ethereumSigner, call)),
-                tap((lock) => closers.push(() => lock.close())),
+                tap((lock) => closers.push(() => lock.stop())),
                 shareReplay(1)
             );
 
@@ -131,7 +131,7 @@ describe('a token deposit from Ethereum to Solana', () => {
                         { proofQueueAddress }
                     )
                 ),
-                tap((deposit) => closers.push(() => deposit.close())),
+                tap((deposit) => closers.push(() => deposit.stop())),
                 shareReplay(1)
             );
 
@@ -154,7 +154,7 @@ describe('a token deposit from Ethereum to Solana', () => {
                 switchMap(() => verifiedWitness$),
                 switchMap(({ verifiedWitness, proofQueueBatchAddress }) => mintCall$(recipient, verifiedWitness, proofQueueBatchAddress)),
                 map((instruction) => createSolanaSignerTransactionMachine(connections, recipient, [instruction], { commitment: 'confirmed' })),
-                tap((mint) => closers.push(() => mint.close())),
+                tap((mint) => closers.push(() => mint.stop())),
                 shareReplay(1)
             );
 

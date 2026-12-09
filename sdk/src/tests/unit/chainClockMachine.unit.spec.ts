@@ -51,8 +51,8 @@ describe('Solana\'s clock', () => {
 
         expect(estimate.trusted).toBe(true);
         expect(Math.abs(estimate.position - chains.solanaSlot())).toBeLessThanOrEqual(estimate.bandPositions + 2);
-        clock.close();
-        await waitForNode(clock, 'closed');
+        clock.stop();
+        expect(await firstValueFrom(clock.status$)).toBe('stopped');
         chains.stop();
     }, 30_000);
 
@@ -68,7 +68,7 @@ describe('Solana\'s clock', () => {
 
         chains.test.world.solanaAnswers = true;
         await waitForNode(clock, 'tracking', 20_000);
-        clock.close();
+        clock.stop();
         chains.stop();
     }, 60_000);
 
@@ -95,8 +95,8 @@ describe('Ethereum\'s clock', () => {
 
         expect(estimate.trusted).toBe(true);
         expect(Math.abs(estimate.position - chains.ethereumBlock())).toBeLessThanOrEqual(estimate.bandPositions + 2);
-        clock.close();
-        await waitForNode(clock, 'closed');
+        clock.stop();
+        expect(await firstValueFrom(clock.status$)).toBe('stopped');
         chains.stop();
     }, 30_000);
 
@@ -111,7 +111,7 @@ describe('Ethereum\'s clock', () => {
 
         chains.test.world.ethereumAnswers = true;
         await waitForNode(clock, 'tracking', 20_000);
-        clock.close();
+        clock.stop();
         chains.stop();
     }, 60_000);
 });

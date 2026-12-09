@@ -26,7 +26,7 @@ import { BridgeStateGraph } from './bridgeState.js';
  *   (default: any transport).
  * @returns The running machine; `current` carries the bridge state. Its controls:
  *   - `retry()`: reads again now, without waiting, while failed.
- *   - `close()`: moves the machine to `closed`.
+ *   - `stop()`: stops the machine.
  * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
 export const createBridgeStateMachine = (

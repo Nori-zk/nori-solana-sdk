@@ -175,8 +175,8 @@ jk89 was sad the agents ignored his abstraction and worked around it
   node names its wider data type explicitly (`proofRequest.impl.ts`). A type
   that does not infer is fixed at its source, never annotated around.
 - A `createXMachine` returns the running machine itself, with its controls
-  on it (`retry()`, `close()`, `loadMore()`): never a wrapper whose
-  `.machine` the caller has to reach into.
+  on it (`retry()`, `loadMore()`): never a wrapper whose `.machine` the
+  caller has to reach into. Its owner ends it with ystate's `stop()`.
 - A read tries once. Retrying belongs to the machine (`failedWhile…`,
   `retryDue`, `retry()`); a retry loop inside a read hides the failure, keeps
   the machine in `loading` and tells the transport late.
@@ -314,6 +314,14 @@ jk89 was sad the agents ignored his abstraction and worked around it
   machine output from everything else, and flattened machine output turns
   into a "stream" that then needs labels and helpers. Read another machine's
   nodes as they are, as the front end does with a `switch` on `state.node`.
+- A machine ends the way ystate ends it: its owner calls `stop()` on the
+  running machine, `status$` says it stopped, and a stream handed out beside
+  it ends with `untilStopped`. Never add a `closed` node, `closedWhile...`
+  edges, a `close` transition fed by a `close$` subject, or a `close()` that
+  pushes into it. That is a second lifecycle written beside ystate's, as the
+  outcome labels were a second state machine, and it spreads: every reader
+  then has to filter the made-up node out (`isLive`, `LiveChainClockState`,
+  tests waiting for `'closed'`).
 - Names come from definitions, never from what an agent finds handy. Use
   ystate's own words: a node is its name and its data together, so never
   call it a "state"; its data is the node's data; an edge fires on a
@@ -441,8 +449,8 @@ jk89 was sad the agents ignored his abstraction and worked around it
   copied: the second time the same code appears, it is abstracted into one
   place every user calls (`utils/arrays.ts`'s `chunk` and `range`). That
   covers a machine's waiting, failed and retry edges, and the setup every
-  `createXMachine` repeats (its subjects, `currentNode$`, `implement`, `start`,
-  `retry()` and `close()`).
+  `createXMachine` repeats (its subjects, `currentNode$`, `implement`, `start`
+  and `retry()`).
 - Nothing is read once. A value that can change is kept current on its
   trigger (new heads, logs, an account changing, a recheck signal). A
   one-shot read (`fetch…`, `…From`, a promise) is only ever the step a

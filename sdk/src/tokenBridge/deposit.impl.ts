@@ -151,7 +151,7 @@ const jobsAheadOf = (request: DepositRequest, head: BridgeHead): bigint =>
  *   - `proofRequestMachine`: the read of the proof request its lock enqueued.
  *   - `witnessMachine$`: the read of its witness in the committed batch holding its request, started once a
  *     committed batch holds it; its `current` holds the verified witness that `mintCall$` takes.
- *   - `close()`: stops the machine and closes the reads it owns.
+ *   - `stop()`: stops the machine and the reads it owns.
  * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
 export function createDepositMachine(
@@ -349,14 +349,16 @@ export function createDepositMachine(
     const running = machine.close().start('undetermined', undefined, { undetermined: undetermined() });
     started$.next(running);
 
+    // ystate's own stop, kept before `stop` below replaces it on the machine.
+    const { stop } = running;
     return Object.assign(running, {
         proofRequestMachine,
         witnessMachine$: witnessMachine$.asObservable(),
-        close: () => {
-            running.stop();
-            proofRequestMachine.close();
+        stop: () => {
+            stop();
+            proofRequestMachine.stop();
             witnessStart.unsubscribe();
-            witnessMachine$.pipe(take(1)).subscribe((witness) => witness.close());
+            witnessMachine$.pipe(take(1)).subscribe((witness) => witness.stop());
             witnessMachine$.complete();
         },
     });

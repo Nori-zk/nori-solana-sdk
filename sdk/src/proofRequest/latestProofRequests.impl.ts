@@ -98,7 +98,7 @@ const newestRequestsOf = (data: NewestRequests): NewestRequests => ({
  *   - `readMachine$`: the read machine it follows, the first and then each one a reorg starts; it completes once
  *     the machine stops following read machines.
  *   - `retry()`: reads again now, without waiting, while failed.
- *   - `close()`: closes the read machine, which moves the machine to `closed`.
+ *   - `stop()`: stops the machine and the read machine it follows.
  * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
 export function createLatestProofRequestsMachine(
@@ -111,7 +111,7 @@ export function createLatestProofRequestsMachine(
     transportSupport: ApiMethodTransportSupport = 'any'
 ) {
     const retry$ = new Subject<void>();
-    const close$ = new Subject<void>();
+    const stop$ = new Subject<void>();
     // The read machine the view follows: the first, then each one a reorg starts.
     const readMachine$ = new ReplaySubject<StartedMachine<NewestProofRequestsState>>(1);
 
@@ -204,14 +204,14 @@ export function createLatestProofRequestsMachine(
             // The controls reach this read machine until it is no longer followed.
             const controls$ = merge(
                 retry$.pipe(tap(() => readMachine.retry())),
-                close$.pipe(tap(() => readMachine.close()))
+                stop$.pipe(tap(() => readMachine.stop()))
             ).pipe(ignoreElements(), takeUntil(followed$.pipe(ignoreElements(), defaultIfEmpty(true))));
             // After the refresh that lost a request, a new read machine loads with the view on screen before it.
             const next$ = followed$.pipe(
                 takeLast(1),
                 switchMap(({ requestsMissingFrom }) => (requestsMissingFrom === undefined ? EMPTY : movesFrom$(requestsMissingFrom)))
             );
-            return concat(merge(followed$, controls$).pipe(finalize(() => readMachine.close())), next$);
+            return concat(merge(followed$, controls$).pipe(finalize(() => readMachine.stop())), next$);
         });
 
     // The read machines' moves, kept while the view moves on them; once it stops following them, no read machine
@@ -247,9 +247,14 @@ export function createLatestProofRequestsMachine(
         .close()
         .start('loading', undefined, { loading: { target: query.target, view: [], oldestBlock: 0, failedReads: 0 } });
 
+    // ystate's own stop, kept before `stop` below replaces it on the machine.
+    const { stop } = machine;
     return Object.assign(machine, {
         readMachine$: readMachine$.asObservable(),
         retry: () => retry$.next(),
-        close: () => close$.next(),
+        stop: () => {
+            stop();
+            stop$.next();
+        },
     });
 }

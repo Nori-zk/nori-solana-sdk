@@ -23,7 +23,7 @@ import { isNode } from '@yaw-rx/ystate/selectors';
  *   - `share`: the permission prompt machine; its state shows an ask and why the last one failed.
  *   - `shareAccount()`: asks the user to share an account, while none is shared or after a decline.
  *   - `retry()`: reads again now, without waiting, while failed.
- *   - `close()`: moves the machine to `closed`, and stops the permission prompt machine.
+ *   - `stop()`: stops the machine and the permission prompt machine.
  */
 export function createWalletAccountMachine(connections: ChainConnections, backoff: ReadRetryBackoff = {}) {
     const accountsChanged$ = walletEventsOf$(connections.ethereum).pipe(
@@ -62,5 +62,5 @@ export function createWalletAccountMachine(connections: ChainConnections, backof
     return Object.assign(read, { share, shareAccount: () => share.shareAccount() });
 }
 
-/** A running wallet account machine, with `share`, `shareAccount()`, `retry()` and `close()`. */
+/** A running wallet account machine, with `share`, `shareAccount()`, `retry()` and `stop()`. */
 export type WalletAccount = ReturnType<typeof createWalletAccountMachine>;

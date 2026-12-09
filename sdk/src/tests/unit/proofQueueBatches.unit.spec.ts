@@ -60,13 +60,13 @@ async function setUp(queueCursor: number) {
 }
 
 /**
- * Closes the view, its sources and the connections.
+ * Stops the view and its sources, and closes the connections.
  *
- * @param machines The running machines, each with `close()`.
+ * @param machines The running machines, each with `stop()`.
  * @param closeConnections Closes the connections.
  */
-const closeAll = (machines: { close(): void }[], closeConnections: () => void) => {
-    for (const machine of machines) machine.close();
+const stopAll = (machines: { stop(): void }[], closeConnections: () => void) => {
+    for (const machine of machines) machine.stop();
     closeConnections();
 };
 
@@ -124,7 +124,7 @@ describe('proof queue batches machine', () => {
         // The commit's program transaction moves the bridge state machine, which refreshes the view.
         await solana.setBatches(batchesUpTo(40));
         await currentWith(proofQueueBatches, 'batches:9,8,7|waiting:|finalized:350');
-        closeAll([proofQueueBatches, sources.bridgeState, sources.ethereumBlocks], close);
+        stopAll([proofQueueBatches, sources.bridgeState, sources.ethereumBlocks], close);
     });
 
     test('with a target, shows only the batches holding its requests', async () => {
@@ -139,7 +139,7 @@ describe('proof queue batches machine', () => {
             FAST_TIMINGS
         );
         await currentWith(proofQueueBatches, 'batches:8[34,32],7[30,28]|waiting:36,38|finalized:350');
-        closeAll([proofQueueBatches, sources.bridgeState, sources.ethereumBlocks], close);
+        stopAll([proofQueueBatches, sources.bridgeState, sources.ethereumBlocks], close);
     });
 
     test('waits for Solana before its first view, then reads it', async () => {
@@ -160,7 +160,7 @@ describe('proof queue batches machine', () => {
 
         world.solanaAnswers = true;
         await currentWith(proofQueueBatches, 'batches:7|waiting:32,33,34,35,36,37,38,39|finalized:350');
-        closeAll([proofQueueBatches, sources.bridgeState, sources.ethereumBlocks], close);
+        stopAll([proofQueueBatches, sources.bridgeState, sources.ethereumBlocks], close);
     });
 
     test('fails while the bridge state fails, then reads once it recovers', async () => {
@@ -177,7 +177,7 @@ describe('proof queue batches machine', () => {
         );
         await waitForNode(proofQueueBatches, 'failedWhileLoading');
         await currentWith(proofQueueBatches, 'batches:7|waiting:32,33,34,35,36,37,38,39|finalized:350');
-        closeAll([proofQueueBatches, sources.bridgeState, sources.ethereumBlocks], close);
+        stopAll([proofQueueBatches, sources.bridgeState, sources.ethereumBlocks], close);
     });
 });
 
@@ -202,7 +202,7 @@ describe('committed proof queue batches machine', () => {
 
         await solana.setBatches(batchesUpTo(24));
         await firstValueFrom(committed.state$.pipe(filter((state) => committedOf(state) === '4,5'), timeout(10_000)));
-        committed.close();
+        committed.stop();
         close();
     });
 });
@@ -230,8 +230,8 @@ describe('proof queue batch requests machine', () => {
             fromBlock: 0,
         });
         expect(await loadedIds(targets)).toBe('8,10');
-        all.close();
-        targets.close();
+        all.stop();
+        targets.stop();
         close();
     });
 
@@ -255,7 +255,7 @@ describe('proof queue batch requests machine', () => {
 
         world.ethereumAnswers = true;
         expect(await loadedIds(proofQueueBatchRequests)).toBe('8,9,10,11');
-        proofQueueBatchRequests.close();
+        proofQueueBatchRequests.stop();
         close();
     });
 });

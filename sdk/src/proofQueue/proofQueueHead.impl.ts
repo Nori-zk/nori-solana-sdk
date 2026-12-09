@@ -21,7 +21,7 @@ import { ProofQueueHeadGraph } from './proofQueueHead.js';
  *   first (default: any transport in the configurer's order).
  * @returns The running machine; `current` carries `head`. Its controls:
  *   - `retry()`: reads again now, without waiting, while failed.
- *   - `close()`: moves the machine to `closed`.
+ *   - `stop()`: stops the machine.
  * @throws When the configuration cannot serve `transportSupport` (`apiMethodTransportSupport.ts`).
  */
 export const createProofQueueHeadMachine = (

@@ -60,7 +60,7 @@ export function transactionTransitions<TMadeFor extends object>(options: Transac
 /**
  * A started transaction machine with its controls. Once it is `sent`,
  * `receiptOf` starts the receipt machine following it, which this machine
- * owns and closes when it closes.
+ * owns and stops when it stops.
  *
  * @param machine The running machine, started on its own graph.
  * @param requests The gate's `send()` and `dismiss()` (`transactionTransitions`).
@@ -70,9 +70,9 @@ export function transactionTransitions<TMadeFor extends object>(options: Transac
  *   - `send()`: sends it, from `ready`, `declined`, `refused` or `sendFailed`.
  *   - `dismiss()`: leaves `notReadyToSend` for `ready` without sending.
  *   - `receipt$`: the receipt machine following it, once it is `sent`.
- *   - `close()`: stops the machine and closes its receipt machine.
+ *   - `stop()`: stops the machine and its receipt machine.
  */
-export function withTransactionControls<TMachine extends { stop(): void }, TSent, TReceipt extends { close(): void }>(
+export function withTransactionControls<TMachine extends { stop(): void }, TSent, TReceipt extends { stop(): void }>(
     machine: TMachine,
     requests: { send(): void; dismiss(): void },
     sent$: Observable<TSent>,
@@ -85,14 +85,16 @@ export function withTransactionControls<TMachine extends { stop(): void }, TSent
             map((sent) => receiptOf(sent))
         )
         .subscribe(receipt$);
+    // ystate's own stop, kept before `stop` below replaces it on the machine.
+    const { stop } = machine;
     return Object.assign(machine, {
         send: requests.send,
         dismiss: requests.dismiss,
         receipt$: receipt$.asObservable(),
-        close: () => {
-            machine.stop();
+        stop: () => {
+            stop();
             receiptStart.unsubscribe();
-            receipt$.pipe(take(1)).subscribe((receipt) => receipt.close());
+            receipt$.pipe(take(1)).subscribe((receipt) => receipt.stop());
             receipt$.complete();
         },
     });

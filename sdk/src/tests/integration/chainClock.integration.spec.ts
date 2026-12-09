@@ -30,8 +30,8 @@ describe('the Solana clock against a running surfpool', () => {
         );
         expect(Math.abs(estimate.position - Number(await validator.getSlot({ commitment: 'finalized' }).send()))).toBeLessThanOrEqual(3);
 
-        clock.close();
-        await waitForNode(clock, 'closed');
+        clock.stop();
+        expect(await firstValueFrom(clock.status$)).toBe('stopped');
         connections.close();
     });
 
@@ -41,10 +41,10 @@ describe('the Solana clock against a running surfpool', () => {
         await waitForNode(clock, 'tracking', WAIT_MS);
         const states = await statesDuring(clock, 15_000);
         expect(states.map(({ node }) => node).filter((node) => node !== 'tracking')).toEqual([]);
-        const taken = states.map((state) => (state.node === 'closed' ? 0 : state.data.samplesTaken));
+        const taken = states.map((state) => state.data.samplesTaken);
         // Fewer samples than the slots that passed: it samples as the estimate needs, not every slot.
         expect((taken.at(-1) ?? 0) - taken[0]).toBeLessThan(30);
-        clock.close();
+        clock.stop();
         connections.close();
     });
 

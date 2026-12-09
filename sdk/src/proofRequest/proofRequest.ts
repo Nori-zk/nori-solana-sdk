@@ -38,7 +38,6 @@ const { nodes, edges } = readThroughConnectionsOf({
  * - The enqueuing transaction never mined: `transactionReplaced` once its
  *   sender's mined nonce moved past its own. It is terminal: the request was
  *   never enqueued.
- * - `closed` is terminal too.
  */
 export const ProofRequestStateGraph = define({
     nodes: {

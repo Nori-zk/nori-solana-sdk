@@ -46,9 +46,6 @@ import {
 } from '../connections.js';
 import { isEdge, nodeDataOnEntry$, nodeOnEntry$ } from '@yaw-rx/ystate/selectors';
 
-/** A state of the chain changes machine but `closed`. */
-type FollowingState = Exclude<ChainChangesState, { node: 'closed' }>;
-
 /** Where a poll got to: the latest block or slot, and whether the ones it covered changed the chain. */
 export type Poll = {
     lastPolled: number;
@@ -90,7 +87,7 @@ export interface ChainChangesOptions<TTransport extends SubscriptionTransport, T
  * @param data A state's data.
  * @returns `true` once it has.
  */
-const followed = (data: FollowingState['data']): boolean =>
+const followed = (data: ChainChangesState['data']): boolean =>
     'acknowledged' in data ? data.acknowledged : data.lastPolled !== undefined;
 
 /** One transport's subscription for the machine, held for its whole life; `TPush` is what each push carries. */
@@ -124,7 +121,7 @@ interface HeldSubscription<TPush> {
  *
  * @param options How the chain subscribes and polls.
  * @returns The running machine; `changes` counts the changes. Its control:
- *   - `close()`: moves the machine to `closed`.
+ *   - `stop()`: stops the machine and its seat requests.
  */
 export function startChainChangesMachine<TTransport extends SubscriptionTransport, TPush>({
     subscribable$: usable$,
@@ -133,7 +130,7 @@ export function startChainChangesMachine<TTransport extends SubscriptionTranspor
     callsUsable$,
     pollIntervalMs,
 }: ChainChangesOptions<TTransport, TPush>) {
-    const close$ = new Subject<void>();
+    const stoppedRunning$ = new Subject<void>();
     const started$ = new ReplaySubject<StartedMachine<ChainChangesState>>(1);
     const running$ = new ReplaySubject<RunningMachine>(1);
     const state$ = currentNode$(started$);
@@ -148,7 +145,7 @@ export function startChainChangesMachine<TTransport extends SubscriptionTranspor
      * @returns Whether it has a seat, and its events.
      */
     const held = (transport: TTransport): HeldSubscription<TPush> => {
-        const asked = connectable((seated[transport] ?? EMPTY).pipe(takeUntil(close$)), {
+        const asked = connectable((seated[transport] ?? EMPTY).pipe(takeUntil(stoppedRunning$)), {
             connector: () => new Subject<SeatedSubscriptionEvent<TPush>>(),
             resetOnDisconnect: false,
         });
@@ -264,9 +261,7 @@ export function startChainChangesMachine<TTransport extends SubscriptionTranspor
             distinctUntilChanged()
         );
 
-    const entered$ = nodeOnEntry$(state$).pipe(
-        filter((state): state is FollowingState => state.node !== 'closed')
-    );
+    const entered$ = nodeOnEntry$(state$);
 
     const machine = ChainChangesGraph.implement({
         pushes: {
@@ -397,10 +392,6 @@ export function startChainChangesMachine<TTransport extends SubscriptionTranspor
                 lostOn: source.lostOn,
             }),
         },
-        close: {
-            $: () => close$,
-            next: () => ({}),
-        },
     });
 
     const running = machine.close().start('polling');
@@ -413,7 +404,7 @@ export function startChainChangesMachine<TTransport extends SubscriptionTranspor
                 filter((status) => status !== 'running'),
                 take(1)
             )
-            .subscribe(() => close$.next())
+            .subscribe(() => stoppedRunning$.next())
     );
 
     // Each push the machine counts (`pushed`), with what it carries: the notifications on the transport it is
@@ -428,11 +419,13 @@ export function startChainChangesMachine<TTransport extends SubscriptionTranspor
         map(({ result }) => result)
     );
 
+    // ystate's own stop, kept before `stop` below replaces it on the machine.
+    const { stop } = running;
     return Object.assign(running, {
         /** Each push the machine counts as a change, with what it carries; for a reading machine's `pushedBy`. */
         pushes$,
-        close: () => {
-            close$.next();
+        stop: () => {
+            stop();
             holding.unsubscribe();
         },
     });
@@ -452,7 +445,7 @@ export function startChainChangesMachine<TTransport extends SubscriptionTranspor
  * @param logsFilter The logs that count as a change; every new block when omitted.
  * @param transportSupport The API method's transport support (default: any transport in the configurer's order).
  * @returns The running machine; `changes` counts the changes. Its control:
- *   - `close()`: moves the machine to `closed`.
+ *   - `stop()`: stops the machine and its seat requests.
  * @throws As `providedSubscriptionTransports` and `providedSupportedTransportsInConfigurersOrder`, when the
  *   configuration cannot serve the support.
  */
@@ -513,7 +506,7 @@ export function createChainChangesMachine<TFilter extends EthereumLogsFilter | u
 export type ChainPush = EthereumNewHead | EthereumLog | SolanaPush;
 
 /**
- * A running chain changes machine, with `close()`: Ethereum's, or Solana's
+ * A running chain changes machine, with `stop()`: Ethereum's, or Solana's
  * (`createSolanaChangesMachine`). `TPush` is what each of its pushes carries;
  * any of them by default.
  */
@@ -524,14 +517,13 @@ export type ChainChanges<TPush = ChainPush> = ReturnType<typeof startChainChange
  * `refreshOn` to gate on: the count of changes once the machine follows the
  * chain (subscribed and acknowledged, or its first poll has read the latest
  * block), then at each change. It starts nothing: the machine is started
- * and closed by its owner.
+ * and stopped by its owner.
  *
  * @param changes The running chain changes machine.
  * @returns The count of changes: first where it follows from, then at each change.
  */
 export const changesOf$ = (changes: ChainChanges): Observable<number> =>
     changes.state$.pipe(
-        filter((state): state is FollowingState => state.node !== 'closed'),
         skipWhile(({ data }) => !followed(data)),
         map(({ data }) => data.changes),
         distinctUntilChanged()
@@ -563,8 +555,8 @@ export const gapsOf$ = (changes: ChainChanges): Observable<number> =>
             { pushes: 0 }
         ),
         filter(
-            (counted): counted is { pushes: number; state: FollowingState } =>
-                counted.state !== undefined && counted.state.node !== 'closed' && followed(counted.state.data)
+            (counted): counted is { pushes: number; state: ChainChangesState } =>
+                counted.state !== undefined && followed(counted.state.data)
         ),
         map(({ pushes, state }) => state.data.changes - pushes),
         distinctUntilChanged()

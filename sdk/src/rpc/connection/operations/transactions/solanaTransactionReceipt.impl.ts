@@ -41,7 +41,7 @@ export interface SolanaTransactionReceiptMachineOptions {
  *   - `readMachine`: the signature status machine reading it; its state shows each read, its waits for the
  *     connection and its failures.
  *   - `retry()`: reads it again now, without waiting, while the read machine failed.
- *   - `close()`: stops the machine and closes its read machine.
+ *   - `stop()`: stops the machine and its read machine.
  * @throws When the configuration cannot serve the transport support (`apiMethodTransportSupport.ts`).
  */
 export function createSolanaTransactionReceiptMachine(
@@ -94,12 +94,14 @@ export function createSolanaTransactionReceiptMachine(
         .close()
         .start('pending', undefined, { pending: { signature, lastValidBlockHeight } });
 
+    // ystate's own stop, kept before `stop` below replaces it on the machine.
+    const { stop } = machine;
     return Object.assign(machine, {
         readMachine,
         retry: () => readMachine.retry(),
-        close: () => {
-            machine.stop();
-            readMachine.close();
+        stop: () => {
+            stop();
+            readMachine.stop();
         },
     });
 }

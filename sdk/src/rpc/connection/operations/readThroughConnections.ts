@@ -27,7 +27,6 @@ import { define, type StateUnion } from '@yaw-rx/ystate';
  * - `failedWhile…` reads again by itself after a wait that doubles with
  *   each consecutive failure (`failedReads`), or at once on `retry`. A read
  *   that arrives resets `failedReads`.
- * - `closed` is terminal.
  *
  * @param data The data the reading graph's nodes hold, as its defaults.
  * @returns The nodes and edges.
@@ -41,7 +40,6 @@ export const readThroughConnectionsOf = <TData extends object>(data: TData) => (
         waitingForConnectionWhileRefreshing: { ...data, failedReads: 0, waitingOn: [] as string[] },
         failedWhileLoading: { ...data, failedReads: 0, error: '' },
         failedWhileRefreshing: { ...data, failedReads: 0, error: '' },
-        closed: {},
     },
     edges: {
         valueLoaded: { from: 'loading', to: 'current', on: 'valueArrived.next' },
@@ -95,22 +93,6 @@ export const readThroughConnectionsOf = <TData extends object>(data: TData) => (
         readFailedWhileRefreshing: { from: 'refreshing', to: 'failedWhileRefreshing', on: 'readFailed.next' },
         retryStartedWhileRefreshing: { from: 'failedWhileRefreshing', to: 'refreshing', on: 'retryDue.next' },
         retryWhileRefreshing: { from: 'failedWhileRefreshing', to: 'refreshing', on: 'retry.next' },
-
-        closedWhileLoading: { from: 'loading', to: 'closed', on: 'close.next' },
-        closedWhileCurrent: { from: 'current', to: 'closed', on: 'close.next' },
-        closedWhileRefreshing: { from: 'refreshing', to: 'closed', on: 'close.next' },
-        closedWhileWaitingForConnectionWhileLoading: {
-            from: 'waitingForConnectionWhileLoading',
-            to: 'closed',
-            on: 'close.next',
-        },
-        closedWhileWaitingForConnectionWhileRefreshing: {
-            from: 'waitingForConnectionWhileRefreshing',
-            to: 'closed',
-            on: 'close.next',
-        },
-        closedWhileFailedWhileLoading: { from: 'failedWhileLoading', to: 'closed', on: 'close.next' },
-        closedWhileFailedWhileRefreshing: { from: 'failedWhileRefreshing', to: 'closed', on: 'close.next' },
     } as const,
 });
 

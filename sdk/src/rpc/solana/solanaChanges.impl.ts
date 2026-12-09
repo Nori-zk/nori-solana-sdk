@@ -140,7 +140,7 @@ function polledAddress$(watch: SolanaWatch | undefined): Observable<Address> | u
  * @param watch What counts as a change; every new root when omitted.
  * @param transportSupport The API method's transport support (default: any transport).
  * @returns The running machine; `changes` counts the changes. Its control:
- *   - `close()`: moves the machine to `closed`.
+ *   - `stop()`: stops the machine and its seat requests.
  * @throws As `providedSubscriptionTransports` and `providedSupportedTransportsInConfigurersOrder`, when the support
  *   rules out what Solana can serve.
  */
