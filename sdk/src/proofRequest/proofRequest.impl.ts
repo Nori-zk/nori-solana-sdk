@@ -66,6 +66,15 @@ const isProven = (
     followed.snapshot.state === ProofRequestState.ProofAvailable;
 
 /**
+ * Whether a snapshot read found the request dequeued before the program's
+ * first committed batch: no batch of this program will ever cover it.
+ *
+ * @param followed The request as the read found it.
+ * @returns `true` once it is found so.
+ */
+const notCoveredByProgram = ({ snapshot }: FollowedSnapshot): boolean => snapshot.state === ProofRequestState.NotCoveredByProgram;
+
+/**
  * Whether a snapshot read found the transaction that enqueued the request
  * replaced: it is not mined, and another transaction took its nonce.
  *
@@ -189,7 +198,7 @@ export function createProofRequestStateMachine(
                 : determine$(clients, followed),
         // A read that ended the proof request is not read again.
         refreshOn: (followed) =>
-            !isProven(followed) && !isReplaced(followed)
+            !isProven(followed) && !notCoveredByProgram(followed) && !isReplaced(followed)
                 ? dueOn(merge(timer(pollIntervalMs), recheckTrigger$))
                 : dueOn(NEVER),
         transportSupport,
@@ -213,13 +222,13 @@ export function createProofRequestStateMachine(
 
     const implemented = ProofRequestStateGraph.implement({
         ...readMachineTransitions<ProofRequestNodeData<'current'>, FollowedSnapshot>(moves$),
-        // Neither proven nor replaced: the snapshot the read found.
+        // Neither proven, nor before the program, nor replaced: the snapshot the read found.
         valueArrived: {
             $: () =>
                 arrived$.pipe(
                     filter(
                         (followed): followed is FollowedSnapshot & { snapshot: ProofRequestNodeData<'current'>['snapshot'] } =>
-                            !isProven(followed) && !isReplaced(followed)
+                            !isProven(followed) && !notCoveredByProgram(followed) && !isReplaced(followed)
                     )
                 ),
             next: ({ proofRequestTxHash: txHash, transaction, snapshot }) => ({ proofRequestTxHash: txHash, transaction, snapshot }),
@@ -228,6 +237,15 @@ export function createProofRequestStateMachine(
             $: () => arrived$.pipe(filter(isProven)),
             next: ({ proofRequestTxHash: txHash, snapshot }) => ({ proofRequestTxHash: txHash, snapshot }),
         },
+        // The snapshot the read found is the request dequeued before the program's first batch.
+        notCoveredByProgram: {
+            $: () =>
+                arrived$.pipe(
+                    map(({ snapshot }) => snapshot),
+                    filter((snapshot) => snapshot.state === ProofRequestState.NotCoveredByProgram)
+                ),
+            next: (snapshot, _dest, source) => ({ proofRequestTxHash: source.proofRequestTxHash, snapshot }),
+        },
         transactionReplaced: {
             $: () => arrived$.pipe(filter(isReplaced)),
             next: ({ proofRequestTxHash: txHash, transaction }) => ({ proofRequestTxHash: txHash, transaction }),
@@ -235,7 +253,7 @@ export function createProofRequestStateMachine(
     }).close();
 
     // The transaction that enqueued the request is its starting data. A known
-    // snapshot resumes from there instead of looking the request up; a proven one is done.
+    // snapshot resumes from there instead of looking the request up; a proven one, or one before the program, is done.
     const machine =
         knownSnapshot === undefined
             ? implemented.start('loading', undefined, { loading: lookingUp })
@@ -243,7 +261,11 @@ export function createProofRequestStateMachine(
               ? implemented.start('proofAvailable', undefined, {
                     proofAvailable: { proofRequestTxHash, snapshot: knownSnapshot },
                 })
-              : implemented.start('current', undefined, {
+              : knownSnapshot.state === ProofRequestState.NotCoveredByProgram
+                ? implemented.start('notCoveredByProgram', undefined, {
+                      notCoveredByProgram: { proofRequestTxHash, snapshot: knownSnapshot },
+                  })
+                : implemented.start('current', undefined, {
                     current: {
                         proofRequestTxHash,
                         transaction: transactionFollowOf(proofRequestTxHash),

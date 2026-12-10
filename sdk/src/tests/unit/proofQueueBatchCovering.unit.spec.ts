@@ -80,4 +80,18 @@ describe('proofQueueBatchesCovering$', () => {
             firstValueFrom(proofQueueBatchesCovering$(rpc, [queueCursor], batchCount))
         ).rejects.toBeInstanceOf(ProofQueueBatchSearchError);
     });
+
+    test('leaves out the ids dequeued before the program\'s first batch: no batch of this program covers them', async () => {
+        // The program's first batch starts at request 8: requests 0-7 were dequeued before it.
+        const { rpc } = await createFakeSolanaRpc(createContiguousBatches([8, 4, 4]).slice(1));
+        const found = await firstValueFrom(proofQueueBatchesCovering$(rpc, [0n, 7n, 8n, 13n], 2n));
+        expect([...found.keys()]).toEqual([8n, 13n]);
+        expect(found.get(13n)?.proofQueueBatchIndex).toBe(1n);
+    });
+
+    test('with no batch committed, covers nothing and reads nothing', async () => {
+        const { rpc, state } = await createFakeSolanaRpc([]);
+        expect((await firstValueFrom(proofQueueBatchesCovering$(rpc, [0n, 5n], 0n))).size).toBe(0);
+        expect(state.multipleAccountsCalls).toBe(0);
+    });
 });

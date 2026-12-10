@@ -152,6 +152,39 @@ describe('proof request state machine', () => {
         close();
     });
 
+    test('a request dequeued before the program\'s first batch ends notCoveredByProgram, and is not read again', async () => {
+        const ethereum = createFakeEthereumProvider(createRequests(), { latestBlock: 200 });
+        // The program's first batch starts at request 8: requests 0-7 were dequeued before it.
+        const solana = await createFakeSolanaRpc(createContiguousBatches([8, 4]).slice(1));
+        const { connections, close } = createTestConnections(ethereum.provider, solana.rpc);
+        const proofRequestState = createProofRequestStateMachine(connections, follow(3n), undefined, 50, undefined, FAST_TIMINGS);
+
+        const ended = await waitForNode(proofRequestState, 'notCoveredByProgram');
+        expect(ended.data.snapshot).toEqual({
+            state: ProofRequestState.NotCoveredByProgram,
+            requestId: 3n,
+            requestBlockNumber: 109n,
+            queueCursor: 12n,
+            proofQueueBatchCount: 1n,
+        });
+        const reads = solana.state.multipleAccountsCalls;
+        const after = await statesDuring(proofRequestState, 200);
+        expect(new Set(after.map(({ node }) => node))).toEqual(new Set(['notCoveredByProgram']));
+        expect(solana.state.multipleAccountsCalls).toBe(reads);
+        close();
+    });
+
+    test('a request after the program\'s first batch is still proven', async () => {
+        const ethereum = createFakeEthereumProvider(createRequests(), { latestBlock: 200 });
+        const solana = await createFakeSolanaRpc(createContiguousBatches([8, 4]).slice(1));
+        const { connections, close } = createTestConnections(ethereum.provider, solana.rpc);
+        const proofRequestState = createProofRequestStateMachine(connections, follow(9n), undefined, 50, undefined, FAST_TIMINGS);
+
+        const proven = await waitForNode(proofRequestState, 'proofAvailable');
+        expect(proven.data.snapshot).toEqual(expect.objectContaining({ requestId: 9n, proofQueueBatchIndex: 0n, indexInBatch: 1n }));
+        close();
+    });
+
     test('going offline is waited for, and following resumes where it was', async () => {
         const { connections, network$, solana, close } = await setUp(200, 4);
         const proofRequestState =

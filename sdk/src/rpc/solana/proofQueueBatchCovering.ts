@@ -54,9 +54,13 @@ function searchRound$(rpc: SolanaRpc, { intervals, found }: Search, programAddre
     ).pipe(
         map((reads) => {
             const foundNow = new Map(found);
+            // The first round reads the first batch, from which every interval starts: an id below its input cursor
+            // was dequeued before the program's first batch, so no batch of this program covers it, and it is left out.
+            const firstBatch = reads.get(0n)?.batch;
+            const covered = (requestId: bigint) => firstBatch === undefined || requestId >= firstBatch.inputQueueCursor;
             for (const interval of narrow) {
                 const indices = range(interval.low, interval.high, 1n);
-                for (const requestId of interval.requestIds) {
+                for (const requestId of interval.requestIds.filter(covered)) {
                     const index = indices.find((candidate) => {
                         const batch = reads.get(candidate)?.batch;
                         return (
@@ -82,7 +86,7 @@ function searchRound$(rpc: SolanaRpc, { intervals, found }: Search, programAddre
             wide.forEach((interval, w) => {
                 const probes = wideProbes[w];
                 const byProbe = new Map<number, bigint[]>();
-                for (const requestId of interval.requestIds) {
+                for (const requestId of interval.requestIds.filter(covered)) {
                     let lastAtOrBefore = -1;
                     for (let i = 0; i < probes.length; i++) {
                         const probe = reads.get(probes[i])?.batch;
@@ -120,12 +124,17 @@ function searchRound$(rpc: SolanaRpc, { intervals, found }: Search, programAddre
  * one, until every interval fits in one call. Ids covered by the same batch
  * resolve to the same read.
  *
+ * An id below the first batch's input cursor, or any id while the program
+ * has committed no batch, was dequeued before this program's first batch
+ * (the queue's history before the program was deployed or initialized): no
+ * batch of this program covers it, and it is left out of the result.
+ *
  * @param rpc The Solana RPC used for the reads.
  * @param requestIds The proof request ids, each below the bridge's queue cursor.
  * @param proofQueueBatchCount The bridge's `proofQueueBatchCount`.
  * @param programAddress The Nori Solana bridge program address.
- * @returns The covering batch and its index, keyed by request id, once;
- *   errors with `ProofQueueBatchSearchError` when no committed batch covers one of the ids.
+ * @returns The covering batch and its index, keyed by request id, once, without the ids no batch of this program
+ *   covers; errors with `ProofQueueBatchSearchError` when no committed batch covers an id the batches should.
  */
 export const proofQueueBatchesCovering$ = (
     rpc: SolanaRpc,
@@ -139,7 +148,7 @@ export const proofQueueBatchesCovering$ = (
             intervals: [{ low: 0n, high: proofQueueBatchCount, requestIds: sortedIds }],
             found: new Map(),
         };
-        return sortedIds.length === 0
+        return sortedIds.length === 0 || proofQueueBatchCount === 0n
             ? of(start.found)
             : searchRound$(rpc, start, programAddress).pipe(
                   expand((search) => (search.intervals.length === 0 ? EMPTY : searchRound$(rpc, search, programAddress))),

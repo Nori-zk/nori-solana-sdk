@@ -2,7 +2,6 @@ import { type Address } from '@solana/kit';
 import { map, type Observable, switchMap } from 'rxjs';
 import { TOKEN_PROGRAM_ADDRESS } from '../program/programs/token.js';
 import { bridgeState$ } from '../rpc/solana/bridgeState.js';
-import { ProofQueueBatchSearchError } from '../rpc/solana/errors.js';
 import { proofQueueBatchesCovering$ } from '../rpc/solana/proofQueueBatchCovering.js';
 import { proofQueueBatches$ } from '../rpc/solana/proofQueueBatches.js';
 import { toHex } from '../rpc/solana/proofQueueBatchSummaries.js';
@@ -19,9 +18,10 @@ export interface QueuedProofRequest {
 /**
  * Where each proof request is, from one read of the bridge state: ids at or
  * beyond its queue cursor are `unprocessed`, the rest are `proofAvailable`
- * with the committed batch that covers them. Batches for the proven ids are
- * found in one shared search, and each distinct batch's predecessor is read
- * once for its output block.
+ * with the committed batch that covers them, or `notCoveredByProgram` when
+ * they were dequeued before the program's first batch, which the search
+ * leaves out. Batches for the proven ids are found in one shared search, and
+ * each distinct batch's predecessor is read once for its output block.
  *
  * @param rpc The Solana RPC used for the reads.
  * @param queuedRequests The proof requests to place.
@@ -63,10 +63,13 @@ export const proofRequestSnapshots$ = (
                                     }
                                     const covering = found.get(requestId);
                                     if (!covering) {
-                                        throw new ProofQueueBatchSearchError(
+                                        return {
+                                            state: ProofRequestState.NotCoveredByProgram,
                                             requestId,
-                                            `No committed proof queue batch covers request ${requestId}.`
-                                        );
+                                            requestBlockNumber,
+                                            queueCursor,
+                                            proofQueueBatchCount,
+                                        };
                                     }
                                     const { proofQueueBatchIndex, proofQueueBatchAddress, proofQueueBatch } = covering;
                                     return {

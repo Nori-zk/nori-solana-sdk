@@ -348,7 +348,7 @@ With `lastValidBlockHeight`, the block height after which the transaction's bloc
 - `undetermined`: not found yet. `loading` looks the request up on Ethereum; a transaction that is not mined yet leaves it `undetermined`, and it is looked up again every poll interval (15 s by default) and on every recheck signal.
 - `unprocessed`: the bridge has not proven it yet. It is read again every poll interval and on every recheck signal, such as Nori's stage moving on.
 
-A read that finds a committed proof queue batch covering the request moves to the terminal node `proofAvailable`. Its `data.snapshot` carries that batch: `proofQueueBatchIndex`, `proofQueueBatchAddress` (the batch's account), its root, cursors and output blocks, and the request's `indexInBatch`. Batches are append-only, so it is never read again.
+A read that finds the request dequeued before the program's first committed batch (below that batch's input cursor, or below the queue cursor while the program has committed none: the queue's history from before the program) enters the terminal node `notCoveredByProgram`, whose `data.snapshot` is `notCoveredByProgram`: no batch of this program will ever cover it, so an app stops waiting for its proof. A read that finds a committed proof queue batch covering the request moves to the terminal node `proofAvailable`. Its `data.snapshot` carries that batch: `proofQueueBatchIndex`, `proofQueueBatchAddress` (the batch's account), its root, cursors and output blocks, and the request's `indexInBatch`. Batches are append-only, so it is never read again.
 
 Every state holds the enqueuing transaction's hash in `data.proofRequestTxHash`. While the request is `undetermined`, each read also follows that transaction (`data.transaction`): its sender and nonce once the node knows it, the sender's mined nonce, then its receipt. A transaction that will never be mined ends the machine in a terminal node, as the request was never enqueued:
 
@@ -735,7 +735,7 @@ Everything below comes from `@nori-zk/nori-bridge-solana-sdk`. Every machine als
 | `stateAddress$`, `proofQueueBatchAddress$`, `bridgedTokenAddress$`, `tokenAccountStorageAddress$`, `associatedTokenAddress$`, `SPL_TOKEN_PROGRAM_ADDRESS`, `ASSOCIATED_TOKEN_PROGRAM_ADDRESS` | The Nori program's accounts and a token account's address |
 | `sentTransactionOf(sending)`, `sentSolanaTransactionOf(sending)` | The send-and-follow shape a transaction graph spreads, with its own sending node |
 | `readThroughConnectionsTransitions`, `withOutcome` | The read shape's transitions, and outcomes split by a field |
-| `ProofRequestState` | A snapshot's `state`: `undetermined`, `unprocessed`, `proofAvailable` |
+| `ProofRequestState` | A snapshot's `state`: `undetermined`, `unprocessed`, `proofAvailable`, `notCoveredByProgram` |
 
 `@nori-zk/nori-bridge-solana-sdk/utils` holds `stateOf$`, `dataOnEntry$`, `atNode`, `AsNodeData`, `StartedMachine` and `GraphState`, and `@nori-zk/nori-bridge-solana-sdk/program` the program's generated client: its accounts, instructions, PDAs, constants and error codes.
 
@@ -746,7 +746,7 @@ Everything below comes from `@nori-zk/nori-bridge-solana-sdk`. Every machine als
 | `EthRpcTransportError`, `SolanaRpcTransportError` | A read that may not have reached its node; it tells the transport |
 | `ProofRequestTransactionNotMinedError` | The transaction that enqueues a proof request is not mined yet |
 | `ProofRequestWitnessRootMismatchError` | A rebuilt batch root differs from the committed one |
-| `ProofQueueBatchSearchError` | No committed batch covers a request |
+| `ProofQueueBatchSearchError` | No committed batch covers a request the program's batches should cover (one dequeued before its first batch is `notCoveredByProgram` instead) |
 | `SolanaAccountMismatchError` | An account is not the program's, or not of the type expected |
 | `MalformedProofRequestError` | A proof request whose fields do not decode (`requestId`); for an app's own reads, as no read of the SDK raises it |
 
@@ -760,7 +760,7 @@ Besides each machine's state type, these are exported as types:
 | An app's own machines | `ChainRead`, `SolanaRead`, `ConnectedReadClients`, `ReadThroughConnectionsOptions`, `ReadThroughConnectionsMachineOptions`, `ReadThroughConnectionsRead`, `ReadRetryBackoff`, `ChainChanges`, `SolanaWatch`, `EthereumLogsFilter` |
 | Sending | `TransactionCall`, `TransactionToSend`, `SentTransaction`, `TransactionMachineOptions`, `InstructionToSend`, `SentSolanaTransaction`, `SolanaTransactionMachineOptions`, `ProgramErrorNames` |
 | Chain values | `EthereumTransactionReceipt`, `SolanaSignatureStatus`, `SolanaAccount`, `SolanaTransactionLogs`, `SolanaBridgeState` (the program's state account) |
-| Proof requests | `FollowedProofRequest`, `ProofRequest`, `ProofRequestStateSnapshot`, `UndeterminedProofRequestSnapshot`, `UnprocessedProofRequestSnapshot`, `ProofAvailableProofRequestSnapshot`, `ProofRequestStateSnapshotRequest`, `RequestLeaf`, `RequestWitness`, `VerifiedRequestWitness`, `ProofRequestWitnesses`, `ProofRequestHistoryQuery`, `ProofRequestHistoryAddresses`, `ProofRequestHistoryPage`, `ProofRequestHistoryEntry`, `ProofRequestHistoryCursor`, `ProofRequestHistoryOrder`, `ProofRequestsByTargetQuery`, `ProofRequestsByTargetPage`, `LatestProofRequestsQuery`, `ProofRequestCountsQuery`, `ProofRequestCounts` |
+| Proof requests | `FollowedProofRequest`, `ProofRequest`, `ProofRequestStateSnapshot`, `UndeterminedProofRequestSnapshot`, `UnprocessedProofRequestSnapshot`, `ProofAvailableProofRequestSnapshot`, `NotCoveredByProgramProofRequestSnapshot`, `ProofRequestStateSnapshotRequest`, `RequestLeaf`, `RequestWitness`, `VerifiedRequestWitness`, `ProofRequestWitnesses`, `ProofRequestHistoryQuery`, `ProofRequestHistoryAddresses`, `ProofRequestHistoryPage`, `ProofRequestHistoryEntry`, `ProofRequestHistoryCursor`, `ProofRequestHistoryOrder`, `ProofRequestsByTargetQuery`, `ProofRequestsByTargetPage`, `LatestProofRequestsQuery`, `ProofRequestCountsQuery`, `ProofRequestCounts` |
 | Proof queue | `ProofQueueBatchesQuery`, `ProofQueueBatchesSources`, `ProofQueueBatchesView` (`EMPTY_PROOF_QUEUE_BATCHES_VIEW` before the first read), `ShownProofQueueBatch`, `ProofQueueBatchSummary`, `FoundProofQueueBatch`, `ProofQueueBatchRequestsQuery`, `ProofRequestBatchEntry`, `EnqueuedProofRequest`, `EnqueuedProofRequestsQuery` |
 | Nori | `NoriBridgeInfraTransitions`, `NoriBridgeInfraStage`, `NoriBridgeInfraStageSince`, `NoriStage`, `NoriJobStage`, `NoriJobTimings`, `NoriJob`, `CommitTimes`, `EthereumFinality`, `WaitingProofRequests`, `Arrived` |
 

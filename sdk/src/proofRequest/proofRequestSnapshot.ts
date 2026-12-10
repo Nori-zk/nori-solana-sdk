@@ -2,6 +2,7 @@ import { define, type StateUnion } from '@yaw-rx/ystate';
 import { readThroughConnectionsOf } from '../rpc/connection/operations/readThroughConnections.js';
 import { transactionFollowOf } from '../rpc/eth/transactionFollow.js';
 import type {
+    NotCoveredByProgramProofRequestSnapshot,
     ProofAvailableProofRequestSnapshot,
     UndeterminedProofRequestSnapshot,
     UnprocessedProofRequestSnapshot,
@@ -21,8 +22,9 @@ import { ProofRequestState } from './types.js';
  *   (`transactionFollow$`).
  * - `current` holds the snapshot. An `undetermined` one is looked up again,
  *   and an `unprocessed` one read again from the bridge (`refreshing`),
- *   every poll interval or recheck signal. A `proofAvailable` one, or one
- *   whose transaction was replaced, is not read again.
+ *   every poll interval or recheck signal. A `proofAvailable` or
+ *   `notCoveredByProgram` one, or one whose transaction was replaced, is not
+ *   read again.
  */
 export const ProofRequestSnapshotGraph = define(
     readThroughConnectionsOf({
@@ -31,7 +33,8 @@ export const ProofRequestSnapshotGraph = define(
         snapshot: { state: ProofRequestState.Undetermined } as
             | UndeterminedProofRequestSnapshot
             | UnprocessedProofRequestSnapshot
-            | ProofAvailableProofRequestSnapshot,
+            | ProofAvailableProofRequestSnapshot
+            | NotCoveredByProgramProofRequestSnapshot,
     })
 );
 

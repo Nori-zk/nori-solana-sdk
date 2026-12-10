@@ -9,6 +9,7 @@ import {
     type ProofRequestHistoryPage,
 } from '../proofRequest/fetchProofRequestHistory.js';
 import {
+    type NotCoveredByProgramProofRequestSnapshot,
     type ProofAvailableProofRequestSnapshot,
     type ProofRequestStateSnapshot,
     type ProofRequestStateSnapshotRequest,
@@ -107,6 +108,7 @@ export type {
 export type { ProofRequestHistoryEntry } from '../proofRequest/fetchProofRequestHistory.js';
 export type { RequestLeaf } from '@nori-zk/ethereum-solana-proof-queue-utils-glam';
 export type {
+    NotCoveredByProgramProofRequestSnapshot,
     ProofAvailableProofRequestSnapshot,
     ProofRequest,
     ProofRequestHistoryAddresses,

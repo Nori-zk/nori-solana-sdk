@@ -50,8 +50,24 @@ export interface ProofAvailableProofRequestSnapshot {
     indexInBatch: bigint;
 }
 
+/**
+ * A proof request dequeued before the program's first committed batch: the
+ * queue's history from before the program was deployed or initialized, which
+ * no batch of this program covers.
+ */
+export interface NotCoveredByProgramProofRequestSnapshot {
+    state: typeof ProofRequestState.NotCoveredByProgram;
+    requestId: bigint;
+    requestBlockNumber: bigint;
+    queueCursor: bigint;
+    proofQueueBatchCount: bigint;
+}
+
 /** Where a proof request is, read from the chains. */
-export type ProofRequestStateSnapshot = UnprocessedProofRequestSnapshot | ProofAvailableProofRequestSnapshot;
+export type ProofRequestStateSnapshot =
+    | UnprocessedProofRequestSnapshot
+    | ProofAvailableProofRequestSnapshot
+    | NotCoveredByProgramProofRequestSnapshot;
 
 /**
  * Discovers where a proof request is, from Ethereum and Solana alone.
