@@ -81,7 +81,11 @@ export { chainPositionEstimateOf$, type ChainClock, type ChainPositionEstimate }
 
 // The machines' graphs and states, for showing and gating on each transport.
 export { NetworkGraph, type NetworkState } from '../rpc/connection/network.js';
-export { DEFAULT_CONNECTIVITY_PROBE_URLS, type NetworkOptions } from '../rpc/connection/probe/probes/network/testEndpointsProbe.impl.js';
+export {
+    DEFAULT_CONNECTIVITY_PROBE_URLS,
+    defaultProbeUrls,
+    type NetworkOptions,
+} from '../rpc/connection/probe/probes/network/testEndpointsProbe.impl.js';
 export { HttpConnectionGraph, type HttpConnectionState } from '../rpc/connection/transport/http/httpConnection.js';
 export {
     WebSocketConnectionGraph,

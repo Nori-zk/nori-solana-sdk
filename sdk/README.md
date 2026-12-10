@@ -156,7 +156,7 @@ The machines read again when a chain changes (see [Chain change machines](#chain
 
 ![Network graph](src/rpc/connection/NetworkGraph.svg)
 
-Whether the device can reach the internet, in a browser or in Node. It checks for itself by requesting a few well-known endpoints (any one answering means online; set your own with `network.probeUrls`), because a browser reports being online on a network with no internet. The browser's own online and offline events only make it check sooner. While `offline`, every transport pauses, and when it comes back `online` they check again at once.
+Whether the device can reach the internet, in a browser or in Node. It checks for itself by requesting an endpoint (any one answering means online; set your own with `network.probeUrls`), because a browser reports being online on a network with no internet: in a browser the page's own origin, which ad blockers never block, and in Node a few well-known endpoints (`DEFAULT_CONNECTIVITY_PROBE_URLS`). The browser saying it is offline (`navigator.onLine`) fails a check without a request; its online and offline events only make it check sooner. While `offline`, every transport pauses, and when it comes back `online` they check again at once.
 
 ### HTTP transport machine
 
@@ -671,7 +671,7 @@ Everything below comes from `@nori-zk/nori-bridge-solana-sdk`. Every machine als
 | --- | --- |
 | `createConnections(options)` | The app's connections: `network`, `ethereum`, `solana`, `nori`, `close()` ([Connections](#connections-createconnections)) |
 | `createChainChangesMachine(ethereum, filter?)`, `createSolanaChangesMachine(solana, watch?)`, `changesOf$` | Whether a chain has changed, and the trigger a reading machine gates on ([Chain change machines](#chain-change-machines-createchainchangesmachine-createsolanachangesmachine)) |
-| `PUBLIC_SOLANA_CLUSTERS`, `DEFAULT_NORI_WEBSOCKET_URL`, `DEFAULT_CONNECTIVITY_PROBE_URLS` | The public clusters' URLs and genesis hashes, Nori's websocket, the network check's endpoints |
+| `PUBLIC_SOLANA_CLUSTERS`, `DEFAULT_NORI_WEBSOCKET_URL`, `DEFAULT_CONNECTIVITY_PROBE_URLS`, `defaultProbeUrls()` | The public clusters' URLs and genesis hashes, Nori's websocket, the network check's endpoints outside a browser, and the ones it probes by default (the page's origin in a browser) |
 | `ConnectionNotReadyError`, `NoWalletConfiguredError`, `NoSolanaWalletConfiguredError` | A transport not ready, and a wallet the app gave none of |
 | `requestErrorCode`, `USER_REJECTED_REQUEST` | An EIP-1193 error's code, and the user's refusal (4001) |
 
