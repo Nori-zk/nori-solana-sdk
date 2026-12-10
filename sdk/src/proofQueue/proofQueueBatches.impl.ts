@@ -1,9 +1,8 @@
-import { catchError, concat, EMPTY, expand, forkJoin, last, map, merge, type Observable, of, switchMap } from 'rxjs';
+import { catchError, concat, EMPTY, expand, last, map, merge, type Observable, of, switchMap } from 'rxjs';
 import { type ConnectedReadClients } from '../proofRequest/connectedRead.js';
 import { type ChainConnections } from '../rpc/connection/connections.js';
 import { type ProofRequestHistoryAddresses } from '../proofRequest/fetchProofRequestHistory.js';
 import { type ApiMethodTransportSupport } from '../rpc/connection/apiMethodTransportSupport.js';
-import { enqueuedProofRequests$ } from '../rpc/eth/enqueuedProofRequests.js';
 import {
     proofRequestsByTarget$,
     type ProofRequestHistoryCursor,
@@ -25,24 +24,43 @@ import {
     type ShownProofQueueBatch,
 } from './proofQueueBatches.js';
 
-export interface ProofQueueBatchesQuery {
-    /** Only this submitting address's requests and the batches holding them; every address when omitted. */
+/** Which proof requests a view of the queue shows, and how far back their logs are read. */
+export interface ProofQueueRequestsQuery {
+    /** Only this submitting address's requests; every address when omitted. */
     target?: string;
     /** The lowest block to read proof requests from, e.g. the queue's deployment block. */
     fromBlock: number;
-    /** How many batches to keep in view. */
-    count: number;
     /** Max blocks per log query, kept under the provider's limits. */
     maxBlockRangePerQuery?: number;
 }
 
-/** The running machines the view reads from. */
+export interface ProofQueueBatchesQuery extends ProofQueueRequestsQuery {
+    /** How many batches to keep in view. */
+    count: number;
+}
+
+/** The running machines the views of the queue read from. */
 export interface ProofQueueBatchesSources {
     /** The bridge's state, from `createBridgeStateMachine`. */
     bridgeState: ReturnType<typeof createBridgeStateMachine>;
     /** Ethereum's latest and finalized blocks, from `createEthereumBlocksMachine`. */
     ethereumBlocks: ReturnType<typeof createEthereumBlocksMachine>;
 }
+
+/**
+ * The bridge's queue cursor and batch count, from its machine once it is
+ * `current`.
+ *
+ * @param bridgeState The bridge state machine.
+ * @returns Them, once; errors with the machine's error when it fails.
+ */
+export const bridgeStateHeld$ = (bridgeState: ProofQueueBatchesSources['bridgeState']) =>
+    readMachineValue$(bridgeState).pipe(
+        map(({ bridgeState: held }) => {
+            if (held === undefined) throw new Error('The bridge state machine holds no bridge state.');
+            return { queueCursor: held.queueCursor, batchCount: held.proofQueueBatchCount };
+        })
+    );
 
 /** Requests read per page while finding the batches holding an address's requests. */
 const TARGET_PAGE_SIZE = 100;
@@ -61,13 +79,17 @@ const newestIndices = (batchCount: bigint, count: number): bigint[] =>
     );
 
 /**
- * Starts a live view of the bridge's newest `count` proof queue batches and
- * the requests no batch covers yet, for every submitting address or
- * `query.target`'s, reading through both connections. The bridge's state
- * and Ethereum's blocks come from their machines: the view reads once they
- * are `current`, fails when one fails, and refreshes when one moves past
- * the view (a new batch or queue cursor, a block past the view's latest),
- * waits for a connection or fails, and on every `recheckTrigger$` emission.
+ * Starts a live view of the bridge's newest `count` proof queue batches, for
+ * every submitting address or the batches holding `query.target`'s newest
+ * proven requests. The bridge's state comes from its machine: the view
+ * reads once it is `current`, fails when it fails, and refreshes when it
+ * moves past the view (a new batch or queue cursor), waits for a connection
+ * or fails, and on every `recheckTrigger$` emission. Every address's view
+ * reads through Solana alone, so Ethereum failing never fails it; a
+ * target's reads its requests from Ethereum too, up to the latest block the
+ * Ethereum blocks machine holds. A committed batch never changes, so a
+ * refresh reads only the batches it does not hold yet. The requests no
+ * batch covers yet are `createProofQueueWaitingMachine`'s.
  *
  * @param connections The Ethereum and Solana chains, with their running connectivity machines.
  * @param addresses The queue and program addresses.
@@ -76,9 +98,9 @@ const newestIndices = (batchCount: bigint, count: number): bigint[] =>
  * @param recheckTrigger$ An extra refresh signal, e.g. Nori's stage changing on its websocket.
  * @param backoff How long a failed read waits before reading again.
  * @param transportSupport Which transports its reads may go through, and which first (default: any transport in
- *   the configurer's order). It reads logs over many block ranges, heavy for whichever transport carries them, so an
- *   app reading through a user's wallet may keep it off the wallet with `{ only: ['http', 'websocket'] }`. Its
- *   sources' machines keep their own.
+ *   the configurer's order). A target's view reads logs over many block ranges, heavy for whichever transport carries
+ *   them, so an app reading through a user's wallet may keep it off the wallet with `{ only: ['http', 'websocket'] }`.
+ *   Its sources' machines keep their own.
  * @returns The running machine; its states carry the view. Its controls:
  *   - `retry()`: reads again now, without waiting, while failed.
  *   - `stop()`: stops the machine.
@@ -93,20 +115,6 @@ export function createProofQueueBatchesMachine(
     backoff: ReadRetryBackoff = {},
     transportSupport: ApiMethodTransportSupport = 'any'
 ) {
-    /**
-     * The bridge's queue cursor and batch count, and Ethereum's blocks, from
-     * their machines once both are `current`.
-     *
-     * @returns Them, once; errors with a source's error when it fails.
-     */
-    const sourcesHeld$ = () =>
-        forkJoin([readMachineValue$(sources.bridgeState), readMachineValue$(sources.ethereumBlocks)]).pipe(
-            map(([{ bridgeState }, blocks]) => {
-                if (bridgeState === undefined) throw new Error('The bridge state machine holds no bridge state.');
-                return { queueCursor: bridgeState.queueCursor, batchCount: bridgeState.proofQueueBatchCount, ...blocks };
-            })
-        );
-
     /**
      * The batches holding `query.target`'s newest proven requests, newest
      * first, each with its request ids: its requests read from Ethereum
@@ -175,66 +183,53 @@ export function createProofQueueBatchesMachine(
     };
 
     /**
-     * Reads the view: from the bridge's state and Ethereum's blocks their
-     * machines hold, the newest batches (all of them, or those holding
-     * `query.target`'s requests) and the requests no batch covers yet.
+     * Reads the view: from the bridge's state its machine holds, the newest
+     * batches (all of them, or those holding `query.target`'s requests, read
+     * up to the latest block the Ethereum blocks machine holds).
      *
      * @param clients The clients to read through.
      * @param target The submitting address the view is filtered on, if any.
+     * @param previous The view already held, whose batches are not read again.
      * @returns The view, once.
      */
-    const readView$ = (clients: ConnectedReadClients, target: string | undefined): Observable<ProofQueueBatchesView> =>
-        sourcesHeld$().pipe(
-            switchMap(({ queueCursor, batchCount, latestBlock, finalizedBlock }) =>
+    const readView$ = (
+        clients: ConnectedReadClients,
+        target: string | undefined,
+        previous: ProofQueueBatchesView
+    ): Observable<ProofQueueBatchesView> =>
+        bridgeStateHeld$(sources.bridgeState).pipe(
+            switchMap(({ queueCursor, batchCount }) =>
                 (target === undefined
                     ? of(undefined)
-                    : readTargetBatches$(clients, target, queueCursor, batchCount, latestBlock)
+                    : readMachineValue$(sources.ethereumBlocks).pipe(
+                          switchMap(({ latestBlock }) => readTargetBatches$(clients, target, queueCursor, batchCount, latestBlock))
+                      )
                 ).pipe(
                     switchMap((matching) => {
                         const indices = matching
                             ? [...matching.keys()].sort((a, b) => (a < b ? 1 : -1))
                             : newestIndices(batchCount, query.count);
-                        const newest = batchCount > 0n ? [batchCount - 1n] : [];
+                        // A committed batch never changes: only the batches not held yet are read.
+                        const held = new Map(previous.batches.map((batch) => [batch.proofQueueBatchIndex, batch]));
                         return clients
                             .solana((rpc) =>
                                 proofQueueBatchSummaries$(
                                     rpc,
-                                    [...new Set([...newest, ...indices])],
+                                    indices.filter((index) => !held.has(index)),
                                     addresses.programAddress
                                 )
                             )
                             .pipe(
-                                switchMap((summaries) => {
-                                    const byIndex = new Map(
-                                        summaries.map((summary) => [summary.proofQueueBatchIndex, summary])
-                                    );
+                                map((summaries) => {
+                                    const byIndex = new Map([
+                                        ...held,
+                                        ...summaries.map((summary) => [summary.proofQueueBatchIndex, summary] as const),
+                                    ]);
                                     const batches = indices.flatMap((index): ShownProofQueueBatch[] => {
                                         const summary = byIndex.get(index);
                                         return summary ? [{ ...summary, matching: matching?.get(index) }] : [];
                                     });
-                                    const newestSummary = newest.length > 0 ? byIndex.get(newest[0]) : undefined;
-                                    return clients
-                                        .ethereum((provider) =>
-                                            enqueuedProofRequests$(provider, addresses.proofQueueAddress, {
-                                                fromBlock: newestSummary
-                                                    ? Number(newestSummary.outputBlockNumber) + 1
-                                                    : query.fromBlock,
-                                                toBlock: latestBlock,
-                                                fromRequestId: queueCursor,
-                                                target,
-                                                maxBlockRangePerQuery: query.maxBlockRangePerQuery,
-                                            })
-                                        )
-                                        .pipe(
-                                            map((waiting) => ({
-                                                batchCount,
-                                                queueCursor,
-                                                batches,
-                                                waiting,
-                                                finalizedBlock,
-                                                latestBlock,
-                                            }))
-                                        );
+                                    return { batchCount, queueCursor, batches };
                                 })
                             );
                     })
@@ -244,12 +239,12 @@ export function createProofQueueBatchesMachine(
 
     return startReadThroughConnectionsMachine(ProofQueueBatchesGraph, {
         connections,
-        read: (clients, { target }) => readView$(clients, target).pipe(map((view) => ({ target, view }))),
-        // Following once both sources hold a value (or one failed, which fails the read): the view
-        // waits in `loading` until then. A refresh is due when a source moves past the view after it.
+        read: (clients, { target, view }) => readView$(clients, target, view).pipe(map((read) => ({ target, view: read }))),
+        // Following once the bridge state holds a value (or failed, which fails the read): the view
+        // waits in `loading` until then. A refresh is due when the bridge state moves past the view after it.
         refreshOn: ({ view }) =>
             concat(
-                sourcesHeld$().pipe(
+                bridgeStateHeld$(sources.bridgeState).pipe(
                     map((): void => undefined),
                     catchError(() => of(undefined))
                 ),
@@ -260,10 +255,11 @@ export function createProofQueueBatchesMachine(
                             bridgeState?.proofQueueBatchCount !== view.batchCount ||
                             bridgeState.queueCursor !== view.queueCursor
                     ),
-                    readMachineChanged$(sources.ethereumBlocks, ({ latestBlock }) => latestBlock > view.latestBlock),
                     recheckTrigger$
                 )
             ),
+        // Every address's view reads through Solana alone; a target's reads its requests from Ethereum too.
+        needs: query.target === undefined ? ['solana'] : undefined,
         kind: 'logs',
         transportSupport,
         backoff,

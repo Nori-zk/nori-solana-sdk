@@ -8,6 +8,8 @@ import { createEthereumBlocksMachine } from '../../proofQueue/ethereumBlocks.imp
 import { createProofQueueBatchesMachine } from '../../proofQueue/proofQueueBatches.impl.js';
 import { createProofQueueBatchRequestsMachine } from '../../proofQueue/proofQueueBatchRequests.impl.js';
 import { type ProofQueueBatchesView } from '../../proofQueue/proofQueueBatches.js';
+import { createProofQueueWaitingMachine } from '../../proofQueue/proofQueueWaiting.impl.js';
+import { type ProofQueueWaiting } from '../../proofQueue/proofQueueWaiting.js';
 import {
     createContiguousBatches,
     createFakeEthereumProvider,
@@ -15,6 +17,7 @@ import {
     createTestConnections,
     FAST_TIMINGS,
     QUEUE_ADDRESS,
+    statesDuring,
     waitForNode,
     TARGET_A,
     TARGET_B,
@@ -44,9 +47,10 @@ const outputBlockOf = (index: number) => 109 + 12 * index;
  * reads from; `close()` closes them all.
  *
  * @param queueCursor How many requests the committed batches cover.
+ * @param requests The requests the queue enqueued (default: `createRequests()`).
  */
-async function setUp(queueCursor: number) {
-    const ethereum = createFakeEthereumProvider(createRequests(), { latestBlock: 400, finalizedBlock: 350 });
+async function setUp(queueCursor: number, requests: FakeProofRequest[] = createRequests()) {
+    const ethereum = createFakeEthereumProvider(requests, { latestBlock: 400, finalizedBlock: 350 });
     const solana = await createFakeSolanaRpc(batchesUpTo(queueCursor), { outputBlockOf });
     const test = createTestConnections(ethereum.provider, solana.rpc);
     await Promise.all([
@@ -73,20 +77,18 @@ const stopAll = (machines: RunningMachineSet[], closeConnections: () => void) =>
 
 const ids = (requests: { requestId: bigint }[]) => requests.map(({ requestId }) => requestId.toString()).join(',');
 
-/** A view as `batches:<index[matching]>…|waiting:<ids>|finalized:<block>`. */
-const describeView = ({ batches, waiting, finalizedBlock }: ProofQueueBatchesView) =>
-    [
-        'batches:' +
-            batches
-                .map(
-                    ({ proofQueueBatchIndex, matching }) =>
-                        proofQueueBatchIndex.toString() +
-                        (matching ? `[${matching.map(String).join(',')}]` : '')
-                )
-                .join(','),
-        'waiting:' + ids(waiting),
-        `finalized:${finalizedBlock}`,
-    ].join('|');
+/** A view as `batches:<index[matching]>…`. */
+const describeView = ({ batches }: ProofQueueBatchesView) =>
+    'batches:' +
+    batches
+        .map(
+            ({ proofQueueBatchIndex, matching }) =>
+                proofQueueBatchIndex.toString() + (matching ? `[${matching.map(String).join(',')}]` : '')
+        )
+        .join(',');
+
+/** The waiting requests as `waiting:<ids>|finalized:<block>`. */
+const describeWaiting = ({ requests, finalizedBlock }: ProofQueueWaiting) => `waiting:${ids(requests)}|finalized:${finalizedBlock}`;
 
 /**
  * Waits for the machine to hold `view` in `current`.
@@ -99,11 +101,31 @@ const currentWith = (machine: ReturnType<typeof createProofQueueBatchesMachine>,
     firstValueFrom(
         machine.state$.pipe(
             filter(isNode('current')),
-            map(({ data }) => describeView((data as { view: ProofQueueBatchesView }).view)),
+            map(({ data }) => describeView(data.view)),
             filter((described) => described === view),
             timeout({
                 first: timeoutMs,
                 with: () => throwError(() => new Error(`Was not current with ${view} within ${timeoutMs}ms.`)),
+            })
+        )
+    );
+
+/**
+ * Waits for the waiting machine to hold `waiting` in `current`.
+ *
+ * @param machine The running waiting machine.
+ * @param waiting The waiting requests, as `describeWaiting` writes them.
+ * @returns Once the machine is `current` with them.
+ */
+const waitingWith = (machine: ReturnType<typeof createProofQueueWaitingMachine>, waiting: string, timeoutMs = 10_000) =>
+    firstValueFrom(
+        machine.state$.pipe(
+            filter(isNode('current')),
+            map(({ data }) => describeWaiting(data.waiting)),
+            filter((described) => described === waiting),
+            timeout({
+                first: timeoutMs,
+                with: () => throwError(() => new Error(`Was not current with ${waiting} within ${timeoutMs}ms.`)),
             })
         )
     );
@@ -120,11 +142,14 @@ describe('proof queue batches machine', () => {
             undefined,
             FAST_TIMINGS
         );
-        await currentWith(proofQueueBatches, 'batches:7,6,5|waiting:32,33,34,35,36,37,38,39|finalized:350');
+        await currentWith(proofQueueBatches, 'batches:7,6,5');
+        const reads = solana.state.multipleAccountsCalls;
 
         // The commit's program transaction moves the bridge state machine, which refreshes the view.
         await solana.setBatches(batchesUpTo(40));
-        await currentWith(proofQueueBatches, 'batches:9,8,7|waiting:|finalized:350');
+        await currentWith(proofQueueBatches, 'batches:9,8,7');
+        // Batch 7 was held: only the new batches 8 and 9 are read, with the one before each (7 and 8), in one call.
+        expect(solana.state.multipleAccountsCalls - reads).toBeLessThanOrEqual(2);
         stopAll([proofQueueBatches, sources.bridgeState, sources.ethereumBlocks], close);
     });
 
@@ -139,7 +164,7 @@ describe('proof queue batches machine', () => {
             undefined,
             FAST_TIMINGS
         );
-        await currentWith(proofQueueBatches, 'batches:8[34,32],7[30,28]|waiting:36,38|finalized:350');
+        await currentWith(proofQueueBatches, 'batches:8[34,32],7[30,28]');
         stopAll([proofQueueBatches, sources.bridgeState, sources.ethereumBlocks], close);
     });
 
@@ -160,7 +185,7 @@ describe('proof queue batches machine', () => {
         expect(waiting.data.waitingOn).toEqual(['solana']);
 
         world.solanaAnswers = true;
-        await currentWith(proofQueueBatches, 'batches:7|waiting:32,33,34,35,36,37,38,39|finalized:350');
+        await currentWith(proofQueueBatches, 'batches:7');
         stopAll([proofQueueBatches, sources.bridgeState, sources.ethereumBlocks], close);
     });
 
@@ -177,8 +202,106 @@ describe('proof queue batches machine', () => {
             FAST_TIMINGS
         );
         await waitForNode(proofQueueBatches, 'failedWhileLoading');
-        await currentWith(proofQueueBatches, 'batches:7|waiting:32,33,34,35,36,37,38,39|finalized:350');
+        await currentWith(proofQueueBatches, 'batches:7');
         stopAll([proofQueueBatches, sources.bridgeState, sources.ethereumBlocks], close);
+    });
+
+    test('every address\'s view reads through Solana alone: Ethereum failing never fails it', async () => {
+        const { world, connections, close, startSources } = await setUp(32);
+        world.ethereumAnswers = false;
+        await waitForNode(connections.ethereum.http.connection, 'waitingToRetry');
+        const sources = startSources();
+        const proofQueueBatches = createProofQueueBatchesMachine(connections, addresses, { fromBlock: 0, count: 2 }, sources, undefined, FAST_TIMINGS);
+
+        await currentWith(proofQueueBatches, 'batches:7,6');
+        stopAll([proofQueueBatches, sources.bridgeState, sources.ethereumBlocks], close);
+    });
+});
+
+describe('proof queue waiting machine', () => {
+    test('reads the requests no batch covers yet back from the latest block, only as far as they go, and never the deploy block', async () => {
+        const { ethereum, connections, close, startSources } = await setUp(32);
+        const sources = startSources();
+        const waiting = createProofQueueWaitingMachine(
+            connections,
+            addresses,
+            { fromBlock: 0, maxBlockRangePerQuery: 10 },
+            sources,
+            undefined,
+            FAST_TIMINGS
+        );
+
+        await waitingWith(waiting, 'waiting:32,33,34,35,36,37,38,39|finalized:350');
+        // Requests 32-39 are at blocks 196-217, after the newest batch's output block (193): the read went back from
+        // block 400 ten blocks at a time and never below block 194, nor to the deploy block.
+        expect(Math.min(...ethereum.state.logQueries.map(([from]) => from))).toBe(194);
+        expect(ethereum.state.logQueries[0]).toEqual([391, 400]);
+        stopAll([waiting, sources.bridgeState, sources.ethereumBlocks], close);
+    });
+
+    test('with the queue head at the queue cursor, nothing waits, and no log is read', async () => {
+        const { ethereum, connections, close, startSources } = await setUp(40);
+        const sources = startSources();
+        const waiting = createProofQueueWaitingMachine(connections, addresses, { fromBlock: 0 }, sources, undefined, FAST_TIMINGS);
+
+        await waitingWith(waiting, 'waiting:|finalized:350');
+        const current = await waitForNode(waiting, 'current');
+        expect(current.data.waiting).toEqual(expect.objectContaining({ head: 40n, queueCursor: 40n }));
+        expect(ethereum.state.logQueries).toEqual([]);
+        stopAll([waiting, sources.bridgeState, sources.ethereumBlocks], close);
+    });
+
+    test('on a new block reads only the blocks after the last one read, and drops what a commit covers', async () => {
+        const requests = [...createRequests(), { requestId: 40n, blockNumber: 405, target: TARGET_A }];
+        const { ethereum, solana, connections, close, startSources } = await setUp(32, requests);
+        const sources = startSources();
+        const waiting = createProofQueueWaitingMachine(connections, addresses, { fromBlock: 0 }, sources, undefined, FAST_TIMINGS);
+        await waitingWith(waiting, 'waiting:32,33,34,35,36,37,38,39|finalized:350');
+
+        ethereum.state.logQueries = [];
+        ethereum.state.latestBlock = 410;
+        await waitingWith(waiting, 'waiting:32,33,34,35,36,37,38,39,40|finalized:350');
+        expect(ethereum.state.logQueries.every(([from]) => from > 400)).toBe(true);
+
+        await solana.setBatches(batchesUpTo(40));
+        await waitingWith(waiting, 'waiting:40|finalized:350');
+        stopAll([waiting, sources.bridgeState, sources.ethereumBlocks], close);
+    });
+
+    test('with a target, keeps only its own waiting requests', async () => {
+        const { connections, close, startSources } = await setUp(32);
+        const sources = startSources();
+        const waiting = createProofQueueWaitingMachine(connections, addresses, { target: TARGET_A, fromBlock: 0 }, sources, undefined, FAST_TIMINGS);
+
+        await waitingWith(waiting, 'waiting:32,34,36,38|finalized:350');
+        stopAll([waiting, sources.bridgeState, sources.ethereumBlocks], close);
+    });
+
+    test('waiting requests the logs do not hold fail the read, saying which, instead of reading further back', async () => {
+        // Request 32's log is below the newest batch's output block, where no request no batch covers can be.
+        const requests = createRequests().map((request) => (request.requestId === 32n ? { ...request, blockNumber: 150 } : request));
+        const { connections, close, startSources } = await setUp(32, requests);
+        const sources = startSources();
+        const waiting = createProofQueueWaitingMachine(connections, addresses, { fromBlock: 0 }, sources, undefined, FAST_TIMINGS);
+
+        const failed = await waitForNode(waiting, 'failedWhileLoading');
+        expect(failed.data.error).toEqual(expect.stringContaining('do not hold every request from 32 to 39'));
+        stopAll([waiting, sources.bridgeState, sources.ethereumBlocks], close);
+    });
+
+    test('Ethereum failing fails the waiting requests alone: the batches view stays current', async () => {
+        const { world, connections, close, startSources } = await setUp(32);
+        const sources = startSources();
+        const proofQueueBatches = createProofQueueBatchesMachine(connections, addresses, { fromBlock: 0, count: 1 }, sources, undefined, FAST_TIMINGS);
+        const waiting = createProofQueueWaitingMachine(connections, addresses, { fromBlock: 0 }, sources, undefined, FAST_TIMINGS);
+        await currentWith(proofQueueBatches, 'batches:7');
+        await waitingWith(waiting, 'waiting:32,33,34,35,36,37,38,39|finalized:350');
+
+        world.ethereumAnswers = false;
+        await waitForNode(connections.ethereum.http.connection, 'waitingToRetry');
+        const batchesMeanwhile = await statesDuring(proofQueueBatches, 300);
+        expect(new Set(batchesMeanwhile.map(({ node }) => node))).toEqual(new Set(['current']));
+        stopAll([proofQueueBatches, waiting, sources.bridgeState, sources.ethereumBlocks], close);
     });
 });
 

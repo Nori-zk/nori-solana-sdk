@@ -15,7 +15,15 @@ export {
     createProofQueueBatchesMachine,
     type ProofQueueBatchesQuery,
     type ProofQueueBatchesSources,
+    type ProofQueueRequestsQuery,
 } from '../proofQueue/proofQueueBatches.impl.js';
+export {
+    EMPTY_PROOF_QUEUE_WAITING,
+    type ProofQueueWaiting,
+    ProofQueueWaitingGraph,
+    type ProofQueueWaitingState,
+} from '../proofQueue/proofQueueWaiting.js';
+export { createProofQueueWaitingMachine, ProofQueueWaitingNotFoundError } from '../proofQueue/proofQueueWaiting.impl.js';
 export {
     CommittedProofQueueBatchesGraph,
     type CommittedProofQueueBatchesState,

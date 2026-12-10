@@ -62,7 +62,7 @@ A running machine has:
 
 ![Read through connections graph](src/rpc/connection/ReadThroughConnectionsGraph.svg)
 
-Every value the SDK reads from the chains goes through the same states: the proof request and its witness, the paged history, the live view, the counts, the bridge's batches, a batch's requests, the bridge's state, the committed batches, Ethereum's blocks, the queue's head, a request's block time, the request a transaction enqueued, an Ethereum transaction's receipt, a Solana transaction's status, a Solana account, an address's transaction logs, a recipient's minted-so-far and token balance, the wallet's account, and every transaction the app sends, once sent (see [Transaction machines](#transaction-machines)). Each of their graphs is `readThroughConnectionsOf(data)`, given the data the value holds, with any states of its own added.
+Every value the SDK reads from the chains goes through the same states: the proof request and its witness, the paged history, the live view, the counts, the bridge's batches, the requests waiting for one, a batch's requests, the bridge's state, the committed batches, Ethereum's blocks, the queue's head, a request's block time, the request a transaction enqueued, an Ethereum transaction's receipt, a Solana transaction's status, a Solana account, an address's transaction logs, a recipient's minted-so-far and token balance, the wallet's account, and every transaction the app sends, once sent (see [Transaction machines](#transaction-machines)). Each of their graphs is `readThroughConnectionsOf(data)`, given the data the value holds, with any states of its own added.
 
 - `loading` reads the value. It carries the data already on screen: empty before the first read.
 - `current` holds the value until a refresh is due: a new block or root, a log, an account changing, a signal from Nori, a timer, or a call such as `loadMore()`, depending on the machine. What makes it due is followed from before each read starts, and the read waits until it is following (a chain trigger once it knows where it starts from), so a change while the value is being read is not missed: it makes a refresh due as soon as the value arrives.
@@ -431,43 +431,57 @@ Nori's bridge infra state says what an unprocessed request is waiting on: Ethere
 
 Nori creates a job on each Ethereum finality transition, one epoch (`ETHEREUM_EPOCH_SEC`, 384 s) after the last, proving the epoch's blocks, and commits it on Solana when it finishes; a job takes at most `MAX_BATCH_SIZE` (2¹⁶) requests. A job goes through the stages in `NORI_JOB_STAGES`: proving it (`BridgeHeadJobCreated`, `BridgeHeadJobSucceeded`), then submitting it to Solana (`EthProcessorTransactionSubmitting`, `EthProcessorTransactionSubmitSucceeded`); it is committed when it reaches `EthProcessorTransactionFinalizationSucceeded`. `getCommitTimes(stage, timings)` gives, from where Nori is in its loop, the seconds until the job it is running is committed and until the next job is committed. `jobTimingsOf(timings)` gives the seconds each job stage takes: Nori's timings where it reports them, and `FALLBACK_NORI_JOB_TIMINGS` (a proof about two minutes, submitting and finalization seconds) otherwise. `getFinalityTimeRemainingSec(blockNumber, finality)` gives the seconds until a block is finalized.
 
-## Proof queue batches and waiting requests (`createProofQueueBatchesMachine`)
+## Proof queue batches and waiting requests (`createProofQueueBatchesMachine`, `createProofQueueWaitingMachine`)
 
 [`ProofQueueBatchesGraph`](src/proofQueue/ProofQueueBatchesGraph.svg) `createProofQueueBatchesMachine` follows the same semantics as every [read machine](#read-machines-readthroughconnectionsof).
 
-- It reads a live view of the bridge's newest proof queue batches and the requests no batch covers yet, for every submitting address or one (`target`). The view, `data.view`, holds `batches` (newest first, each with the target's request ids in it as `matching`), `waiting` (oldest first), `batchCount`, `queueCursor`, and Ethereum's `finalizedBlock` and `latestBlock`.
-- It reads the view again when the bridge's batch count or queue cursor changes, on each Ethereum block past the view, when a source waits or fails, and on each recheck signal.
+- It reads a live view of the bridge's newest proof queue batches, for every submitting address or one (`target`). The view, `data.view`, holds `batches` (newest first, each with the target's request ids in it as `matching`), `batchCount` and `queueCursor`.
+- It reads the view again when the bridge's batch count or queue cursor changes, when the bridge state waits or fails, and on each recheck signal. A committed batch never changes, so a refresh reads only the batches the view does not hold yet.
+- Every address's view reads through Solana alone, so Ethereum failing never fails it; a target's reads its requests from Ethereum's logs too, up to the latest block the Ethereum blocks machine holds.
 
-The bridge's state and Ethereum's blocks come from their machines, which the app passes in (`sources`) and can share with other views. The view stays in `loading` until both hold a value, then reads; a source that has failed fails the read. `data.target` is the submitting address it is filtered on, its starting data.
+[`ProofQueueWaitingGraph`](src/proofQueue/ProofQueueWaitingGraph.svg) `createProofQueueWaitingMachine` follows the same semantics as every [read machine](#read-machines-readthroughconnectionsof).
+
+- It reads the requests no batch covers yet, for every submitting address or one (`target`): `data.waiting` holds `requests` (oldest first), the queue's `head`, `queueCursor`, the last block read (`blockReadTo`), and Ethereum's `finalizedBlock` and `latestBlock`.
+- Each read asks the queue its `head` at the latest block, an `eth_call` any full node serves. When it is the queue cursor, nothing waits and no log is read. Otherwise it reads only the `ProofRequested` logs after the last block read, keeping the requests still at or above the queue cursor; the first read goes back from the latest block a block range at a time and stops once every waiting request is found, never below the block after the newest committed batch's output block (`query.fromBlock` while the bridge has committed none). The logs not holding them all fails the read (`ProofQueueWaitingNotFoundError`).
+- It reads again when the bridge's queue cursor changes, on each Ethereum block past the latest one read, when a source waits or fails, and on each recheck signal. It fails alone when Ethereum fails: the batches view does not.
+
+The bridge's state and Ethereum's blocks come from their machines, which the app passes in (`sources`) and shares between the two. Each stays in `loading` until its sources hold a value, then reads; a source that has failed fails the read. `data.target` is the submitting address it is filtered on, its starting data.
 
 `sortWaitingProofRequests(waiting, finalizedBlock, job?)` sorts the waiting requests into three sets, each oldest first: those whose block is not finalized yet, those finalized and scheduled for a later job, and those in the job Nori is running now. The first two come from Ethereum and Solana alone. Telling the job Nori is running apart from the later ones needs Nori's `state.bridge`; without it, every finalized request is scheduled.
 
 ```ts
 import { combineLatest, filter, map, startWith } from 'rxjs';
+import { isNode } from '@yaw-rx/ystate/selectors';
 import {
     createBridgeStateMachine,
     createEthereumBlocksMachine,
     createProofQueueBatchesMachine,
+    createProofQueueWaitingMachine,
     sortWaitingProofRequests,
-    type ProofQueueBatchesState,
 } from '@nori-zk/nori-bridge-solana-sdk';
 
 const bridgeState = createBridgeStateMachine({ ethereum, solana });
 const ethereumBlocks = createEthereumBlocksMachine({ ethereum, solana });
+const sources = { bridgeState, ethereumBlocks };
 const proofQueueBatches = createProofQueueBatchesMachine(
     { ethereum, solana },
     { proofQueueAddress },
     { fromBlock: queueDeploymentBlock, count: 10 },
-    { bridgeState, ethereumBlocks },
+    sources,
     nori.transitions.stage$ // and refresh whenever Nori's stage moves on
+);
+const proofQueueWaiting = createProofQueueWaitingMachine(
+    { ethereum, solana },
+    { proofQueueAddress },
+    { fromBlock: queueDeploymentBlock, maxBlockRangePerQuery: 100 }, // the provider's log query limit
+    sources,
+    nori.transitions.stage$
 );
 
 const waiting$ = combineLatest([
-    proofQueueBatches.state$.pipe(
-        filter((state): state is Extract<ProofQueueBatchesState, { node: 'current' }> => state.node === 'current')
-    ),
+    proofQueueWaiting.state$.pipe(filter(isNode('current'))),
     nori.bridgeState$.pipe(map(({ value }) => value), startWith(undefined)),
-]).pipe(map(([{ data }, job]) => sortWaitingProofRequests(data.view.waiting, data.view.finalizedBlock, job)));
+]).pipe(map(([{ data }, job]) => sortWaitingProofRequests(data.waiting.requests, data.waiting.finalizedBlock, job)));
 ```
 
 ### Proof queue batch requests (`createProofQueueBatchRequestsMachine`)
@@ -692,7 +706,7 @@ Everything below comes from `@nori-zk/nori-bridge-solana-sdk`. Every machine als
 | `createProofRequestOfTransactionMachine` | [Proof request of a transaction](#proof-request-of-a-transaction-createproofrequestoftransactionmachine) |
 | `createProofRequestBlockTimeMachine` | [Proof request block time](#proof-request-block-time-createproofrequestblocktimemachine) |
 | `createUnprocessedProofRequestStateMachine` | [Unprocessed proof request progress](#unprocessed-proof-request-progress-createunprocessedproofrequeststatemachine) |
-| `createProofQueueBatchesMachine` | [Proof queue batches and waiting requests](#proof-queue-batches-and-waiting-requests-createproofqueuebatchesmachine) |
+| `createProofQueueBatchesMachine`, `createProofQueueWaitingMachine` | [Proof queue batches and waiting requests](#proof-queue-batches-and-waiting-requests-createproofqueuebatchesmachine-createproofqueuewaitingmachine) |
 | `createProofQueueBatchRequestsMachine` | [Proof queue batch requests](#proof-queue-batch-requests-createproofqueuebatchrequestsmachine) |
 | `createProofRequestHistoryMachine` | [Proof request history](#proof-request-history-createproofrequesthistorymachine) |
 | `createLatestProofRequestsMachine` | [Latest proof requests](#latest-proof-requests-createlatestproofrequestsmachine) |
@@ -746,6 +760,7 @@ Everything below comes from `@nori-zk/nori-bridge-solana-sdk`. Every machine als
 | `EthRpcTransportError`, `SolanaRpcTransportError` | A read that may not have reached its node; it tells the transport |
 | `ProofRequestTransactionNotMinedError` | The transaction that enqueues a proof request is not mined yet |
 | `ProofRequestWitnessRootMismatchError` | A rebuilt batch root differs from the committed one |
+| `ProofQueueWaitingNotFoundError` | The queue's logs searched do not hold every request no batch covers yet |
 | `ProofQueueBatchSearchError` | No committed batch covers a request the program's batches should cover (one dequeued before its first batch is `notCoveredByProgram` instead) |
 | `SolanaAccountMismatchError` | An account is not the program's, or not of the type expected |
 | `MalformedProofRequestError` | A proof request whose fields do not decode (`requestId`); for an app's own reads, as no read of the SDK raises it |
@@ -761,7 +776,7 @@ Besides each machine's state type, these are exported as types:
 | Sending | `TransactionCall`, `TransactionToSend`, `SentTransaction`, `TransactionMachineOptions`, `InstructionToSend`, `SentSolanaTransaction`, `SolanaTransactionMachineOptions`, `ProgramErrorNames` |
 | Chain values | `EthereumTransactionReceipt`, `SolanaSignatureStatus`, `SolanaAccount`, `SolanaTransactionLogs`, `SolanaBridgeState` (the program's state account) |
 | Proof requests | `FollowedProofRequest`, `ProofRequest`, `ProofRequestStateSnapshot`, `UndeterminedProofRequestSnapshot`, `UnprocessedProofRequestSnapshot`, `ProofAvailableProofRequestSnapshot`, `NotCoveredByProgramProofRequestSnapshot`, `ProofRequestStateSnapshotRequest`, `RequestLeaf`, `RequestWitness`, `VerifiedRequestWitness`, `ProofRequestWitnesses`, `ProofRequestHistoryQuery`, `ProofRequestHistoryAddresses`, `ProofRequestHistoryPage`, `ProofRequestHistoryEntry`, `ProofRequestHistoryCursor`, `ProofRequestHistoryOrder`, `ProofRequestsByTargetQuery`, `ProofRequestsByTargetPage`, `LatestProofRequestsQuery`, `ProofRequestCountsQuery`, `ProofRequestCounts` |
-| Proof queue | `ProofQueueBatchesQuery`, `ProofQueueBatchesSources`, `ProofQueueBatchesView` (`EMPTY_PROOF_QUEUE_BATCHES_VIEW` before the first read), `ShownProofQueueBatch`, `ProofQueueBatchSummary`, `FoundProofQueueBatch`, `ProofQueueBatchRequestsQuery`, `ProofRequestBatchEntry`, `EnqueuedProofRequest`, `EnqueuedProofRequestsQuery` |
+| Proof queue | `ProofQueueBatchesQuery`, `ProofQueueRequestsQuery`, `ProofQueueBatchesSources`, `ProofQueueBatchesView` (`EMPTY_PROOF_QUEUE_BATCHES_VIEW` before the first read), `ProofQueueWaiting` (`EMPTY_PROOF_QUEUE_WAITING`), `ShownProofQueueBatch`, `ProofQueueBatchSummary`, `FoundProofQueueBatch`, `ProofQueueBatchRequestsQuery`, `ProofRequestBatchEntry`, `EnqueuedProofRequest`, `EnqueuedProofRequestsQuery` |
 | Nori | `NoriBridgeInfraTransitions`, `NoriBridgeInfraStage`, `NoriBridgeInfraStageSince`, `NoriStage`, `NoriJobStage`, `NoriJobTimings`, `NoriJob`, `CommitTimes`, `EthereumFinality`, `WaitingProofRequests`, `Arrived` |
 
 ## Development

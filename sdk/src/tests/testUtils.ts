@@ -272,7 +272,9 @@ export function createRandom(seed: number) {
  * makes the next reads fail as an unreachable node does. `minedNonces` holds
  * each sender's mined nonce, and `pending` the transactions the node knows
  * and has not mined. It answers `getNetwork` with the expected chain, which
- * is what the connection's chain check asks.
+ * is what the connection's chain check asks, and the queue's `head()` at a
+ * block: how many of `requests` were enqueued by then. `logQueries` records
+ * the block range of each log query.
  */
 export function createFakeEthereumProvider(
     requests: FakeProofRequest[],
@@ -290,6 +292,7 @@ export function createFakeEthereumProvider(
         failNextReads: 0,
         minedNonces: new Map<string, number>(),
         pending: new Map<string, { from: string; nonce: number }>(),
+        logQueries: [] as [number, number][],
     };
     const failIfDown = () => {
         if (state.failNextReads > 0) {
@@ -335,6 +338,15 @@ export function createFakeEthereumProvider(
             };
         },
         getNetwork: async () => ({ chainId: EXPECTED_CHAIN_ID }),
+        // The queue's `head()` at a block: the requests enqueued by then.
+        async call(transaction: { data: string; blockTag?: number | string }) {
+            failIfDown();
+            queue.decodeFunctionData('head', transaction.data);
+            const block = typeof transaction.blockTag === 'number' ? transaction.blockTag : state.latestBlock;
+            return queue.encodeFunctionResult('head', [
+                requests.filter((request) => request.blockNumber <= Math.min(block, state.latestBlock)).length,
+            ]);
+        },
         async getTransactionCount(address: string) {
             failIfDown();
             return state.minedNonces.get(address) ?? 0;
@@ -356,6 +368,7 @@ export function createFakeEthereumProvider(
             failIfDown();
             const fromBlock = Number(filter.fromBlock);
             const toBlock = Number(filter.toBlock);
+            state.logQueries.push([fromBlock, toBlock]);
             if (toBlock - fromBlock + 1 > maxBlockRange)
                 throw new Error('block range too large');
             const targetTopic = filter.topics?.[2]?.toLowerCase();
