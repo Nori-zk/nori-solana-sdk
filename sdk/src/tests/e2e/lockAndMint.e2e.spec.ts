@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createKeyPairSignerFromBytes } from '@solana/kit';
 import { Wallet } from 'ethers';
 import {
+    distinctUntilChanged,
     filter,
     firstValueFrom,
     map,
@@ -20,6 +21,7 @@ import {
 import { createBridgeStateMachine } from '../../bridgeState/bridgeState.impl.js';
 import { createFinalizedBlockMachine } from '../../bridgeState/finalizedBlock.impl.js';
 import { ETHEREUM_NETWORKS, type EthereumNetwork } from '../../chains/ethereum.const.js';
+import { SOLANA_NETWORKS, type SolanaNetwork } from '../../chains/solana.const.js';
 import { createBridgeStateMachine as createBridgeStateAccountMachine } from '../../proofQueue/bridgeState.impl.js';
 import { createCommittedProofQueueBatchesMachine } from '../../proofQueue/committedProofQueueBatches.impl.js';
 import { createConnections } from '../../rpc/connection/connections.js';
@@ -33,6 +35,7 @@ import { createMintedSoFarMachine } from '../../tokenBridge/mintedSoFar.impl.js'
 import { createTokenBalanceMachine } from '../../tokenBridge/tokenBalance.impl.js';
 import { waitForNode, waitForState } from '../testUtils.js';
 import { isNode } from '@yaw-rx/ystate/selectors';
+import { type NodeData, type StateUnion } from '@yaw-rx/ystate';
 
 /**
  * The deployment and the keys it runs with, from the environment, as the
@@ -54,6 +57,46 @@ function env(name: string): string {
  * @returns `true` for a key of `ETHEREUM_NETWORKS`.
  */
 const isEthereumNetwork = (name: string): name is EthereumNetwork => name in ETHEREUM_NETWORKS;
+
+/**
+ * Whether a name is one of the Solana networks the sdk knows.
+ *
+ * @param name The name.
+ * @returns `true` for a key of `SOLANA_NETWORKS`.
+ */
+const isSolanaNetwork = (name: string): name is SolanaNetwork => name in SOLANA_NETWORKS;
+
+/**
+ * A node's data as the run's output shows it: its plain values, with bigints written out, leaving out the objects,
+ * arrays and streams it holds (a transaction's call, its instructions, a receipt).
+ *
+ * @param key The value's key; the empty key is the data itself.
+ * @param value The value.
+ * @returns The value as shown, or `undefined` to leave it out.
+ */
+const plainValues = (key: string, value: unknown): unknown =>
+    key === ''
+        ? value
+        : typeof value === 'bigint'
+          ? value.toString()
+          : typeof value === 'object' || typeof value === 'function'
+            ? undefined
+            : value;
+
+/**
+ * A machine's progress as lines of the run's output: its node and the plain values of the node's data, each time
+ * either changes. A read machine's refreshing node is left out, so a refresh that changes nothing prints nothing.
+ *
+ * @param name The machine's name on each line.
+ * @param state$ The machine's states.
+ * @returns Each line.
+ */
+const progress$ = <TNodes extends Record<string, NodeData>>(name: string, state$: Observable<StateUnion<TNodes>>) =>
+    state$.pipe(
+        filter((state) => state.node !== 'refreshing'),
+        map((state) => `${name}: ${state.node} ${JSON.stringify(state.data, plainValues)}`),
+        distinctUntilChanged()
+    );
 
 /** Ether locked by each run: 0.001 ETH, the token bridge's minimum lock (`MIN_LOCK_AMOUNT_WEI`). */
 const LOCK_WEI = 1_000_000_000_000_000n;
@@ -79,9 +122,18 @@ describe('a token deposit from Ethereum to Solana', () => {
             if (!isEthereumNetwork(network)) {
                 throw new Error(`ETH_NETWORK is ${network}, not one of ${Object.keys(ETHEREUM_NETWORKS).join(', ')}.`);
             }
+            const solanaNetwork = env('SOLANA_NETWORK');
+            if (!isSolanaNetwork(solanaNetwork)) {
+                throw new Error(`SOLANA_NETWORK is ${solanaNetwork}, not one of ${Object.keys(SOLANA_NETWORKS).join(', ')}.`);
+            }
+            // The Solana network through SOLANA_RPC_NETWORK_URL when it is set, otherwise through its public RPC.
+            const solanaRpcUrl = process.env.SOLANA_RPC_NETWORK_URL;
             const connections = createConnections({
                 ethereum: { expectedChainId: ETHEREUM_NETWORKS[network].chainId, http: { rpcUrls: [env('ETH_RPC_URL')] } },
-                solana: { cluster: 'devnet' },
+                solana:
+                    solanaRpcUrl === undefined || solanaRpcUrl === ''
+                        ? { cluster: solanaNetwork }
+                        : { cluster: solanaNetwork, http: { rpcUrls: [solanaRpcUrl] } },
             });
             closers.push(() => connections.close());
             const ethTokenBridgeAddress = env('NORI_ETH_TOKEN_BRIDGE_ADDRESS');
@@ -167,6 +219,26 @@ describe('a token deposit from Ethereum to Solana', () => {
                 switchMap((mint) => mint.receipt$),
                 switchMap((receipt) => receipt.state$)
             );
+
+            // The run's progress, one line per change of each machine it follows, with the minutes since it started.
+            const startedAt = Date.now();
+            const progress = merge(
+                progress$('bridge', bridgeState.state$),
+                progress$('finalized block', finalizedBlock.state$),
+                lock$.pipe(switchMap((lock) => progress$('lock', lock.state$))),
+                lock$.pipe(
+                    switchMap((lock) => lock.receipt$),
+                    switchMap((receipt) => progress$('lock receipt', receipt.state$))
+                ),
+                deposit$.pipe(switchMap((deposit) => progress$('deposit', deposit.state$))),
+                mint$.pipe(switchMap((mint) => progress$('mint', mint.state$))),
+                mint$.pipe(
+                    switchMap((mint) => mint.receipt$),
+                    switchMap((receipt) => progress$('mint receipt', receipt.state$))
+                ),
+                progress$('balance', balance.state$)
+            ).subscribe((line) => console.log(`[${((Date.now() - startedAt) / 60_000).toFixed(1)} min] ${line}`));
+            closers.push(() => progress.unsubscribe());
 
             // Any way the run can no longer succeed, as an error naming it, the moment it happens.
             const failed$: Observable<never> = merge(
