@@ -102,7 +102,7 @@ export interface SolanaTransports {
 function notSent(error: unknown): boolean {
     const inner =
         typeof error === 'object' && error !== null && 'error' in error
-            ? (error as { error: unknown }).error
+            ? error.error
             : undefined;
     return error instanceof RequestNotSentError || inner instanceof RequestNotSentError;
 }
@@ -119,7 +119,7 @@ function notSent(error: unknown): boolean {
 function neverReachedNode(error: unknown): boolean {
     const inner =
         typeof error === 'object' && error !== null && 'error' in error
-            ? (error as { error: unknown }).error
+            ? error.error
             : undefined;
     if (error instanceof EthRpcTransportError || notSent(error)) return true;
     if (

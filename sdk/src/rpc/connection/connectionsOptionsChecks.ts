@@ -13,7 +13,7 @@ const isPositiveBigint: Guard<bigint> = (value): value is bigint => typeof value
 const isOneOf =
     <T extends string>(values: readonly T[]): Guard<T> =>
     (value): value is T =>
-        (values as readonly unknown[]).includes(value);
+        values.some((each) => each === value);
 
 const isUrlOf =
     (...protocols: string[]): Guard<string> =>

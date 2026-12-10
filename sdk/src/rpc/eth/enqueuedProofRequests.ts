@@ -11,6 +11,9 @@ export interface EnqueuedProofRequest extends ProofRequest {
     collectionKeys: string[];
 }
 
+/** No requests yet: where the requests read range by range start. */
+const noEnqueuedProofRequests: EnqueuedProofRequest[] = [];
+
 export interface EnqueuedProofRequestsQuery {
     /** Lowest block searched. */
     fromBlock: number;
@@ -76,7 +79,7 @@ export const enqueuedProofRequests$ = (
                         })
                     )
             ),
-            reduce((requests, chunk) => [...requests, ...chunk], [] as EnqueuedProofRequest[]),
-            map((requests) => requests.sort((a, b) => (a.requestId < b.requestId ? -1 : a.requestId > b.requestId ? 1 : 0)))
+            reduce((requests, chunk) => [...requests, ...chunk], noEnqueuedProofRequests),
+            map((requests) => [...requests].sort((a, b) => (a.requestId < b.requestId ? -1 : a.requestId > b.requestId ? 1 : 0)))
         );
     });

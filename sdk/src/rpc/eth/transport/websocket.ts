@@ -1,22 +1,26 @@
 import { type RunningMachine } from '@yaw-rx/ystate';
 import { BrowserProvider, Network } from 'ethers';
-import { firstValueFrom, map, type Observable } from 'rxjs';
+import { firstValueFrom, type Observable } from 'rxjs';
 import { type EthereumProvider } from '@nori-zk/ethereum-solana-bridge/iso-provider';
 import { type TransportFailure } from '../../connection/probe/check.js';
 import { type ConnectionProbeMachine } from '../../connection/probe/connectionProbe.impl.js';
 import { resolveHealthCheckTimings } from '../../connection/healthCheckTimings.js';
 import {
-    jsonRpcErrorOf,
+    decodeJsonRpc,
+    isJsonRpcErrorReply,
     jsonRpcHeartbeat,
     jsonRpcMessageKinds,
+    type JsonRpcReceived,
+    type JsonRpcRequest,
     jsonRpcRequest$,
+    type JsonRpcSocket,
     type JsonRpcSubscription,
     jsonRpcSubscriptionOnSocket$,
     webSocketRpc,
     type WebSocketRpc,
 } from '../../connection/transport/websocket/jsonRpc.js';
 import { type NetworkMachine } from '../../connection/network.impl.js';
-import { type ReconnectingWebSocketConfig, type ReconnectingWebSocketSubject } from '../../connection/transport/websocket/websocket.js';
+import { type ReconnectingWebSocketConfig } from '../../connection/transport/websocket/websocket.js';
 import { websocketConnection } from '../../connection/transport/websocket/websocketConnection.impl.js';
 import { type PooledTransport, SubscriptionRefusedError } from '../../connection/transport/websocket/seatPool.js';
 import { blockOfPush } from '../blockNumber.js';
@@ -39,7 +43,7 @@ import { chainId$ } from '../chainId.js';
  */
 const ethereumWebsocketTransport = (
     timeoutMs: number
-): PooledTransport<ReconnectingWebSocketSubject<unknown>, unknown, WebSocketRpc, JsonRpcSubscription> => ({
+): PooledTransport<JsonRpcSocket, JsonRpcReceived, WebSocketRpc, JsonRpcSubscription> => ({
     clientOn: (socket, _url, subscribe$) => webSocketRpc(socket, timeoutMs, subscribe$),
     subscriptionOnSession$: (socket, socketNumber, subscription) => jsonRpcSubscriptionOnSocket$(socket, socketNumber, subscription, timeoutMs),
     // CHECKME: dRPC's close 1008 "Limit exceeded" is from the 2026-11-30 runs, which WEBSOCKET-LIMITS.md's amendment
@@ -52,10 +56,8 @@ const ethereumWebsocketTransport = (
         (refusal.code === -32006 || (refusal.code === -32603 && /subscription limit|too many subscriptions/i.test(refusal.message))),
     closeIndicatesTooManyPushes: () => false,
     // CHECKME: dRPC's code 36 and code 15 are from runs WEBSOCKET-LIMITS.md's amendment says cannot be trusted.
-    messageIndicatesTooManyPushes: (message: unknown) => {
-        const code = jsonRpcErrorOf(message)?.code;
-        return code === 36 || code === 15;
-    },
+    messageIndicatesTooManyPushes: (message) =>
+        isJsonRpcErrorReply(message) && (message.error.code === 36 || message.error.code === 15),
     positionOfPush: blockOfPush,
 });
 
@@ -76,21 +78,22 @@ const ethereumWebsocketTransport = (
  *     it). A request the socket cannot carry, or that gets no reply within the timeout, fails as disconnected.
  */
 export function ethereumWebsocket(
-    config: ReconnectingWebSocketConfig<unknown>,
+    config: ReconnectingWebSocketConfig<JsonRpcRequest, JsonRpcReceived>,
     network: NetworkMachine,
     networkConnectionProbe: ConnectionProbeMachine,
     expectedChainId: bigint,
     chainPosition$: Observable<bigint>
 ) {
     const { healthCheckIntervalMs, healthCheckTimeoutMs } = resolveHealthCheckTimings(config);
-    const connection = websocketConnection<unknown, WebSocketRpc, JsonRpcSubscription>({
+    const connection = websocketConnection({
         heartbeat: jsonRpcHeartbeat(healthCheckIntervalMs),
         ...config,
+        decode: decodeJsonRpc,
         network,
         networkConnectionProbe,
         transport: ethereumWebsocketTransport(healthCheckTimeoutMs),
         askChain: (socket) =>
-            chainId$((method) => jsonRpcRequest$(socket, method, [], healthCheckTimeoutMs).pipe(map((result) => BigInt(result as string)))),
+            chainId$((method) => jsonRpcRequest$(socket, method, [], healthCheckTimeoutMs)),
         expectedChain: expectedChainId.toString(),
         chainPosition$,
         messageKinds: jsonRpcMessageKinds,

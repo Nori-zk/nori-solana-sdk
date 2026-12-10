@@ -21,6 +21,9 @@ export interface ProofQueueBatchAccount {
     batch: ProofRequestRootEntry;
 }
 
+/** No batches yet: where the batches read chunk by chunk start. */
+const noProofQueueBatches: ProofQueueBatchAccount[] = [];
+
 /**
  * The proof queue batches at `proofQueueBatchIndices`, each with its
  * account's address, at `finalized` commitment, at most
@@ -58,7 +61,7 @@ export const proofQueueBatches$ = (
                     )
                 )
             ),
-            reduce((batches, read) => [...batches, ...read], [] as ProofQueueBatchAccount[])
+            reduce((batches, read) => [...batches, ...read], noProofQueueBatches)
         )
     );
 

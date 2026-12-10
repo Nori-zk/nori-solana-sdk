@@ -1,6 +1,5 @@
-import { BehaviorSubject, filter, firstValueFrom, lastValueFrom, toArray } from 'rxjs';
+import { filter, firstValueFrom, lastValueFrom, toArray } from 'rxjs';
 import { SOLANA_NETWORKS } from '../../chains/solana.const.js';
-import { type NetworkMachine } from '../../rpc/connection/network.impl.js';
 import { USER_REJECTED_REQUEST } from '../../rpc/eth/eip1193.js';
 import {
     solanaWallet,
@@ -8,7 +7,7 @@ import {
     type StandardWalletAccount,
     type WalletChange,
 } from '../../rpc/solana/transport/wallet/solanaWallet.impl.js';
-import { FAST_TIMINGS, nodesUntil, statesDuring, testSubscriber, waitForNode } from '../testUtils.js';
+import { FAST_TIMINGS, nodesUntil, startTestNetwork, statesDuring, testSubscriber, waitForNode } from '../testUtils.js';
 
 const DEVNET = 'solana:devnet';
 const MAINNET = 'solana:mainnet';
@@ -79,13 +78,18 @@ class FakeWallet implements StandardWallet {
 /** Starts the Solana wallet over its own registration target and network, for a cluster's genesis hash. */
 function startWallet(expectedGenesisHash: string = SOLANA_NETWORKS.devnet.genesisHash) {
     const walletEvents = new EventTarget();
-    const network$ = new BehaviorSubject<{ node: 'online' | 'offline' }>({ node: 'online' });
+    const network = startTestNetwork();
+    networks.push(network);
     const { wallet, current } = solanaWallet(
         { ...FAST_TIMINGS, expectedGenesisHash, walletSearchMs: 30, walletEvents },
-        { state$: network$ } as unknown as NetworkMachine
+        network.network
     );
-    return { wallet, current, walletEvents, network$ };
+    return { wallet, current, walletEvents, network };
 }
+
+/** Every network a test started, stopped after it. */
+const networks: ReturnType<typeof startTestNetwork>[] = [];
+afterEach(() => networks.splice(0).forEach((network) => network.stop()));
 
 /** The wallet's connection, once a wallet is in use. */
 const walletConnection = (wallet: ReturnType<typeof startWallet>['wallet']) => firstValueFrom(wallet.connection$);
@@ -246,13 +250,13 @@ describe('Solana wallet account share', () => {
     });
 
     test('the connection going down leaves the ask open: the user can still answer the prompt in the wallet', async () => {
-        const { wallet, network$ } = await walletServing('never');
+        const { wallet, network } = await walletServing('never');
 
         const asking = nodesUntil(wallet.accountShare, 'askingToShareAccount');
         wallet.accountShare.shareAccount();
         await asking;
         const during = statesDuring(wallet.accountShare, 300);
-        network$.next({ node: 'offline' });
+        network.goOffline();
         await waitForNode(await walletConnection(wallet), 'offline');
 
         expect(new Set((await during).map(({ node }) => node))).toEqual(new Set(['askingToShareAccount']));

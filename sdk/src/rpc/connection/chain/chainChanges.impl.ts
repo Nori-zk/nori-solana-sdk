@@ -243,6 +243,7 @@ export function startChainChangesMachine<TTransport extends SubscriptionTranspor
      * transport a subscription was lost on (`lostOn`) is left out until it
      * has been unusable once.
      */
+    const noUsable: SubscriptionTransport[] = [];
     const chosen$ = (unsupported: string[], lostOn?: string) =>
         subscribable$.pipe(
             scan(
@@ -250,7 +251,7 @@ export function startChainChangesMachine<TTransport extends SubscriptionTranspor
                     waiting: waiting && lostOn !== undefined && usable.some((transport) => transport === lostOn),
                     usable,
                 }),
-                { waiting: true, usable: [] as SubscriptionTransport[] }
+                { waiting: true, usable: noUsable }
             ),
             map(({ waiting, usable }) =>
                 usable.find((transport) => !unsupported.includes(transport) && !(waiting && transport === lostOn))

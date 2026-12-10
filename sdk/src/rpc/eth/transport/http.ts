@@ -15,6 +15,7 @@ import { type HealthCheckTimings, resolveHealthCheckTimings } from '../../connec
 import { LIMIT_EXCEEDED } from '../eip1193.js';
 import { type HttpConnectionState } from '../../connection/transport/http/httpConnection.js';
 import { httpConnection } from '../../connection/transport/http/httpConnection.impl.js';
+import { jsonRpcErrorOf } from '../../connection/transport/websocket/jsonRpc.js';
 import { type Transport } from '../../connection/transport/transport.js';
 import { chainId$ } from '../chainId.js';
 import { type NetworkMachine } from '../../connection/network.impl.js';
@@ -93,8 +94,9 @@ function callOf(body: Uint8Array | null): { id: unknown; key: string } | undefin
     }
     if (typeof payload !== 'object' || payload === null || Array.isArray(payload) || !('method' in payload))
         return undefined;
-    const { id, method, params } = payload as { id?: unknown; method: unknown; params?: unknown };
-    return { id, key: JSON.stringify([method, params]) };
+    const id = 'id' in payload ? payload.id : undefined;
+    const params = 'params' in payload ? payload.params : undefined;
+    return { id, key: JSON.stringify([payload.method, params]) };
 }
 
 /**
@@ -146,7 +148,7 @@ function limitedInBody(body: Uint8Array | null): boolean {
         return false;
     }
     return (Array.isArray(reply) ? reply : [reply]).some((message: unknown) => {
-        const code = (message as { error?: { code?: unknown } } | null)?.error?.code;
+        const code = jsonRpcErrorOf(message)?.code;
         return code === LIMIT_EXCEEDED || code === TOO_MANY_REQUESTS;
     });
 }
@@ -193,7 +195,7 @@ export function ethereumHttp(
             retryAfterMs,
         },
         expectedChain: expectedChainId.toString(),
-        askChain: (client) => chainId$((method) => defer(() => client.send(method, []) as Promise<string>).pipe(map(BigInt))),
+        askChain: (client) => chainId$((method) => defer(() => client.send(method, []))),
         networkWentOffline$: network.state$.pipe(
             filter(isNode('offline'))
         ),

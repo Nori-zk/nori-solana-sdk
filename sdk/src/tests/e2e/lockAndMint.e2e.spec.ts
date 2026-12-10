@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import { readFileSync } from 'node:fs';
 import { createKeyPairSignerFromBytes } from '@solana/kit';
 import { Wallet } from 'ethers';
@@ -54,8 +55,8 @@ function env(name: string): string {
  */
 const isEthereumNetwork = (name: string): name is EthereumNetwork => name in ETHEREUM_NETWORKS;
 
-/** Ether locked by each run: 0.01 ETH, a whole number of bridge units above the minimum lock. */
-const LOCK_WEI = 10_000_000_000_000_000n;
+/** Ether locked by each run: 0.001 ETH, the token bridge's minimum lock (`MIN_LOCK_AMOUNT_WEI`). */
+const LOCK_WEI = 1_000_000_000_000_000n;
 
 /** A step on a chain: a block or slot to land in, and a little more for the reads following it. */
 const STEP_MS = 5 * 60_000;

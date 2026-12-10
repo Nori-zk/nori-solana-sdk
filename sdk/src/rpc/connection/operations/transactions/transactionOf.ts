@@ -1,6 +1,8 @@
 import { type NodeData } from '@yaw-rx/ystate';
 import { type RpcConnection } from '../../../../proofRequest/connectedRead.js';
 
+const noWaitingOn: RpcConnection[] = [];
+
 /**
  * A transaction made for what it sends and sent only on a send request, by
  * a signer of the app's own or by the user's wallet. Every chain's
@@ -35,7 +37,7 @@ export const transactionOf = <TMadeFor extends NodeData, TRefusal extends NodeDa
 ) => ({
     nodes: {
         ready: { ...madeFor },
-        notReadyToSend: { ...madeFor, waitingOn: [] as RpcConnection[] },
+        notReadyToSend: { ...madeFor, waitingOn: noWaitingOn },
         sending: { ...madeFor },
         declined: { ...madeFor },
         refused: { ...madeFor, ...refusal },

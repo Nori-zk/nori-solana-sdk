@@ -150,8 +150,8 @@ function createSolanaRpc(rpcUrl: string, timeoutMs: number, send$: GrantedSend) 
  */
 function coalescingKeyOf(payload: unknown): string | undefined {
     if (typeof payload !== 'object' || payload === null || !('method' in payload)) return undefined;
-    const { method, params } = payload as { method: unknown; params?: unknown };
-    return JSON.stringify([method, params], (_key, value: unknown) =>
+    const params = 'params' in payload ? payload.params : undefined;
+    return JSON.stringify([payload.method, params], (_key, value: unknown) =>
         typeof value === 'bigint' ? `${value.toString()}n` : value
     );
 }

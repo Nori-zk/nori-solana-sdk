@@ -1,4 +1,4 @@
-import { type ResolveNodeData, type RunningMachine, type RunningMachineSet } from '@yaw-rx/ystate';
+import { type RunningMachine, type RunningMachineSet } from '@yaw-rx/ystate';
 import { untilStopped } from '@yaw-rx/ystate/operators';
 import { isNode, runOnceOnEntry$ } from '@yaw-rx/ystate/selectors';
 import { address, getTransactionEncoder, signatureBytes, type TransactionSendingSigner } from '@solana/kit';
@@ -499,7 +499,7 @@ export function solanaWallet(options: SolanaWalletOptions, network: NetworkMachi
     );
 
     const implementedConnection = SolanaWalletConnectionGraph.implement({
-        ...pacedTransitions<ResolveNodeData<typeof SolanaWalletConnectionGraph.nodes, 'ready'>>({
+        ...pacedTransitions({
             granted,
             state$,
         }),

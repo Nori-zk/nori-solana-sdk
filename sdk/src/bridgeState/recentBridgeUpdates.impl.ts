@@ -32,6 +32,9 @@ export interface RecentBridgeUpdatesSources {
  * @param lists The lists of updates.
  * @returns The merged updates.
  */
+/** No bridge updates yet: where the updates pulled so far start. */
+const noBridgeUpdates: BridgeUpdate[] = [];
+
 const mergedBridgeUpdates = (bound: number, ...lists: BridgeUpdate[][]): BridgeUpdate[] => {
     const bySignature = new Map<string, BridgeUpdate>();
     for (const list of lists) for (const update of list) bySignature.set(update.signature, update);
@@ -70,8 +73,8 @@ export function createRecentBridgeUpdatesMachine(
                 .map((transaction) => bridgeUpdateOf(transaction, programAddress))
                 .filter((update) => update !== undefined)
         ),
-        scan((pulled, more) => mergedBridgeUpdates(bound, pulled, more), [] as BridgeUpdate[]),
-        startWith([] as BridgeUpdate[]),
+        scan((pulled, more) => mergedBridgeUpdates(bound, pulled, more), noBridgeUpdates),
+        startWith(noBridgeUpdates),
         distinctUntilChanged((a, b) => a.length === b.length && a.at(-1)?.signature === b.at(-1)?.signature),
         heldAcrossTransitions({ replayLatest: true })
     );

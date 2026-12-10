@@ -39,6 +39,9 @@ export interface ProofRequestsByTargetPage {
     done: boolean;
 }
 
+/** No requests yet: where the requests read range by range start. */
+const noProofRequests: ProofRequest[] = [];
+
 /**
  * Orders two request ids for `Array.prototype.sort`.
  *
@@ -123,8 +126,8 @@ export const proofRequestsByTarget$ = (
                             : compareRequestIds(b.requestId, a.requestId)
                     )
             ),
-            scan((requests, inRange) => [...requests, ...inRange], [] as ProofRequest[]),
-            startWith([] as ProofRequest[]),
+            scan((requests, inRange) => [...requests, ...inRange], noProofRequests),
+            startWith(noProofRequests),
             // Reads range after range until a page is full or none are left.
             takeWhile((requests) => !full(requests), true),
             last(),

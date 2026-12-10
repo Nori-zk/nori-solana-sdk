@@ -11,7 +11,6 @@ import {
     solanaChain,
     type SolanaTransports,
 } from '../../rpc/connection/connections.js';
-import { type NetworkMachine } from '../../rpc/connection/network.impl.js';
 import { ethereumHttp } from '../../rpc/eth/transport/http.js';
 import { ethRpcRead$ } from '../../rpc/eth/ethRpcRead.js';
 import { solanaHttp } from '../../rpc/solana/transport/http.js';
@@ -21,6 +20,7 @@ import {
     EXPECTED_GENESIS_HASH,
     FAST_TIMINGS,
     nodesUntil,
+    startTestNetwork,
     statesDuring,
     testSubscriber,
     waitForNode,
@@ -102,8 +102,8 @@ function rateLimitingEndpoint(answer: (call: Call) => unknown) {
     };
 }
 
-/** A network that stays online. */
-const online = { state$: new BehaviorSubject({ node: 'online', data: {} }) } as unknown as NetworkMachine;
+/** A network that stays online: a real network machine whose checks always pass. */
+const online = startTestNetwork(60_000).network;
 
 /** Timings for these tests: checks rarely, so the reads are what the endpoint counts; a limit lifts after 2 quiet seconds. */
 const TIMINGS = { ...FAST_TIMINGS, healthCheckIntervalMs: 60_000, healthCheckTimeoutMs: 1_000, quietSecondsToLift: 2 };

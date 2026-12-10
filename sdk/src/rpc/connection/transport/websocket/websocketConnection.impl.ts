@@ -26,7 +26,7 @@ import { type ConnectionProbeMachine } from '../../probe/connectionProbe.impl.js
 import { createWebSocketConnectionProbeMachine } from '../../probe/probes/transports/websocketProbe.impl.js';
 import { type HealthCheckTimings, resolveHealthCheckTimings, retryDelayMs } from '../../healthCheckTimings.js';
 import { type NetworkMachine } from '../../network.impl.js';
-import { type ReconnectingWebSocketConfig, ReconnectingWebSocketSubject, type WebSocketHeartbeat } from './websocket.js';
+import { type ReconnectingWebSocketConfig, ReconnectingWebSocketSubject, type WebSocketDecode, type WebSocketHeartbeat } from './websocket.js';
 import { pooledClients, type PooledTransport } from './seatPool.js';
 import { type Transport } from '../transport.js';
 import {
@@ -42,9 +42,9 @@ export type ReceivedMessageKind = 'push' | 'reply';
 export type SentMessageKind = 'request' | 'subscribe' | 'unsubscribe';
 
 /** How a websocket's protocol tells its messages apart, so each can be counted as what it is. */
-export interface WebSocketMessageKinds<T> {
-    received: (message: T) => ReceivedMessageKind;
-    sent: (message: T) => SentMessageKind;
+export interface WebSocketMessageKinds<TOut, TIn> {
+    received: (message: TIn) => ReceivedMessageKind;
+    sent: (message: TOut) => SentMessageKind;
 }
 
 /**
@@ -298,14 +298,16 @@ export function createWebSocketConnectionWithWrongNetworkMachine(
  *   - `warnings$`: the `only` subscriptions that endpoint will not carry, as they change.
  *   - `messagesPerSecond$`: each second's messages on the socket, in and out, by kind.
  */
-export function websocketConnection<T, TClient, TSubscription>(
-    environment: ReconnectingWebSocketConfig<T> & {
-        heartbeat: WebSocketHeartbeat<T>;
+export function websocketConnection<TOut, TIn, TClient, TSubscription>(
+    environment: ReconnectingWebSocketConfig<TOut, TIn> & {
+        heartbeat: WebSocketHeartbeat<TOut, TIn>;
+        /** How the socket's text becomes a message. */
+        decode: WebSocketDecode<TIn>;
         network: NetworkMachine;
         networkConnectionProbe: ConnectionProbeMachine;
-        transport: PooledTransport<ReconnectingWebSocketSubject<T>, T, TClient, TSubscription>;
+        transport: PooledTransport<ReconnectingWebSocketSubject<TOut, TIn>, TIn, TClient, TSubscription>;
         /** Asks the socket for its chain, for a websocket that can be asked it; errors when it gets no answer. */
-        askChain?: (socket: ReconnectingWebSocketSubject<T>, url: string) => Observable<string>;
+        askChain?: (socket: ReconnectingWebSocketSubject<TOut, TIn>, url: string) => Observable<string>;
         /** The chain the websocket should be on, for a websocket that can be asked it. */
         expectedChain?: string;
         /**
@@ -314,16 +316,16 @@ export function websocketConnection<T, TClient, TSubscription>(
          */
         chainPosition$?: Observable<bigint>;
         /** How the websocket's protocol tells its messages apart, for counting them. */
-        messageKinds: WebSocketMessageKinds<T>;
+        messageKinds: WebSocketMessageKinds<TOut, TIn>;
     }
 ) {
-    const { network, networkConnectionProbe, transport, heartbeat, askChain, expectedChain, chainPosition$, messageKinds } = environment;
+    const { decode, network, networkConnectionProbe, transport, heartbeat, askChain, expectedChain, chainPosition$, messageKinds } = environment;
     // Each graph's machine goes to its own subject, so its states are typed by its own graph; the socket follows either.
     const started$ = new ReplaySubject<RunningMachineSet<typeof WebSocketConnectionGraph.nodes, typeof WebSocketConnectionGraph.edges>>(1);
     const startedWithWrongNetwork$ = new ReplaySubject<RunningMachineSet<typeof WebSocketConnectionWithWrongNetworkGraph.nodes, typeof WebSocketConnectionWithWrongNetworkGraph.edges>>(1);
     const connection$ = merge(currentNode$(started$), currentNode$(startedWithWrongNetwork$));
     const timings = resolveHealthCheckTimings(environment);
-    const socket = new ReconnectingWebSocketSubject<T>(environment, connection$);
+    const socket = new ReconnectingWebSocketSubject(environment, decode, connection$);
     // A socket is one session of the pools.
     const pooled = pooledClients(
         socket,
@@ -469,4 +471,6 @@ export function websocketConnection<T, TClient, TSubscription>(
 }
 
 /** A websocket transport: its running connection machine, socket, probe and clients. */
-export type WebSocketConnection<TClient> = ReturnType<typeof websocketConnection<unknown, TClient, unknown>>;
+export type WebSocketConnection<TOut, TIn, TClient, TSubscription> = ReturnType<
+    typeof websocketConnection<TOut, TIn, TClient, TSubscription>
+>;

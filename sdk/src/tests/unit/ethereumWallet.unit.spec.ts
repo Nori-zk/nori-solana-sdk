@@ -1,6 +1,5 @@
-import { startProbeMachine } from '../../rpc/connection/probe/connectionProbe.impl.js';
 import { toQuantity } from 'ethers';
-import { BehaviorSubject, filter, firstValueFrom, lastValueFrom, NEVER, of, toArray } from 'rxjs';
+import { filter, firstValueFrom, lastValueFrom, NEVER, toArray } from 'rxjs';
 import {
     type Eip1193EventProvider,
     LIMIT_EXCEEDED,
@@ -8,12 +7,11 @@ import {
 } from '../../rpc/eth/eip1193.js';
 import { ethereumWallet } from '../../rpc/eth/transport/wallet/ethereumWallet.impl.js';
 import type { WalletInfo } from '../../rpc/eth/transport/wallet/ethereumWallet.js';
-import { type NetworkMachine } from '../../rpc/connection/network.impl.js';
-import { checkPassedNow } from '../../rpc/connection/probe/check.js';
 import {
     EXPECTED_CHAIN_ID,
     FAST_TIMINGS,
     nodesUntil,
+    startTestNetwork,
     statesDuring,
     TARGET_A,
     TARGET_B,
@@ -135,9 +133,8 @@ const walletInfo = (name: string): WalletInfo => ({
  */
 function startWallet(switchTimeoutMs?: number) {
     const walletEvents = new EventTarget();
-    const network$ = new BehaviorSubject<{ node: 'online' | 'offline' }>({
-        node: 'online',
-    });
+    const network = startTestNetwork();
+    networks.push(network);
     const { wallet } = ethereumWallet(
         {
             ...FAST_TIMINGS,
@@ -147,12 +144,16 @@ function startWallet(switchTimeoutMs?: number) {
             walletEvents,
             injectedProvider: undefined,
         },
-        { state$: network$ } as unknown as NetworkMachine,
-        startProbeMachine({ scheduled$: () => NEVER, forced: () => ({ transportFailure: undefined, check$: () => of(checkPassedNow()) }) }),
+        network.network,
+        network.networkConnectionProbe,
         NEVER
     );
-    return { wallet, walletEvents, network$ };
+    return { wallet, walletEvents, network };
 }
+
+/** Every network a test started, stopped after it. */
+const networks: ReturnType<typeof startTestNetwork>[] = [];
+afterEach(() => networks.splice(0).forEach((network) => network.stop()));
 
 /** The wallet's connection, once a wallet is in use. */
 const walletConnection = (wallet: ReturnType<typeof startWallet>['wallet']) => firstValueFrom(wallet.connection$);
@@ -421,17 +422,17 @@ describe('Ethereum wallet machine', () => {
     });
 
     test('going offline pauses it, and coming back online checks again', async () => {
-        const { wallet, walletEvents, network$ } = startWallet();
+        const { wallet, walletEvents, network } =startWallet();
         const metamask = new FakeWallet(walletInfo('MetaMask'));
         metamask.chainId = EXPECTED_CHAIN_ID;
         metamask.announceOn(walletEvents);
         const connection = await walletConnection(wallet);
         await waitForNode(connection, 'ready');
 
-        network$.next({ node: 'offline' });
+        network.goOffline();
         const offline = await waitForNode(connection, 'offline');
         expect(offline.data).toEqual({});
-        network$.next({ node: 'online' });
+        network.goOnline();
         await waitForNode(connection, 'ready');
         wallet.stop();
     });
@@ -484,7 +485,7 @@ describe('Ethereum wallet machine', () => {
     });
 
     test('going offline while asking to switch or after a declined switch pauses it', async () => {
-        const { wallet, walletEvents, network$ } = startWallet(60_000);
+        const { wallet, walletEvents, network } =startWallet(60_000);
         const metamask = new FakeWallet(walletInfo('MetaMask'));
         metamask.onSwitchRequest = 'ignore';
         metamask.announceOn(walletEvents);
@@ -492,15 +493,15 @@ describe('Ethereum wallet machine', () => {
         await waitForNode(connection, 'wrongNetwork');
         connection.switchToExpectedChain();
         await waitForNode(connection, 'askingToSwitchChain');
-        network$.next({ node: 'offline' });
+        network.goOffline();
         await waitForNode(connection, 'offline');
 
         metamask.onSwitchRequest = 'decline';
-        network$.next({ node: 'online' });
+        network.goOnline();
         await waitForNode(connection, 'wrongNetwork');
         connection.switchToExpectedChain();
         await waitForNode(connection, 'switchDeclined');
-        network$.next({ node: 'offline' });
+        network.goOffline();
         await waitForNode(connection, 'offline');
         wallet.stop();
     });
@@ -580,12 +581,12 @@ describe('Ethereum wallet account share', () => {
     });
 
     test('the connection leaving while asking ends the ask', async () => {
-        const { wallet, network$ } = await walletServing('never');
+        const { wallet, network } =await walletServing('never');
 
         const asking = nodesUntil(wallet.accountShare, 'askingToShareAccount');
         wallet.accountShare.shareAccount();
         await asking;
-        network$.next({ node: 'offline' });
+        network.goOffline();
         await waitForState(wallet.accountShare, (state) => state.node === 'notAsking');
         wallet.stop();
     });

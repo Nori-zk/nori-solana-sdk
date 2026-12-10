@@ -4,16 +4,23 @@ import { SOLANA_NETWORKS, type SolanaNetwork } from '../../../chains/solana.cons
 import { type TransportFailure } from '../../connection/probe/check.js';
 import { type ConnectionProbeMachine } from '../../connection/probe/connectionProbe.impl.js';
 import { resolveHealthCheckTimings } from '../../connection/healthCheckTimings.js';
+import { isAnything, isBigInt, isExactStructure } from '../../../utils/validation/index.js';
 import {
+    decodeJsonRpc,
+    isJsonRpcPush,
     jsonRpcHeartbeat,
     jsonRpcMessageKinds,
+    type JsonRpcReceived,
+    type JsonRpcRequest,
+    type JsonRpcSocket,
     type JsonRpcSubscription,
     jsonRpcSubscriptionOnSocket$,
+    pushSchema,
     webSocketRpc,
     type WebSocketRpc,
 } from '../../connection/transport/websocket/jsonRpc.js';
 import { type NetworkMachine } from '../../connection/network.impl.js';
-import { type ReconnectingWebSocketConfig, type ReconnectingWebSocketSubject } from '../../connection/transport/websocket/websocket.js';
+import { type ReconnectingWebSocketConfig } from '../../connection/transport/websocket/websocket.js';
 import { websocketConnection } from '../../connection/transport/websocket/websocketConnection.impl.js';
 import { type PooledTransport, SubscriptionRefusedError } from '../../connection/transport/websocket/seatPool.js';
 
@@ -24,21 +31,25 @@ export const PUBLIC_SOLANA_WEBSOCKETS = {
     testnet: { url: 'wss://api.testnet.solana.com', genesisHash: SOLANA_NETWORKS.testnet.genesisHash },
 } as const satisfies Record<SolanaNetwork, { url: string; genesisHash: string }>;
 
+/** A push parsed with `bigint`s: its subscription number is a `bigint` too, and only its result is taken. */
+const pushWithBigIntsSchema = { ...pushSchema, params: { subscription: isBigInt, result: isAnything } };
+
 /**
- * Parses a message from a Solana node's websocket: as plain JSON, except a
- * push's result, whose integers are read as `bigint` the way `@solana/kit`
- * reads them, so a u64 such as lamports keeps its exact value. Everything
- * else (ids, subscription numbers, error codes) stays a plain number.
+ * How a Solana node's websocket text becomes a JSON-RPC message: as plain
+ * JSON, except a push's result, whose integers are read as `bigint` the way
+ * `@solana/kit` reads them, so a u64 such as lamports keeps its exact value.
+ * Everything else (ids, subscription numbers, error codes) stays a plain
+ * number.
  *
- * @param event The message event.
- * @returns The message.
+ * @param text A message's text.
+ * @returns The message, or `undefined` for one of no JSON-RPC shape.
  */
-const solanaMessageOf = (event: MessageEvent): unknown => {
-    const raw = event.data as string;
-    const message = JSON.parse(raw) as { params?: { result?: unknown } };
-    if (message.params?.result !== undefined)
-        message.params.result = (parseJsonWithBigInts(raw) as { params: { result: unknown } }).params.result;
-    return message;
+const decodeSolanaJsonRpc = (text: string): JsonRpcReceived | undefined => {
+    const message = decodeJsonRpc(text);
+    if (message === undefined || !isJsonRpcPush(message)) return message;
+    const withBigInts: unknown = parseJsonWithBigInts(text);
+    if (!isExactStructure(withBigInts, pushWithBigIntsSchema)) return message;
+    return { ...message, params: { ...message.params, result: withBigInts.params.result } };
 };
 
 /**
@@ -60,7 +71,7 @@ const solanaMessageOf = (event: MessageEvent): unknown => {
  */
 const solanaWebsocketTransport = (
     timeoutMs: number
-): PooledTransport<ReconnectingWebSocketSubject<unknown>, unknown, WebSocketRpc, JsonRpcSubscription> => ({
+): PooledTransport<JsonRpcSocket, JsonRpcReceived, WebSocketRpc, JsonRpcSubscription> => ({
     clientOn: (socket, _url, subscribe$) => webSocketRpc(socket, timeoutMs, subscribe$),
     subscriptionOnSession$: (socket, socketNumber, subscription) => jsonRpcSubscriptionOnSocket$(socket, socketNumber, subscription, timeoutMs),
     closeIndicatesTooManySubscriptions: (failure: TransportFailure) => failure.code === 1013,
@@ -86,8 +97,9 @@ const solanaWebsocketTransport = (
  */
 const slotOfPush = (push: unknown): bigint | undefined => {
     if (typeof push !== 'object' || push === null) return undefined;
-    const { context, slot } = push as { context?: { slot?: unknown }; slot?: unknown };
-    const found = context?.slot ?? slot;
+    const context = 'context' in push && typeof push.context === 'object' && push.context !== null ? push.context : undefined;
+    const contextSlot = context !== undefined && 'slot' in context ? context.slot : undefined;
+    const found = contextSlot ?? ('slot' in push ? push.slot : undefined);
     return typeof found === 'bigint' ? found : typeof found === 'number' ? BigInt(found) : undefined;
 };
 
@@ -106,17 +118,17 @@ const slotOfPush = (push: unknown): bigint | undefined => {
  * @returns The transport (`Transport`): the running connection machine, its socket, its probe and `clientOf(url, machine)`.
  */
 export function solanaWebsocket(
-    config: ReconnectingWebSocketConfig<unknown>,
+    config: ReconnectingWebSocketConfig<JsonRpcRequest, JsonRpcReceived>,
     network: NetworkMachine,
     networkConnectionProbe: ConnectionProbeMachine,
     genesisHash: string,
     chainPosition$: Observable<bigint>
 ) {
     const { healthCheckIntervalMs, healthCheckTimeoutMs } = resolveHealthCheckTimings(config);
-    return websocketConnection<unknown, WebSocketRpc, JsonRpcSubscription>({
+    return websocketConnection({
         heartbeat: jsonRpcHeartbeat(healthCheckIntervalMs),
         ...config,
-        deserializer: solanaMessageOf,
+        decode: decodeSolanaJsonRpc,
         network,
         networkConnectionProbe,
         transport: solanaWebsocketTransport(healthCheckTimeoutMs),

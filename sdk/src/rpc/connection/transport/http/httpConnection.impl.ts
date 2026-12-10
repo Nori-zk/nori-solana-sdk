@@ -92,7 +92,7 @@ export function createHttpConnectionMachine<TClient>(environment: HttpConnection
     });
 
     return HttpConnectionGraph.implement({
-        ...pacedTransitions<{ url: string; checkedAt: number }>({
+        ...pacedTransitions({
             granted,
             state$: environment.connection$,
         }),
@@ -118,7 +118,7 @@ export function createHttpConnectionMachine<TClient>(environment: HttpConnection
         }),
         recheckDue: {
             $: () =>
-                nodeDataOnEntry$<HttpConnectionState, 'wrongNetwork'>(environment.connection$, 'wrongNetwork').pipe(
+                nodeDataOnEntry$(environment.connection$, 'wrongNetwork').pipe(
                     switchMap(({ failedChecks }) => timer(retryDelayMs(failedChecks, timings)))
                 ),
             next: (_due, _dest, source) => ({ failedChecks: source.failedChecks }),

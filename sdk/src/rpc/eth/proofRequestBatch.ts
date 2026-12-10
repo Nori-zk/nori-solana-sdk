@@ -39,6 +39,9 @@ interface Multicall3Result {
 /** Max entries per `aggregate3` call, kept under typical `eth_call` gas caps. */
 const RECORDS_PER_MULTICALL = 200;
 
+/** No records yet: where the records read chunk by chunk start. */
+const noProofRequestRecords: ProofRequestRecord[] = [];
+
 /**
  * Every `NoriProofRequestQueue` record with id in `[inputQueueCursor,
  * outputQueueCursor)`, from `ProofRequested` logs over `[fromBlock, toBlock]`.
@@ -78,7 +81,7 @@ function recordsByLogs$(
                     collectionKeys: [...collectionKeys],
                 }))
         ),
-        reduce((records, chunkRecords) => [...records, ...chunkRecords], [] as ProofRequestRecord[])
+        reduce((records, chunkRecords) => [...records, ...chunkRecords], noProofRequestRecords)
     );
 }
 
@@ -137,7 +140,7 @@ function recordsByCall$(
                 )
             )
         ),
-        reduce((records, chunkRecords) => [...records, ...chunkRecords], [] as ProofRequestRecord[])
+        reduce((records, chunkRecords) => [...records, ...chunkRecords], noProofRequestRecords)
     );
 }
 

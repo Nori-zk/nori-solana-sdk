@@ -1,6 +1,6 @@
 import { startProbeMachine } from '../rpc/connection/probe/connectionProbe.impl.js';
-import { BehaviorSubject, NEVER, of } from 'rxjs';
-import { type NetworkMachine } from '../rpc/connection/network.impl.js';
+import { NEVER, of } from 'rxjs';
+import { startTestNetwork } from './testUtils.js';
 import { checkFailedWith, checkPassedNow } from '../rpc/connection/probe/check.js';
 
 /** A JSON-RPC request as the server receives it. */
@@ -137,8 +137,8 @@ export function subscriptionIds() {
     };
 }
 
-/** A network that stays online. */
-export const online = { state$: new BehaviorSubject({ node: 'online', data: {} }) } as unknown as NetworkMachine;
+/** A network that stays online: a real network machine whose checks always pass. */
+export const online = startTestNetwork(60_000).network;
 
 /**
  * The network's probe as the pools use it: a forced check passes while

@@ -60,6 +60,7 @@
         "@typescript-eslint/eslint-plugin": "^8.55.0",
         "@typescript-eslint/parser": "^8.55.0",
         "codama": "^1.11.0",
+        "dotenv": "^17.2.4",
         "eslint": "^9.39.2",
         "jest": "^30.2.0",
         "npm-workspaces-publish-tool": "0.0.18",

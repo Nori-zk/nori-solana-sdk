@@ -16,8 +16,7 @@ type ShareResult = RequestResult<unknown>;
  * @param result How the ask came back.
  * @returns `true` when it was declined.
  */
-const isDeclined = (result: ShareResult): result is { failed: unknown } =>
-    'failed' in result && requestErrorCode(result.failed) === USER_REJECTED_REQUEST;
+const isDeclined = (result: ShareResult) => 'failed' in result && requestErrorCode(result.failed) === USER_REJECTED_REQUEST;
 
 /** What the share is given from the wallet: its ask, its account changes, and its connection. */
 export interface WalletAccountShareSources {
@@ -96,7 +95,8 @@ export function createWalletAccountShareMachine(sources: WalletAccountShareSourc
         shareRequestFailed: {
             $: () =>
                 shareResult$.pipe(
-                    filter((result): result is { failed: unknown } => 'failed' in result && !isDeclined(result))
+                    filter((result) => 'failed' in result),
+                    filter((result) => !isDeclined(result))
                 ),
             next: ({ failed }) => ({ lastShareError: messageOf(failed) || 'The wallet failed the request.' }),
         },

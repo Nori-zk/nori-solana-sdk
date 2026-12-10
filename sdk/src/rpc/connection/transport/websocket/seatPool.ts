@@ -826,6 +826,8 @@ export function seatPool<TSubscription>(
         merge(warningsFor$(onlyWithoutASeat$, 'subscriptionCount'), warningsFor$(onlyOverThePushLimit$, 'pushes')),
         { connector: () => new Subject<SeatWarning>(), resetOnDisconnect: false }
     );
+    // Handed out without its `connect()`, which the pool keeps.
+    const warningsOut$: Observable<SeatWarning> = warnings$;
 
     const overwhelmed$ = combineLatest([cutRecently$, onlyWithoutASeat$, onlyOverThePushLimit$]).pipe(
         map(([cut, withoutASeat, overThePushLimit]) => cut || withoutASeat.length > 0 || overThePushLimit.length > 0),
@@ -903,7 +905,7 @@ export function seatPool<TSubscription>(
     return {
         askForSeat$,
         overwhelmed$,
-        warnings$: warnings$ as Observable<SeatWarning>,
+        warnings$: warningsOut$,
         metrics$,
         release: (reason: string) => released.next(reason),
         close: () => {

@@ -13,7 +13,8 @@ import { ethRpcRead$ } from './ethRpcRead.js';
  */
 export const blockOfPush = (push: unknown): bigint | undefined => {
     if (typeof push !== 'object' || push === null) return undefined;
-    const { number, blockNumber } = push as { number?: unknown; blockNumber?: unknown };
+    const number = 'number' in push ? push.number : undefined;
+    const blockNumber = 'blockNumber' in push ? push.blockNumber : undefined;
     const quantity = typeof number === 'string' ? number : typeof blockNumber === 'string' ? blockNumber : undefined;
     if (quantity === undefined) return undefined;
     try {

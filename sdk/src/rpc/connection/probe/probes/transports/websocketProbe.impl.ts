@@ -12,8 +12,8 @@ import { type ConnectionProbeMachine, createConnectionProbeMachine } from '../..
  * @returns The test query, given how long the ping may go unanswered once sent, in ms: the reply once.
  */
 const pingTestQuery =
-    <T>(socket: ReconnectingWebSocketSubject<T>, heartbeat: WebSocketHeartbeat<T>) =>
-    (timeoutMs: number): Observable<T> =>
+    <TOut, TIn>(socket: ReconnectingWebSocketSubject<TOut, TIn>, heartbeat: WebSocketHeartbeat<TOut, TIn>) =>
+    (timeoutMs: number): Observable<TIn> =>
         merge(
             socket.channel.received$.pipe(
                 map(({ message }) => message),
@@ -36,9 +36,9 @@ const pingTestQuery =
  * @param timeoutMs How long the ping may go unanswered once sent, in ms.
  * @returns The running probe. Its owner ends it with `stop()`.
  */
-export function createWebSocketConnectionProbeMachine<T>(
-    socket: ReconnectingWebSocketSubject<T>,
-    heartbeat: WebSocketHeartbeat<T>,
+export function createWebSocketConnectionProbeMachine<TOut, TIn>(
+    socket: ReconnectingWebSocketSubject<TOut, TIn>,
+    heartbeat: WebSocketHeartbeat<TOut, TIn>,
     timeoutMs: number
 ): ConnectionProbeMachine {
     return createConnectionProbeMachine({

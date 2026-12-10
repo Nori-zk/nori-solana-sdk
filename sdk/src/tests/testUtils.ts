@@ -42,7 +42,10 @@ import { type ChainConnections } from '../rpc/connection/connections.js';
 import { proofQueueBatchAddress$, stateAddress$ } from '../rpc/solana/programAddresses.js';
 import { SolanaRpcTransportError } from '../rpc/solana/errors.js';
 import type { SolanaRpc } from '../rpc/solana/transport/http.js';
-import { checkPassedNow } from '../rpc/connection/probe/check.js';
+import { checkFailedWith, checkPassedNow, type ProbeCheck } from '../rpc/connection/probe/check.js';
+import { startProbeMachine } from '../rpc/connection/probe/connectionProbe.impl.js';
+import { createNetworkConnectionProbeMachine } from '../rpc/connection/probe/probes/network/networkProbe.impl.js';
+import { createNetworkMachine } from '../rpc/connection/network.impl.js';
 import { type GrantedSend, type RequestResult } from '../rpc/connection/transport/http/grants.js';
 import { httpConnection } from '../rpc/connection/transport/http/httpConnection.impl.js';
 import { ethereumChain, type EthereumTransports, solanaChain } from '../rpc/connection/connections.js';
@@ -80,6 +83,39 @@ export const FAST_POLL_INTERVAL_MS = 50;
  */
 export function testSubscriber(): RunningMachine {
     return { status$: NEVER, state$: NEVER, event$: NEVER };
+}
+
+/**
+ * A real network machine over a probe whose checks the test decides: each check passes while the network is
+ * online and fails while it is offline, one falling due every `intervalMs`.
+ *
+ * @param intervalMs How often a check falls due.
+ * @returns The network machine, its probe, `goOffline()`, `goOnline()` and `stop()`.
+ */
+export function startTestNetwork(intervalMs = 20) {
+    let online = true;
+    const check = (): ProbeCheck => ({
+        transportFailure: undefined,
+        check$: () => of(online ? checkPassedNow() : checkFailedWith({ reason: 'The test network is offline.' })),
+    });
+    const member = startProbeMachine({ scheduled$: () => timer(0, intervalMs).pipe(map(check)), forced: check });
+    const networkConnectionProbe = createNetworkConnectionProbeMachine(of([member]), intervalMs);
+    const network = createNetworkMachine(networkConnectionProbe);
+    return {
+        network,
+        networkConnectionProbe,
+        goOffline: () => {
+            online = false;
+        },
+        goOnline: () => {
+            online = true;
+        },
+        stop: () => {
+            network.stop();
+            networkConnectionProbe.stop();
+            member.stop();
+        },
+    };
 }
 
 /**

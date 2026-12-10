@@ -15,7 +15,6 @@ import {
     merge,
     mergeMap,
     Observable,
-    type Observer,
     of,
     pairwise,
     race,
@@ -46,11 +45,11 @@ import { type HealthCheckTimings } from '../../healthCheckTimings.js';
  * check of the connection has seen nothing come in for `intervalMs`, and its
  * reply passes the check.
  */
-export interface WebSocketHeartbeat<T> {
+export interface WebSocketHeartbeat<TOut, TIn> {
     /** The message sent as the test query. */
-    ping: T;
+    ping: TOut;
     /** Whether a received message is the reply to `ping`; replies are not passed on to the socket's subscribers. */
-    isPong: (message: T) => boolean;
+    isPong: (message: TIn) => boolean;
     /** How long a check waits for something to come in before it sends `ping`, in ms. */
     intervalMs: number;
     /** How long `ping` may take to be answered, in ms (default: `healthCheckTimeoutMs`). */
@@ -58,16 +57,29 @@ export interface WebSocketHeartbeat<T> {
 }
 
 /**
+ * How a socket's text becomes a message: the message, or `undefined` for text
+ * of no shape the socket knows, which is dropped with a warning.
+ */
+export type WebSocketDecode<TIn> = (text: string) => TIn | undefined;
+
+/**
  * Extension of WebSocketSubjectConfig with the connection machine's
  * settings: the heartbeat, the attempts allowed and the timings
  * (`healthCheckTimeoutMs` bounds opening and the check;
- * `healthCheckIntervalMs` paces an RPC node's heartbeat).
+ * `healthCheckIntervalMs` paces an RPC node's heartbeat). Its sockets carry
+ * text: rxjs's `serializer` and `deserializer` turn a frame into text and
+ * back (default: the frame's data as it is), and the socket turns its
+ * messages into text with `JSON.stringify` and its text into messages with
+ * its `WebSocketDecode`.
+ *
+ * @template TOut What the socket sends.
+ * @template TIn What the socket receives.
  */
-export interface ReconnectingWebSocketConfig<T>
-    extends WebSocketSubjectConfig<T>,
+export interface ReconnectingWebSocketConfig<TOut, TIn>
+    extends WebSocketSubjectConfig<string>,
         Pick<HealthCheckTimings, 'retryBackoff' | 'healthCheckTimeoutMs' | 'healthCheckIntervalMs' | 'quietSecondsToLift'> {
     /** The socket's test query, for its probe. */
-    heartbeat?: WebSocketHeartbeat<T>;
+    heartbeat?: WebSocketHeartbeat<TOut, TIn>;
     /** How many attempts may fail in a row before giving up (default: no limit). */
     maxFailedAttempts?: number;
     /**
@@ -96,10 +108,10 @@ const urlOfAttempt = ({ data }: RunningNode, urls: readonly string[]): string =>
 const HOLDING_NODES: readonly string[] = ['connecting', ...SERVING_NODES];
 
 /** A message to send, and the number of the socket it is for, if it is for one socket only. */
-type Outgoing<T> = { message: T; socket: number | undefined };
+type Outgoing<TOut> = { message: TOut; socket: number | undefined };
 
 /** One socket the connection holds: its number, and what happens on it while it is held. */
-interface HeldSocket<T> {
+interface HeldSocket<TOut, TIn> {
     /** Its number: one more than the socket the connection held before it. */
     number: number;
     /** The URL it connects to. */
@@ -109,34 +121,39 @@ interface HeldSocket<T> {
     /** Once, when it closes, with the close event. */
     closed$: Observable<CloseEvent>;
     /** Every message it receives, until it closes. */
-    received$: Observable<T>;
+    received$: Observable<TIn>;
     /** Every message sent on it, with when it was sent. */
-    sent$: Observable<SentMessage<T>>;
+    sent$: Observable<SentMessage<TOut>>;
 }
 
 /**
  * One socket to `url`, opened when subscribed and closed when unsubscribed.
  * Its subscription holds it: it receives, and every outgoing message for it
  * (one for no socket in particular, or for its number) goes into it. rxjs's
- * `WebSocketSubject` reports opening and closing through observers, which
- * are bridged to `opened$` and `closed$`.
+ * `WebSocketSubject` carries the text, and reports opening and closing
+ * through observers, which are bridged to `opened$` and `closed$`. Text that
+ * `decode` knows no shape for is dropped with a warning.
  *
  * @param url The URL.
  * @param config The socket's configuration.
+ * @param decode How its text becomes a message.
  * @param number The socket's number.
  * @param outgoing$ Every message to send, and the socket each is for.
  * @returns The held socket, once; its subscription holds the socket.
  */
-function heldSocket$<T>(
+function heldSocket$<TOut, TIn>(
     url: string,
-    config: WebSocketSubjectConfig<T>,
+    config: WebSocketSubjectConfig<string>,
+    decode: WebSocketDecode<TIn>,
     number: number,
-    outgoing$: Observable<Outgoing<T>>
-): Observable<HeldSocket<T>> {
-    return new Observable<HeldSocket<T>>((subscriber) => {
+    outgoing$: Observable<Outgoing<TOut>>
+): Observable<HeldSocket<TOut, TIn>> {
+    return new Observable<HeldSocket<TOut, TIn>>((subscriber) => {
         const opened = new ReplaySubject<void>(1);
         const closed = new ReplaySubject<CloseEvent>(1);
-        const socket = webSocket<T>({
+        const socket = webSocket<string>({
+            serializer: (text) => text,
+            deserializer: ({ data }) => String(data),
             ...config,
             url,
             openObserver: {
@@ -155,6 +172,12 @@ function heldSocket$<T>(
         // A socket's error arrives with its close, which `closed$` reports: the messages end there. Shared once,
         // so a subscriber arriving after the close gets the end, never a new connection from `WebSocketSubject`.
         const received$ = socket.pipe(
+            mergeMap((text) => {
+                const message = decode(text);
+                if (message !== undefined) return of(message);
+                console.warn(`${url} sent a message of no known shape, which was dropped: ${text}`);
+                return EMPTY;
+            }),
             catchError(() => closed.pipe(take(1), ignoreElements())),
             share({ resetOnError: false, resetOnComplete: false })
         );
@@ -167,7 +190,7 @@ function heldSocket$<T>(
             forThisSocket$.pipe(
                 buffer(opened),
                 take(1),
-                mergeMap((waiting: T[]) => from(waiting))
+                mergeMap((waiting: TOut[]) => from(waiting))
             ),
             forThisSocket$
         ).pipe(
@@ -176,7 +199,7 @@ function heldSocket$<T>(
             share()
         );
         const holding = received$.subscribe();
-        holding.add(sent$.pipe(map(({ message }) => message)).subscribe(socket));
+        holding.add(sent$.pipe(map(({ message }) => JSON.stringify(message))).subscribe(socket));
         subscriber.next({
             number,
             url,
@@ -208,7 +231,9 @@ const channelCloseOf = (event: CloseEvent): ChannelClose =>
  * that holds one (`connecting`, `ready`, `overwhelmed`) from one that does
  * not, kept while it holds one, and closed in every other node. Like rxjs's
  * `WebSocketSubject`, `next` sends, subscribing receives, `complete` closes
- * and `multiplex` runs one stream on the shared socket.
+ * and `multiplex` runs one stream on the shared socket. What it sends and
+ * what it receives are two types, as a protocol's requests and its replies
+ * are.
  *
  * - `channel`: everything sent and received on its sockets, and how each
  *   one closed, our own closes included.
@@ -217,9 +242,10 @@ const channelCloseOf = (event: CloseEvent): ChannelClose =>
  * - `nextOn(socket, message)` sends only while that socket is the held one.
  * - Its subscribers get every message received but the heartbeat's replies.
  *
- * @template T Type of message payload sent/received over the socket.
+ * @template TOut What the socket sends.
+ * @template TIn What the socket receives.
  */
-export class ReconnectingWebSocketSubject<T> extends Subject<T> {
+export class ReconnectingWebSocketSubject<TOut, TIn> extends Observable<TIn> {
     /** The owner asks to connect again after giving up. */
     readonly retry$ = new Subject<void>();
     /** The owner is closing the connection. */
@@ -229,26 +255,28 @@ export class ReconnectingWebSocketSubject<T> extends Subject<T> {
     /** Each socket's number, each time the machine comes to serve over it: a new socket, or the same one after a recheck. */
     readonly serving$: Observable<number>;
     /** Everything that went through the sockets, in both directions, and how each one closed. */
-    readonly channel: ConnectionChannel<T, T>;
+    readonly channel: ConnectionChannel<TOut, TIn>;
     /** Each socket the endpoint closed or that was lost. */
     readonly transportFailures$: Observable<TransportFailure>;
     /** A reconnect asked for with `forceReconnect()`. */
     readonly reconnectRequested$: Observable<{ error: string; url: string }>;
     /** The held socket ending, for a connection that follows its socket alone: a transport failure, or a reconnect asked for. */
     readonly dropped$: Observable<{ error: string; url: string }>;
-    private readonly held$: Observable<HeldSocket<T> | undefined>;
-    private readonly outgoing = new Subject<Outgoing<T>>();
+    private readonly held$: Observable<HeldSocket<TOut, TIn> | undefined>;
+    private readonly outgoing = new Subject<Outgoing<TOut>>();
     private readonly reconnect = new Subject<void>();
     private readonly failed = new Subject<never>();
-    private readonly messages$: Observable<T>;
+    private readonly messages$: Observable<TIn>;
     private readonly holding: Subscription;
 
     /**
      * @param config The socket's configuration, the heartbeat and the timings.
+     * @param decode How its text becomes a message.
      * @param connection$ The connection machine's states, from `currentNode$`.
      */
-    constructor(config: ReconnectingWebSocketConfig<T>, connection$: Observable<RunningNode>) {
-        super();
+    constructor(config: ReconnectingWebSocketConfig<TOut, TIn>, decode: WebSocketDecode<TIn>, connection$: Observable<RunningNode>) {
+        // Its subscribers get the messages received, until it is closed.
+        super((subscriber) => this.messages$.pipe(takeUntil(this.close$)).subscribe(subscriber));
         const urls = config.urls ?? [config.url];
 
         // A socket per stretch of nodes that hold one, at the URL of the attempt that starts it, numbered in turn.
@@ -261,11 +289,11 @@ export class ReconnectingWebSocketSubject<T> extends Subject<T> {
                     { holds: false, url: urls[0], number: 0 }
                 ),
                 switchMap(
-                    ({ holds, url, number }): Observable<HeldSocket<T> | undefined> =>
-                        holds ? heldSocket$(url, config, number, this.outgoing) : of(undefined)
+                    ({ holds, url, number }): Observable<HeldSocket<TOut, TIn> | undefined> =>
+                        holds ? heldSocket$(url, config, decode, number, this.outgoing) : of(undefined)
                 )
             ),
-            { connector: () => new ReplaySubject<HeldSocket<T> | undefined>(1), resetOnDisconnect: false }
+            { connector: () => new ReplaySubject<HeldSocket<TOut, TIn> | undefined>(1), resetOnDisconnect: false }
         );
         this.held$ = held;
         this.url$ = held.pipe(
@@ -276,11 +304,11 @@ export class ReconnectingWebSocketSubject<T> extends Subject<T> {
             shareReplay({ bufferSize: 1, refCount: false })
         );
 
-        const sent$: Observable<SentMessage<T>> = this.held$.pipe(
+        const sent$: Observable<SentMessage<TOut>> = this.held$.pipe(
             switchMap((socket) => socket?.sent$ ?? EMPTY),
             share()
         );
-        const received$: Observable<ReceivedMessage<T>> = this.held$.pipe(
+        const received$: Observable<ReceivedMessage<TIn>> = this.held$.pipe(
             switchMap((socket) => socket?.received$ ?? EMPTY),
             map((message) => ({ at: Date.now(), message })),
             share()
@@ -407,24 +435,22 @@ export class ReconnectingWebSocketSubject<T> extends Subject<T> {
      * @param socket The socket's number.
      * @param value The message.
      */
-    nextOn(socket: number, value: T): void {
+    nextOn(socket: number, value: TOut): void {
         this.outgoing.next({ message: value, socket });
     }
 
-    override next(value: T): void {
+    /** Sends `value` on the held socket, or on the next one once it opens. */
+    next(value: TOut): void {
         this.outgoing.next({ message: value, socket: undefined });
     }
     /** Errors every subscriber, closes the socket and stops the machine. */
-    override error(err: unknown): void {
+    error(err: unknown): void {
         this.failed.error(err);
         this.close$.next();
     }
     /** Completes every subscriber, closes the socket and stops the machine. */
-    override complete(): void {
+    complete(): void {
         this.close$.next();
-    }
-    override subscribe(observerOrNext?: Partial<Observer<T>> | ((value: T) => void)): Subscription {
-        return this.messages$.pipe(takeUntil(this.close$)).subscribe(observerOrNext);
     }
     /**
      * Messages for one stream on the shared socket: on each socket the
@@ -432,7 +458,7 @@ export class ReconnectingWebSocketSubject<T> extends Subject<T> {
      * sent on it when that ends (the next socket serving, or the stream being
      * unsubscribed), so it never reaches another socket.
      */
-    multiplex<R>(subMsg: () => T, unsubMsg: () => T, messageFilter: (value: T) => boolean): Observable<R> {
+    multiplex<R>(subMsg: () => TOut, unsubMsg: () => TOut, messageFilter: (value: TIn) => boolean): Observable<R> {
         return this.serving$.pipe(
             switchMap((socket) =>
                 // Listened for first, then subscribed on this socket; unsubscribed on it when it ends here.

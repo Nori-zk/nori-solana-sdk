@@ -23,7 +23,7 @@ import {
     timer,
     withLatestFrom,
 } from 'rxjs';
-import { type ResolveNodeData, type RunningMachine, type RunningMachineSet } from '@yaw-rx/ystate';
+import { type RunningMachine, type RunningMachineSet } from '@yaw-rx/ystate';
 import { untilStopped } from '@yaw-rx/ystate/operators';
 import { BrowserProvider, toQuantity } from 'ethers';
 import { messageOf } from '../../../../utils/messageOf.js';
@@ -60,7 +60,7 @@ import {
     requestErrorCode,
     USER_REJECTED_REQUEST,
 } from '../../eip1193.js';
-import { chainId$ } from '../../chainId.js';
+import { chainId$, chainIdOf } from '../../chainId.js';
 import { EthereumWalletGraph, type WalletInfo } from './ethereumWallet.js';
 import { EthereumWalletConnectionGraph } from './ethereumWalletConnection.js';
 import { createWalletAccountShareMachine } from '../../../connection/transport/wallet/walletAccountShare.impl.js';
@@ -111,7 +111,7 @@ type SwitchResult = RequestResult<never>;
  * @param result How the switch request came back.
  * @returns `true` when it was declined.
  */
-const isSwitchDeclined = (result: SwitchResult): result is { failed: unknown } =>
+const isSwitchDeclined = (result: SwitchResult) =>
     'failed' in result && requestErrorCode(result.failed) === USER_REJECTED_REQUEST;
 
 /**
@@ -120,7 +120,7 @@ const isSwitchDeclined = (result: SwitchResult): result is { failed: unknown } =
  * @param result How the ask came back.
  * @returns `true` when the wallet answered.
  */
-const isAnswered = (result: RequestResult<unknown>): result is { answered: unknown } => 'answered' in result;
+const isAnswered = (result: RequestResult<unknown>) => 'answered' in result;
 
 /**
  * Whether the wallet in use is another wallet than the one before it.
@@ -354,10 +354,7 @@ export function ethereumWallet(
     // The wallet in use's provider: its events, and what its requests go to through the grants.
     const walletProvider$ = walletInUseUuid$.pipe(
         map((uuid) => wallets.get(uuid)?.provider),
-        filter(
-            (provider): provider is Eip1193EventProvider =>
-                provider !== undefined
-        )
+        filter((provider) => provider !== undefined)
     );
     /**
      * The wallet in use's provider for one subscriber: every request takes
@@ -491,7 +488,7 @@ export function ethereumWallet(
             take(1),
             switchMap((running) => {
                 const provider = granted.clientOf(uuid, running, timeoutMs, joinsIdenticalRequests);
-                return chainId$((method) => defer(() => provider.request({ method })).pipe(map((result) => BigInt(result as string))));
+                return chainId$((method) => defer(() => provider.request({ method })));
             })
         );
     // Each switch request of ours that succeeds: the wallet is on the chain it was asked to switch to.
@@ -511,7 +508,7 @@ export function ethereumWallet(
             const provider = wallets.get(uuid)?.provider;
             return provider === undefined
                 ? EMPTY
-                : eip1193Event$(provider, 'chainChanged').pipe(map((chainId) => BigInt(chainId as string).toString()));
+                : eip1193Event$(provider, 'chainChanged').pipe(map(chainIdOf));
         },
         switched$: (uuid) =>
             switched$.pipe(
@@ -561,7 +558,7 @@ export function ethereumWallet(
     const wrongNetworkData = { lastSwitchError: '' };
 
     const implementedConnection = EthereumWalletConnectionGraph.implement({
-        ...pacedTransitions<ResolveNodeData<typeof EthereumWalletConnectionGraph.nodes, 'ready'>>({
+        ...pacedTransitions({
             granted,
             state$,
         }),
@@ -623,7 +620,8 @@ export function ethereumWallet(
         switchRequestFailed: {
             $: () =>
                 switchResult$.pipe(
-                    filter((result): result is { failed: unknown } => 'failed' in result && !isSwitchDeclined(result))
+                    filter((result) => 'failed' in result),
+                    filter((result) => !isSwitchDeclined(result))
                 ),
             next: ({ failed }, _dest, source) => ({ ...source, lastSwitchError: messageOf(failed) }),
         },

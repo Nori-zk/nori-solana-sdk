@@ -1,6 +1,5 @@
 import { type ResolveNodeData, type RunningMachine, type RunningMachineSet } from '@yaw-rx/ystate';
 import {
-    type CallExceptionError,
     dataLength,
     type Interface,
     isError,
@@ -77,31 +76,36 @@ const sent$ = (machine: RunningMachineSet<typeof TransactionGraph.nodes, typeof 
 const isSent = (result: SendResult) => 'answered' in result;
 
 /**
- * Whether the signer or the user declined to sign.
+ * Whether the send failed.
  *
  * @param result How the send came back.
+ * @returns `true` when it failed.
+ */
+const isFailed = (result: SendResult) => 'failed' in result;
+
+/**
+ * Whether the signer or the user declined to sign.
+ *
+ * @param failed What the send failed with.
  * @returns `true` when it was declined.
  */
-const isDeclined = (result: SendResult): result is { failed: unknown } =>
-    'failed' in result && isError(result.failed, 'ACTION_REJECTED');
+const isDeclined = (failed: unknown) => isError(failed, 'ACTION_REJECTED');
 
 /**
  * Whether the contract refused the call: a revert at gas estimation.
  *
- * @param result How the send came back.
+ * @param failed What the send failed with.
  * @returns `true` when it was refused.
  */
-const isRefused = (result: SendResult): result is { failed: CallExceptionError } =>
-    'failed' in result && isError(result.failed, 'CALL_EXCEPTION');
+const isRefused = (failed: unknown) => isError(failed, 'CALL_EXCEPTION');
 
 /**
  * Whether the send failed in any other way.
  *
- * @param result How the send came back.
- * @returns `true` when it failed, neither declined nor refused.
+ * @param failed What the send failed with.
+ * @returns `true` when it was neither declined nor refused.
  */
-const isSendFailed = (result: SendResult): result is { failed: unknown } =>
-    'failed' in result && !isError(result.failed, 'ACTION_REJECTED') && !isError(result.failed, 'CALL_EXCEPTION');
+const isSendFailed = (failed: unknown) => !isDeclined(failed) && !isRefused(failed);
 
 /**
  * The name of the contract error a refusal's revert data encodes.
@@ -212,6 +216,11 @@ export function createSignerTransactionMachine(
                 catchError((error: unknown) => of<SendResult>({ failed: error }))
             )
     );
+    // What each send that failed failed with.
+    const sendFailure$ = sendResult$.pipe(
+        filter(isFailed),
+        map(({ failed }) => failed)
+    );
     const machine = TransactionGraph.implement({
         ...gate.transitions,
         sent: {
@@ -223,19 +232,19 @@ export function createSignerTransactionMachine(
             }),
         },
         declined: {
-            $: () => sendResult$.pipe(filter(isDeclined)),
+            $: () => sendFailure$.pipe(filter(isDeclined)),
             next: (_declined, _dest, { transaction }) => ({ transaction }),
         },
         refused: {
-            $: () => sendResult$.pipe(filter(isRefused)),
-            next: ({ failed }, _dest, { transaction }) => ({
+            $: () => sendFailure$.pipe(filter(isRefused)),
+            next: (failed, _dest, { transaction }) => ({
                 transaction,
                 errorName: failed.revert?.name ?? errorNameOf(failed.data, options.errors),
             }),
         },
         sendFailed: {
-            $: () => sendResult$.pipe(filter(isSendFailed)),
-            next: ({ failed }, _dest, { transaction }) => ({ transaction, error: sendFailureMessage(failed) }),
+            $: () => sendFailure$.pipe(filter(isSendFailed)),
+            next: (failed, _dest, { transaction }) => ({ transaction, error: sendFailureMessage(failed) }),
         },
     })
         .close()
@@ -302,6 +311,11 @@ export function createWalletTransactionMachine(
                 )
             )
     );
+    // What each send that failed failed with.
+    const sendFailure$ = sendResult$.pipe(
+        filter(isFailed),
+        map(({ failed }) => failed)
+    );
     const machine = TransactionGraph.implement({
         ...gate.transitions,
         sent: {
@@ -313,19 +327,19 @@ export function createWalletTransactionMachine(
             }),
         },
         declined: {
-            $: () => sendResult$.pipe(filter(isDeclined)),
+            $: () => sendFailure$.pipe(filter(isDeclined)),
             next: (_declined, _dest, { transaction }) => ({ transaction }),
         },
         refused: {
-            $: () => sendResult$.pipe(filter(isRefused)),
-            next: ({ failed }, _dest, { transaction }) => ({
+            $: () => sendFailure$.pipe(filter(isRefused)),
+            next: (failed, _dest, { transaction }) => ({
                 transaction,
                 errorName: failed.revert?.name ?? errorNameOf(failed.data, options.errors),
             }),
         },
         sendFailed: {
-            $: () => sendResult$.pipe(filter(isSendFailed)),
-            next: ({ failed }, _dest, { transaction }) => ({ transaction, error: sendFailureMessage(failed) }),
+            $: () => sendFailure$.pipe(filter(isSendFailed)),
+            next: (failed, _dest, { transaction }) => ({ transaction, error: sendFailureMessage(failed) }),
         },
     })
         .close()

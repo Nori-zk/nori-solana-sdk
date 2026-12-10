@@ -18,7 +18,6 @@ import {
     signature as signatureOf,
     signTransactionMessageWithSigners,
     SOLANA_ERROR__JSON_RPC__SERVER_ERROR_SEND_TRANSACTION_PREFLIGHT_FAILURE,
-    type SolanaError,
     type TransactionSigner,
 } from '@solana/kit';
 import { catchError, defer, filter, map, type Observable, of, race, ReplaySubject, switchMap, take, throwError } from 'rxjs';
@@ -61,9 +60,6 @@ type SentSignature = Pick<SentSolanaTransaction, 'signature' | 'lastValidBlockHe
 
 /** How one send came back: the sent transaction's signature, or what it failed with. */
 type SendResult = RequestResult<SentSignature>;
-
-/** A preflight simulation the program failed. */
-type PreflightFailure = SolanaError<typeof SOLANA_ERROR__JSON_RPC__SERVER_ERROR_SEND_TRANSACTION_PREFLIGHT_FAILURE>;
 
 /**
  * The instructions to send, for the signer that signs them: each account
@@ -108,31 +104,36 @@ const sent$ = (machine: RunningMachineSet<typeof SolanaTransactionGraph.nodes, t
 const isSent = (result: SendResult) => 'answered' in result;
 
 /**
- * Whether the signer or the user declined to sign.
+ * Whether the send failed.
  *
  * @param result How the send came back.
+ * @returns `true` when it failed.
+ */
+const isFailed = (result: SendResult) => 'failed' in result;
+
+/**
+ * Whether the signer or the user declined to sign.
+ *
+ * @param failed What the send failed with.
  * @returns `true` when it was declined.
  */
-const isDeclined = (result: SendResult): result is { failed: unknown } =>
-    'failed' in result && requestErrorCode(result.failed) === USER_REJECTED_REQUEST;
+const isDeclined = (failed: unknown) => requestErrorCode(failed) === USER_REJECTED_REQUEST;
 
 /**
  * Whether the program refused it: a preflight simulation it failed.
  *
- * @param result How the send came back.
+ * @param failed What the send failed with.
  * @returns `true` when it was refused.
  */
-const isRefused = (result: SendResult): result is { failed: PreflightFailure } =>
-    'failed' in result && isSolanaError(result.failed, SOLANA_ERROR__JSON_RPC__SERVER_ERROR_SEND_TRANSACTION_PREFLIGHT_FAILURE);
+const isRefused = (failed: unknown) => isSolanaError(failed, SOLANA_ERROR__JSON_RPC__SERVER_ERROR_SEND_TRANSACTION_PREFLIGHT_FAILURE);
 
 /**
  * Whether the send failed in any other way.
  *
- * @param result How the send came back.
- * @returns `true` when it failed, neither declined nor refused.
+ * @param failed What the send failed with.
+ * @returns `true` when it was neither declined nor refused.
  */
-const isSendFailed = (result: SendResult): result is { failed: unknown } =>
-    'failed' in result && !isDeclined(result) && !isRefused(result);
+const isSendFailed = (failed: unknown) => !isDeclined(failed) && !isRefused(failed);
 
 /**
  * Sends one Solana transaction, once: its instructions with a recent
@@ -247,6 +248,11 @@ export function createSolanaSignerTransactionMachine(
                 switchMap((machine) => sendSolanaTransaction$(connections.solana, machine, signer, instructions))
             )
     );
+    // What each send that failed failed with.
+    const sendFailure$ = sendResult$.pipe(
+        filter(isFailed),
+        map(({ failed }) => failed)
+    );
     const machine = SolanaTransactionGraph.implement({
         ...gate.transitions,
         sent: {
@@ -254,20 +260,20 @@ export function createSolanaSignerTransactionMachine(
             next: ({ answered }, _dest, { instructions }) => ({ instructions, ...answered }),
         },
         declined: {
-            $: () => sendResult$.pipe(filter(isDeclined)),
+            $: () => sendFailure$.pipe(filter(isDeclined)),
             next: (_declined, _dest, { instructions }) => ({ instructions }),
         },
         refused: {
-            $: () => sendResult$.pipe(filter(isRefused)),
-            next: ({ failed }, _dest, { instructions }) => ({
+            $: () => sendFailure$.pipe(filter(isRefused)),
+            next: (failed, _dest, { instructions }) => ({
                 instructions,
                 ...refusalOf(failed.cause, instructions, errorNames),
                 logs: [...(failed.context.logs ?? [])],
             }),
         },
         sendFailed: {
-            $: () => sendResult$.pipe(filter(isSendFailed)),
-            next: ({ failed }, _dest, { instructions }) => ({ instructions, error: messageOf(failed) }),
+            $: () => sendFailure$.pipe(filter(isSendFailed)),
+            next: (failed, _dest, { instructions }) => ({ instructions, error: messageOf(failed) }),
         },
     })
         .close()
@@ -342,6 +348,11 @@ export function createSolanaWalletTransactionMachine(
                 )
             )
     );
+    // What each send that failed failed with.
+    const sendFailure$ = sendResult$.pipe(
+        filter(isFailed),
+        map(({ failed }) => failed)
+    );
     const machine = SolanaTransactionGraph.implement({
         ...gate.transitions,
         sent: {
@@ -349,20 +360,20 @@ export function createSolanaWalletTransactionMachine(
             next: ({ answered }, _dest, { instructions }) => ({ instructions, ...answered }),
         },
         declined: {
-            $: () => sendResult$.pipe(filter(isDeclined)),
+            $: () => sendFailure$.pipe(filter(isDeclined)),
             next: (_declined, _dest, { instructions }) => ({ instructions }),
         },
         refused: {
-            $: () => sendResult$.pipe(filter(isRefused)),
-            next: ({ failed }, _dest, { instructions }) => ({
+            $: () => sendFailure$.pipe(filter(isRefused)),
+            next: (failed, _dest, { instructions }) => ({
                 instructions,
                 ...refusalOf(failed.cause, instructions, errorNames),
                 logs: [...(failed.context.logs ?? [])],
             }),
         },
         sendFailed: {
-            $: () => sendResult$.pipe(filter(isSendFailed)),
-            next: ({ failed }, _dest, { instructions }) => ({ instructions, error: messageOf(failed) }),
+            $: () => sendFailure$.pipe(filter(isSendFailed)),
+            next: (failed, _dest, { instructions }) => ({ instructions, error: messageOf(failed) }),
         },
     })
         .close()
