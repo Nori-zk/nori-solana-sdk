@@ -706,24 +706,33 @@ export function createFakeWallet(
 ) {
     const state$ = new BehaviorSubject<RunningNode>({ node, data: {} });
     const signer = { address: TARGET_A, sendTransaction } as unknown as JsonRpcSigner;
-    const wallet = {
-        connection: { state$ },
+    // Its connection: the machine whose node the test sets, with a probe that has always just passed a check.
+    const connection = {
+        state$,
         connectionProbe: {
             state$: new BehaviorSubject({ node: 'connected', data: { checkedAt: 0 } }),
             checkNow: () => of(checkPassedNow()),
+        },
+        load$: NEVER,
+        metrics$: NEVER,
+        warnings$: NEVER,
+        switchToExpectedChain: (): void => undefined,
+        stop: (): void => undefined,
+    };
+    const wallet = {
+        // Its wallet machine, with a wallet in use whose connection is the one above.
+        wallet: {
+            state$: of({ node: 'walletInUse', data: {} }),
+            connection$: of(connection),
+            chooseWallet: (): void => undefined,
+            stop: (): void => undefined,
         },
         current: () => ({ getSigner: () => Promise.resolve(signer) }),
         currentWalletProvider: (): undefined => undefined,
         walletProvider$: () => NEVER,
         walletEvents$: NEVER,
-        load$: NEVER,
-        chooseWallet: (): void => undefined,
-        switchToExpectedChain: (): void => undefined,
         uuid$: NEVER,
         subscriptionsOf: () => ({}),
-        metrics$: NEVER,
-        warnings$: NEVER,
-        close: (): void => undefined,
     } as unknown as NonNullable<EthereumTransports['wallet']>;
     return { wallet, state$, signer };
 }
@@ -798,7 +807,6 @@ export function createTestConnections(
     const networkWentOffline$ = network$.pipe(filter((status) => status === 'offline'));
     const networkCameOnline$ = network$.pipe(filter((status) => status === 'online'));
 
-    const ethereumClose$ = new Subject<void>();
     const ethereumConnection = httpConnection<JsonRpcProvider>({
         ...FAST_TIMINGS,
         urls: [ETHEREUM_URL],
@@ -811,10 +819,8 @@ export function createTestConnections(
         askChain: (client) => defer(() => client.getNetwork()).pipe(map(({ chainId }) => chainId.toString())),
         networkWentOffline$,
         networkCameOnline$,
-        close$: ethereumClose$,
     });
 
-    const solanaClose$ = new Subject<void>();
     const solanaConnection = httpConnection<SolanaRpc>({
         ...FAST_TIMINGS,
         urls: [SOLANA_URL],
@@ -827,7 +833,6 @@ export function createTestConnections(
         askChain: (client) => defer(() => client.getGenesisHash().send()),
         networkWentOffline$,
         networkCameOnline$,
-        close$: solanaClose$,
     });
 
     // Each chain's one clock, as createConnections gives it: a stream holding the running clock, completed when the
@@ -844,7 +849,7 @@ export function createTestConnections(
                         providerOf: (url: string, subscriber: RunningMachine) =>
                             ethereumConnection.clientOf(url, subscriber) as unknown as EthereumProvider,
                         load$: ethereumConnection.load$,
-                        close: () => ethereumClose$.next(),
+                        close: () => ethereumConnection.stop(),
                     },
                     wallet,
                 },
@@ -862,7 +867,7 @@ export function createTestConnections(
                         connectionProbe: solanaConnection.connectionProbe,
                         rpcOf: solanaConnection.clientOf,
                         load$: solanaConnection.load$,
-                        close: () => solanaClose$.next(),
+                        close: () => solanaConnection.stop(),
                     },
                 },
                 FAST_POLL_INTERVAL_MS
@@ -894,8 +899,8 @@ export function createTestConnections(
             ethereumClock$.complete();
             solanaClock.stop();
             solanaClock$.complete();
-            ethereumClose$.next();
-            solanaClose$.next();
+            ethereumConnection.stop();
+            solanaConnection.stop();
         },
     };
 }

@@ -6,7 +6,7 @@ import {
     type RpcTransport,
     SOLANA_ERROR__RPC__TRANSPORT_HTTP_ERROR,
 } from '@solana/kit';
-import { defer, filter, finalize, from, type Observable, Subject } from 'rxjs';
+import { defer, filter, finalize, from, type Observable } from 'rxjs';
 import { SOLANA_NETWORKS } from '../../../chains/solana.const.js';
 import {
     type GrantedSend,
@@ -218,7 +218,7 @@ const genesisHash$ = (rpc: SolanaRpc): Observable<string> =>
  *   - `connectionProbe`: its running probe.
  *   - `rpcOf(url, subscriber)`: the RPC of one of its URLs, every request of which takes the subscriber's turn.
  *   - `load$`: each second's count of the requests to its endpoints, and the rate after it.
- *   - `close()`: moves the machine to `closed`.
+ *   - `close()`: stops the machine.
  */
 export function solanaHttp(options: SolanaHttpOptions, network: NetworkMachine) {
     const [rpcUrls, expectedGenesisHash] =
@@ -231,7 +231,6 @@ export function solanaHttp(options: SolanaHttpOptions, network: NetworkMachine) 
     if (rpcUrls.length === 0) throw new RangeError('At least one Solana RPC URL is needed.');
 
     const { requestTimeoutMs } = resolveHealthCheckTimings(options);
-    const close$ = new Subject<void>();
 
     const connection = httpConnection<SolanaRpc>({
         ...options,
@@ -246,7 +245,6 @@ export function solanaHttp(options: SolanaHttpOptions, network: NetworkMachine) 
         askChain: genesisHash$,
         networkWentOffline$: network.state$.pipe(filter(isNode('offline'))),
         networkCameOnline$: network.state$.pipe(filter(isNode('online'))),
-        close$,
     });
 
     return {
@@ -255,7 +253,7 @@ export function solanaHttp(options: SolanaHttpOptions, network: NetworkMachine) 
         connectionProbe: connection.connectionProbe,
         rpcOf: connection.clientOf,
         load$: connection.load$,
-        close: () => close$.next(),
+        close: () => connection.stop(),
     } satisfies Transport;
 }
 

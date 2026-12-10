@@ -20,7 +20,7 @@ import {
     SubscriptionRefusedError,
 } from '../../rpc/connection/transport/websocket/seatPool.js';
 import { MAX_BLOCK_RANGE_PER_QUERY } from '../../rpc/eth/blockRanges.js';
-import { EthRpcTransportError, NoWalletConfiguredError } from '../../rpc/eth/errors.js';
+import { EthRpcTransportError } from '../../rpc/eth/errors.js';
 import { SolanaRpcTransportError } from '../../rpc/solana/errors.js';
 import { createSolanaChangesMachine } from '../../rpc/solana/solanaChanges.impl.js';
 import { type SolanaRpc } from '../../rpc/solana/transport/http.js';
@@ -42,6 +42,8 @@ function fakeTransport(name: string, node: string) {
         moveTo: (next: string) => state$.next({ node: next, data: { url } }),
         transport: {
             connection: { state$ },
+            // As the Ethereum wallet: its wallet machine, with a wallet in use whose connection is this machine.
+            wallet: { state$: of({ node: 'walletInUse', data: {} }), connection$: of({ state$ }) },
             providerOf: () => ({ name }),
             current: () => ({ name }),
             load$: NEVER,
@@ -199,9 +201,9 @@ describe('forCalls$ and forLogs$', () => {
         expect(() => chainOf({ http: http.transport, wallet: wallet.transport }, {})).toThrow('give ethereum.order.calls');
     });
 
-    test('the wallet ready$() errors with its own error when no wallet is configured', async () => {
+    test('with no wallet configured, the chain has no wallet', () => {
         const ethereum = chainOf({}, {});
-        await expect(firstValueFrom(ethereum.wallet.ready$(subscriber))).rejects.toBeInstanceOf(NoWalletConfiguredError);
+        expect(ethereum.wallet).toBeUndefined();
     });
 });
 
@@ -373,7 +375,7 @@ function fakeSolanaRpc(chain: { slot: number; watchedSlot?: number; failNext: bo
 }
 
 /** A Solana chain over a fake http (`node`) serving `rpc`, and a websocket whose pool the test drives. */
-function solanaOf(node: string, rpc: SolanaRpc, websocketNode = 'closed') {
+function solanaOf(node: string, rpc: SolanaRpc, websocketNode = 'offline') {
     const http = fakeTransport('http', node);
     const websocket = fakeWebsocket(websocketNode);
     const solana = solanaChain(

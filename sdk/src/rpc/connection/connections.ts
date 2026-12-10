@@ -9,6 +9,7 @@ import {
     EMPTY,
     filter,
     map,
+    merge,
     type MonoTypeOperatorFunction,
     NEVER,
     type Observable,
@@ -17,6 +18,7 @@ import {
     startWith,
     switchMap,
     take,
+    takeUntil,
     throwError,
 } from 'rxjs';
 import { type ChainClock, chainPositionEstimateOf$ } from '../../chains/chainClock.impl.js';
@@ -24,17 +26,16 @@ import { createEthereumClockMachine } from '../../chains/ethereumClock.impl.js';
 import { createSolanaClockMachine } from '../../chains/solanaClock.impl.js';
 import { messageOf } from '../../utils/messageOf.js';
 import { type Eip1193EventProvider, type Eip1193Events, requestErrorCode } from '../eth/eip1193.js';
-import { EthRpcTransportError, NoWalletConfiguredError } from '../eth/errors.js';
+import { EthRpcTransportError } from '../eth/errors.js';
 import { ethereumHttp, type EthereumHttp } from '../eth/transport/http.js';
 import { ethereumWallet, type EthereumWallet } from '../eth/transport/wallet/ethereumWallet.impl.js';
 import { ethereumWebsocket, type EthereumWebsocket } from '../eth/transport/websocket.js';
-import { createWalletAccountMachine } from '../eth/transport/wallet/walletAccount.impl.js';
 import { startNoriBridgeInfraTransitions } from '../nori/noriBridgeInfraTransitions.impl.js';
 import { noriWebsocket } from '../nori/noriWebsocket.js';
 import { arrived } from '../nori/state.js';
 import { bridgeStateTopic$, ethStateTopic$ } from '../nori/topics.js';
 import { type TransactionSendingSigner } from '@solana/kit';
-import { NoSolanaWalletConfiguredError, SolanaRpcTransportError } from '../solana/errors.js';
+import { SolanaRpcTransportError } from '../solana/errors.js';
 import { solanaWallet, type SolanaWallet } from '../solana/transport/wallet/solanaWallet.impl.js';
 import {
     PUBLIC_SOLANA_CLUSTERS,
@@ -70,9 +71,6 @@ import { createTestEndpointsConnectionProbeMachine, type NetworkOptions } from '
 import { type SeatedSubscriptionEvent, SeatPoolReleasedError } from './transport/websocket/seatPool.js';
 import { isNode, type RunningNode } from '@yaw-rx/ystate/selectors';
 
-/** A machine's states, as far as being usable is concerned. */
-type MachineStates = RunningMachine;
-
 /** The transports that can serve subscriptions on Ethereum. */
 const ETHEREUM_SUBSCRIPTION_TRANSPORTS: readonly RequestTransport[] = ['websocket', 'wallet'];
 
@@ -83,23 +81,7 @@ export interface EthereumTransports {
         EthereumWebsocket,
         'connection' | 'connectionProbe' | 'socket' | 'providerOf' | 'clientOf' | 'metrics$' | 'warnings$' | 'messagesPerSecond$'
     >;
-    wallet?: Pick<
-        EthereumWallet,
-        | 'connection'
-        | 'connectionProbe'
-        | 'current'
-        | 'load$'
-        | 'currentWalletProvider'
-        | 'walletProvider$'
-        | 'walletEvents$'
-        | 'chooseWallet'
-        | 'switchToExpectedChain'
-        | 'uuid$'
-        | 'subscriptionsOf'
-        | 'metrics$'
-        | 'warnings$'
-        | 'close'
-    >;
+    wallet?: EthereumWallet;
 }
 
 /** What makes up the Solana chain object: the RPC endpoints and the websocket, each when the app configured it. */
@@ -155,7 +137,7 @@ function neverReachedNode(error: unknown): boolean {
  * A transport's client while its machine is usable.
  *
  * @param name The transport's name, for the error.
- * @param transport The transport, or `undefined` when not configured.
+ * @param transport The transport's states and its client, or `undefined` when not configured.
  * @param nodes The nodes it is usable in.
  * @param notConfigured The error for a transport the app did not configure.
  * @returns A function giving the subscriber's client once, or erroring with `ConnectionNotReadyError`
@@ -163,14 +145,14 @@ function neverReachedNode(error: unknown): boolean {
  */
 function readyOf<TClient>(
     name: TransportName,
-    transport: { connection: MachineStates; current(subscriber: RunningMachine): TClient | undefined } | undefined,
+    transport: { state$: Observable<RunningNode>; current(subscriber: RunningMachine): TClient | undefined } | undefined,
     nodes: readonly string[],
     notConfigured: () => Error = () => new Error(`${name} is not configured.`)
 ): (subscriber: RunningMachine) => Observable<TClient> {
     return (subscriber) =>
         transport === undefined
             ? throwError(notConfigured)
-            : transport.connection.state$.pipe(
+            : transport.state$.pipe(
                   take(1),
                   map((state) => {
                       const client = transport.current(subscriber);
@@ -179,6 +161,24 @@ function readyOf<TClient>(
                       return client;
                   })
               );
+}
+
+/**
+ * A wallet's states, as far as being usable is concerned: the wallet
+ * machine's own node (`lookingForWallets`, `noWalletFound`,
+ * `choosingWallet`) until its connection starts, at the first wallet in use,
+ * and the connection's nodes from then on.
+ *
+ * @param wallet The Ethereum or Solana wallet machine.
+ * @returns Its states.
+ */
+function walletState$(wallet: EthereumWallet['wallet'] | SolanaWallet['wallet']): Observable<RunningNode> {
+    const state$: Observable<RunningNode> = wallet.state$;
+    const connection$: Observable<RunningMachine> = wallet.connection$;
+    return merge(
+        state$.pipe(takeUntil(connection$)),
+        connection$.pipe(switchMap((connection) => connection.state$))
+    );
 }
 
 /**
@@ -262,6 +262,16 @@ export function ethereumChain(
         );
 
     /**
+     * A transport's states, as far as being usable is concerned: its
+     * connection machine's, or the wallet's.
+     *
+     * @param transport The transport.
+     * @returns Its states, or `undefined` when it is not configured.
+     */
+    const transportState$ = (transport: RequestTransport): Observable<RunningNode> | undefined =>
+        transport === 'wallet' ? wallet && walletState$(wallet.wallet) : transports[transport]?.connection.state$;
+
+    /**
      * The provider of a transport for a subscriber, while its machine is in
      * `state`: http's and the websocket's for the URL it serves over.
      */
@@ -291,9 +301,9 @@ export function ethereumChain(
                 if (index >= inOrder.length)
                     return throwError(() => new ConnectionNotReadyError(notReady));
                 const transport = inOrder[index];
-                const machine: MachineStates | undefined = transports[transport]?.connection;
-                if (machine === undefined) return attempt(index + 1);
-                return machine.state$.pipe(
+                const state$ = transportState$(transport);
+                if (state$ === undefined) return attempt(index + 1);
+                return state$.pipe(
                     take(1),
                     switchMap((state) => {
                         const provider = SERVING_NODES.includes(state.node) ? providerIn(transport, state, subscriber) : undefined;
@@ -334,10 +344,10 @@ export function ethereumChain(
      * @param whileConnecting Count it re-checking itself as usable.
      */
     const transportUsable$ = (transport: RequestTransport, whileConnecting = false): Observable<boolean> => {
-        const machine: MachineStates | undefined = transports[transport]?.connection;
-        return machine === undefined
+        const state$ = transportState$(transport);
+        return state$ === undefined
             ? of(false)
-            : machine.state$.pipe(
+            : state$.pipe(
                   map(
                       (state) =>
                           SERVING_NODES.includes(state.node) || (whileConnecting && state.node === 'connecting')
@@ -420,26 +430,21 @@ export function ethereumChain(
             warnings$: websocket?.warnings$ ?? NEVER,
             close: () => websocket?.socket.complete(),
         },
-        wallet: {
-            connection: wallet?.connection,
-            /** The wallet's checks, each one shown as it happens. */
-            connectionProbe: wallet?.connectionProbe,
-            /** Each second's count of the requests through the wallet's grants, and the rate after it. */
-            load$: wallet?.load$ ?? NEVER,
-            /** Each second's measurements of the chosen wallet's seat pool. */
-            metrics$: wallet?.metrics$ ?? NEVER,
-            /** The `only` subscriptions the chosen wallet will not carry, as they change. */
-            warnings$: wallet?.warnings$ ?? NEVER,
-            ready$: readyOf<BrowserProvider>(
-                transportName('wallet'),
-                wallet,
-                SERVING_NODES,
-                () => new NoWalletConfiguredError()
-            ),
-            chooseWallet: (uuid: string) => wallet?.chooseWallet(uuid),
-            switchToExpectedChain: () => wallet?.switchToExpectedChain(),
-            close: () => wallet?.close(),
-        },
+        /**
+         * The user's Ethereum wallet, when the app configured one: the wallet machine, with `chooseWallet(uuid)`,
+         * `accountShare`, `connection$` (its connection, with `connectionProbe`, `load$`, `metrics$`, `warnings$` and
+         * `switchToExpectedChain()`) and `stop()`; and `ready$(subscriber)`, its ethers provider while its connection
+         * serves.
+         */
+        wallet:
+            wallet &&
+            Object.assign(wallet.wallet, {
+                ready$: readyOf<BrowserProvider>(
+                    transportName('wallet'),
+                    { state$: walletState$(wallet.wallet), current: wallet.current },
+                    SERVING_NODES
+                ),
+            }),
     };
 
     /** Whether any transport a read of one kind goes through for the support is usable, as it changes. */
@@ -789,25 +794,36 @@ export function solanaChain({ http, websocket, wallet }: SolanaTransports, pollI
             warnings$: websocket?.warnings$,
             close: () => websocket?.socket.complete(),
         },
-        wallet: {
-            connection: wallet?.connection,
-            ready$: readyOf<TransactionSendingSigner>(
-                'solana.wallet',
-                wallet,
-                ['ready'],
-                () => new NoSolanaWalletConfiguredError()
-            ),
-            chooseWallet: (name: string) => wallet?.chooseWallet(name),
-            connect: () => wallet?.connect(),
-            disconnect: () => wallet?.disconnect(),
-            close: () => wallet?.close(),
-        },
+        /**
+         * The user's Solana wallet, when the app configured one: the wallet machine, with `chooseWallet(name)`,
+         * `disconnect()`, `accountShare`, `connection$` (its connection, with `connectionProbe` and `load$`) and
+         * `stop()`; and `ready$(subscriber)`, a sending signer over the shared account while its connection serves.
+         */
+        wallet:
+            wallet &&
+            Object.assign(wallet.wallet, {
+                ready$: readyOf<TransactionSendingSigner>(
+                    'solana.wallet',
+                    { state$: walletState$(wallet.wallet), current: wallet.current },
+                    SERVING_NODES
+                ),
+            }),
     };
+    // The wallet signs and sends while its connection serves (`overwhelmed` still takes sends, at the rate its grants
+    // allow) and it shares an account on the cluster's chain.
     const walletUsable$: Observable<boolean> =
         wallet === undefined
             ? of(false)
-            : wallet.connection.state$.pipe(
-                  map(isNode('ready')),
+            : combineLatest([
+                  walletState$(wallet.wallet).pipe(map((state) => isNode('ready')(state) || isNode('overwhelmed')(state))),
+                  // With no wallet in use there is no account; with one, its account says.
+                  wallet.wallet.state$.pipe(
+                      switchMap((state) =>
+                          isNode('walletInUse')(state) ? state.data.account$.pipe(map((account) => account !== undefined)) : of(false)
+                      )
+                  ),
+              ]).pipe(
+                  map(([serves, accountShared]) => serves && accountShared),
                   distinctUntilChanged()
               );
     solanaInternals.set(chain, { forSolana$, callsUsable$, walletUsable$, websocketServes$, seatedSubscription$, pollIntervalMs });
@@ -1082,19 +1098,20 @@ function openConnections(options: ConnectionsOptions) {
             solanaWebsocketOptions[0].genesisHash,
             trackedPositionOf$(solanaClock$)
         );
-    // The wallet sends on the cluster's Wallet Standard chain; a cluster by genesis hash is the public one it matches, else local.
-    const walletCluster =
-        'cluster' in solanaOptions
-            ? solanaOptions.cluster
-            : Object.entries(PUBLIC_SOLANA_CLUSTERS).find(
-                  ([, { genesisHash }]) => genesisHash === solanaOptions.expectedGenesisHash
-              )?.[0];
+    // The wallet signs and sends on the cluster's chain: its genesis hash, as http's and the websocket's.
     const solanaWalletTransport =
         solanaOptions.wallet &&
-        solanaWallet({
-            chain: `solana:${walletCluster ?? 'localnet'}`,
-            ...(options.walletEvents && { walletEvents: options.walletEvents }),
-        });
+        solanaWallet(
+            {
+                expectedGenesisHash:
+                    'cluster' in solanaOptions
+                        ? PUBLIC_SOLANA_CLUSTERS[solanaOptions.cluster].genesisHash
+                        : solanaOptions.expectedGenesisHash,
+                ...timings,
+                ...(options.walletEvents && { walletEvents: options.walletEvents }),
+            },
+            network
+        );
     const solana = solanaChain(
         {
             http: solanaHttpTransport,
@@ -1121,8 +1138,6 @@ function openConnections(options: ConnectionsOptions) {
             clock$: solanaClock$.asObservable(),
         }),
     };
-    // The account the Ethereum wallet shares, kept on the wallet.
-    const ethereumAccount = options.ethereum.wallet ? createWalletAccountMachine(chains) : undefined;
 
     // Each chain's clock, started into its stream; its factory's refusal is the stream's error. Each start gives back
     // what completes that stream, stopping the clock's sampling with it.
@@ -1155,18 +1170,24 @@ function openConnections(options: ConnectionsOptions) {
         finality$: arrived(ethStateTopic$(noriWs)),
     };
 
-    // Every connection's probe joins the network's, with the fallback loop's.
-    probeMembers$.next(
-        [
-            testEndpointsProbe,
-            ethereumHttpTransport?.connectionProbe,
-            ethereumWs?.connectionProbe,
-            ethereumWalletTransport?.connectionProbe,
-            solanaHttpTransport?.connectionProbe,
-            solanaWs?.connectionProbe,
-            noriWs.connectionProbe,
-        ].filter((probe) => probe !== undefined)
-    );
+    // Every connection's probe joins the network's, with the fallback loop's. A wallet's starts with its connection,
+    // at its first wallet in use, and joins then.
+    const probeMembers = [
+        testEndpointsProbe,
+        ethereumHttpTransport?.connectionProbe,
+        ethereumWs?.connectionProbe,
+        solanaHttpTransport?.connectionProbe,
+        solanaWs?.connectionProbe,
+        noriWs.connectionProbe,
+    ].filter((probe) => probe !== undefined);
+    const walletProbe$ = (probe$: Observable<ConnectionProbeMachine> | undefined): Observable<ConnectionProbeMachine | undefined> =>
+        (probe$ ?? EMPTY).pipe(startWith(undefined));
+    combineLatest([
+        walletProbe$(ethereumWalletTransport?.wallet.connection$.pipe(map(({ connectionProbe }) => connectionProbe))),
+        walletProbe$(solanaWalletTransport?.wallet.connection$.pipe(map(({ connectionProbe }) => connectionProbe))),
+    ])
+        .pipe(map((walletProbes) => [...probeMembers, ...walletProbes.filter((probe) => probe !== undefined)]))
+        .subscribe(probeMembers$);
 
     return {
         network: {
@@ -1174,21 +1195,18 @@ function openConnections(options: ConnectionsOptions) {
             /** The network's checks, each one shown as it happens: the union of every connection's probe and the fallback loop's. */
             connectionProbe: networkConnectionProbe,
         },
-        ethereum: Object.assign(chains.ethereum, {
-            wallet: Object.assign(chains.ethereum.wallet, { account: ethereumAccount }),
-        }),
+        ethereum: chains.ethereum,
         solana: chains.solana,
         nori,
         close: () => {
             completeEthereumClock();
             completeSolanaClock();
-            ethereumAccount?.stop();
             ethereum.http.close();
             ethereum.websocket.close();
-            ethereum.wallet.close();
+            ethereum.wallet?.stop();
             solana.http.close();
             solana.websocket.close();
-            solana.wallet.close();
+            solana.wallet?.stop();
             nori.transitions.close();
             nori.websocket.close();
             network.stop();

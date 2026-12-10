@@ -22,6 +22,7 @@ import {
     type TransactionSigner,
 } from '@solana/kit';
 import { catchError, defer, filter, map, type Observable, of, race, ReplaySubject, switchMap, take, throwError } from 'rxjs';
+import { NoSolanaWalletConfiguredError } from '../../../solana/errors.js';
 import { checkTransportSupport } from '../../../../proofRequest/connectedRead.js';
 import { type ChainConnections } from '../../connections.js';
 import { currentNode$ } from '../../../../utils/machines.js';
@@ -322,7 +323,10 @@ export function createSolanaWalletTransactionMachine(
                 running$.pipe(
                     take(1),
                     switchMap((machine) =>
-                        connections.solana.wallet.ready$(machine).pipe(
+                        (connections.solana.wallet === undefined
+                            ? throwError(() => new NoSolanaWalletConfiguredError())
+                            : connections.solana.wallet.ready$(machine)
+                        ).pipe(
                             take(1),
                             switchMap((signer) => sendSolanaTransaction$(connections.solana, machine, signer, instructions))
                         )

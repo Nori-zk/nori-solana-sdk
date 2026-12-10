@@ -1,6 +1,6 @@
 import { type RunningMachine } from '@yaw-rx/ystate';
 import { FetchRequest, type GetUrlResponse, JsonRpcProvider, Network } from 'ethers';
-import { defer, filter, map, Subject } from 'rxjs';
+import { defer, filter, map } from 'rxjs';
 import {
     type EthereumProvider,
     parseRpcUrl,
@@ -175,7 +175,7 @@ const retryAfterMs = (outcome: RequestResult<unknown>): number | undefined =>
  *   - `providerOf(url, subscriber)`: the ethers provider for one of the URLs, every request of which takes the
  *     subscriber's turn.
  *   - `load$`: each second's count of the requests to the URL, and the rate after it.
- *   - `close()`: moves the machine to `closed`.
+ *   - `close()`: stops the machine.
  */
 export function ethereumHttp(
     options: EthereumHttpOptions,
@@ -183,7 +183,6 @@ export function ethereumHttp(
 ) {
     const { expectedChainId, rpcUrls } = options;
     const { requestTimeoutMs } = resolveHealthCheckTimings(options);
-    const close$ = new Subject<void>();
 
     const connection = httpConnection<JsonRpcProvider>({
         ...options,
@@ -201,7 +200,6 @@ export function ethereumHttp(
         networkCameOnline$: network.state$.pipe(
             filter(isNode('online'))
         ),
-        close$,
     });
 
     return {
@@ -210,7 +208,7 @@ export function ethereumHttp(
         connectionProbe: connection.connectionProbe,
         providerOf: (url: string, subscriber: RunningMachine): EthereumProvider => connection.clientOf(url, subscriber),
         load$: connection.load$,
-        close: () => close$.next(),
+        close: () => connection.stop(),
     } satisfies Transport;
 }
 

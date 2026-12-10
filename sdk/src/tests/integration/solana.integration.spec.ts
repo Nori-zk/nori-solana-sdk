@@ -245,9 +245,11 @@ describe('the Solana value machines, on a local validator', () => {
         registerWallet(walletEvents, owner);
         const connections = await connectTo(WS_URL, walletEvents);
         await landed(connections, await airdrop(owner.address));
-        const wallet = connections.solana.wallet.connection;
+        const wallet = connections.solana.wallet;
         if (wallet === undefined) throw new Error('The connections have a Solana wallet.');
-        await waitForNode(wallet, 'notConnected', WAIT_MS);
+        await waitForNode(await firstValueFrom(wallet.connection$), 'ready', WAIT_MS);
+        const account$ = (await waitForNode(wallet, 'walletInUse', WAIT_MS)).data.account$;
+        expect(await firstValueFrom(account$)).toBeUndefined();
 
         const transfer = createSolanaWalletTransactionMachine(connections, [
             transferInstruction(owner, await freshAddress(), 1_000_000n),
@@ -256,9 +258,8 @@ describe('the Solana value machines, on a local validator', () => {
         const notReady = await waitForNode(transfer, 'notReadyToSend', WAIT_MS);
         expect(notReady.data.waitingOn).toEqual(['solana.wallet']);
 
-        connections.solana.wallet.connect();
-        const ready = await waitForNode(wallet, 'ready', WAIT_MS);
-        expect(ready.data.account).toBe(owner.address);
+        wallet.accountShare.shareAccount();
+        expect(await firstValueFrom(account$.pipe(filter((account) => account !== undefined)))).toBe(owner.address);
         await waitForNode(transfer, 'ready', WAIT_MS);
         transfer.send();
         await waitForNode(transfer, 'sent', WAIT_MS);
@@ -274,11 +275,12 @@ describe('the Solana value machines, on a local validator', () => {
         const owner = await generateKeyPairSigner();
         registerWallet(walletEvents, owner, true);
         const connections = await connectTo(WS_URL, walletEvents);
-        const wallet = connections.solana.wallet.connection;
+        const wallet = connections.solana.wallet;
         if (wallet === undefined) throw new Error('The connections have a Solana wallet.');
-        await waitForNode(wallet, 'notConnected', WAIT_MS);
-        connections.solana.wallet.connect();
-        await waitForNode(wallet, 'ready', WAIT_MS);
+        await waitForNode(await firstValueFrom(wallet.connection$), 'ready', WAIT_MS);
+        const account$ = (await waitForNode(wallet, 'walletInUse', WAIT_MS)).data.account$;
+        wallet.accountShare.shareAccount();
+        await firstValueFrom(account$.pipe(filter((account) => account !== undefined)));
 
         const transfer = createSolanaWalletTransactionMachine(connections, [
             transferInstruction(owner, await freshAddress(), 1_000_000n),

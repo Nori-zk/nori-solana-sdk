@@ -414,12 +414,12 @@ export class ReconnectingWebSocketSubject<T> extends Subject<T> {
     override next(value: T): void {
         this.outgoing.next({ message: value, socket: undefined });
     }
-    /** Errors every subscriber, closes the socket and moves the machine to `closed`. */
+    /** Errors every subscriber, closes the socket and stops the machine. */
     override error(err: unknown): void {
         this.failed.error(err);
         this.close$.next();
     }
-    /** Completes every subscriber, closes the socket and moves the machine to `closed`. */
+    /** Completes every subscriber, closes the socket and stops the machine. */
     override complete(): void {
         this.close$.next();
     }

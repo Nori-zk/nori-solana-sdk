@@ -7,11 +7,7 @@ import { nextCheckEnded$, type ProbeCheckEnded } from './probe/connectionProbeOu
 import { isNode, runOnceOnEntry$ } from '@yaw-rx/ystate/selectors';
 
 /** What the transitions of a graph spreading `connectionReadyOutcomesEdges` react to. */
-export interface ConnectionReadyOutcomesTransitionsOptions<
-    TCarried extends NodeData,
-    TWrongNetwork extends NodeData,
-    TNodes extends ConnectionNodes<TCarried>,
-> {
+export interface ConnectionReadyOutcomesTransitionsOptions<TWrongNetwork extends NodeData, TNodes extends ConnectionNodes> {
     /** The connection's running probe, once it exists. */
     connectionProbe$: Observable<ConnectionProbeMachine>;
     /** The connection's chain. */
@@ -20,8 +16,6 @@ export interface ConnectionReadyOutcomesTransitionsOptions<
     expectedChain: string;
     /** The connection machine's states, from `currentNode$`. */
     state$: Observable<StateUnion<TNodes>>;
-    /** The data every live node carries besides its own, from the node it leaves. */
-    carry: (source: TCarried) => TCarried;
     /** What the graph's `wrongNetwork` carries besides what was found (the wallet's `lastSwitchError`). */
     wrongNetworkData?: TWrongNetwork;
 }
@@ -36,7 +30,7 @@ export interface ConnectionReadyOutcomesTransitionsOptions<
  * @param state$ The connection machine's states.
  * @returns The state each such check ends in.
  */
-export function probeCheckWhileReady$<TCarried extends NodeData, TNodes extends ConnectionNodes<TCarried>>(
+export function probeCheckWhileReady$<TNodes extends ConnectionNodes>(
     connectionProbe$: Observable<ConnectionProbeMachine>,
     state$: Observable<StateUnion<TNodes>>
 ): Observable<ProbeCheckEnded> {
@@ -50,19 +44,16 @@ export function probeCheckWhileReady$<TCarried extends NodeData, TNodes extends 
  *   with why.
  * - The connection's chain changing to another chain while `ready` is `switchedToWrongNetwork`.
  *
- * Each carries the data every live node carries (`carry`); `wrongNetwork` also what the graph's `wrongNetwork`
- * carries besides (`wrongNetworkData`). Spread into the graph's `implement`, next to `connectionTransitions`.
+ * `wrongNetwork` also carries what the graph's `wrongNetwork` carries besides (`wrongNetworkData`). Spread into the
+ * graph's `implement`, next to `connectionTransitions`.
  *
- * @param options The connection's probe, its chain, its states, what every live node carries, and what
- *   `wrongNetwork` carries besides.
+ * @param options The connection's probe, its chain, its states, and what `wrongNetwork` carries besides.
  * @returns The transitions, by name.
  */
-export function connectionReadyOutcomesTransitions<
-    TCarried extends NodeData,
-    TWrongNetwork extends NodeData,
-    TNodes extends ConnectionNodes<TCarried>,
->(options: ConnectionReadyOutcomesTransitionsOptions<TCarried, TWrongNetwork, TNodes>) {
-    const { carry, expectedChain, wrongNetworkData } = options;
+export function connectionReadyOutcomesTransitions<TWrongNetwork extends NodeData, TNodes extends ConnectionNodes>(
+    options: ConnectionReadyOutcomesTransitionsOptions<TWrongNetwork, TNodes>
+) {
+    const { expectedChain, wrongNetworkData } = options;
     const probeCheck$ = probeCheckWhileReady$(options.connectionProbe$, options.state$);
     return {
         backgroundCheckPassed: {
@@ -71,8 +62,8 @@ export function connectionReadyOutcomesTransitions<
             next: (
                 { data }: Extract<ProbeCheckEnded, { node: 'connected' }>,
                 _dest: unknown,
-                source: ConnectionNodes<TCarried>['ready']
-            ) => ({ ...carry(source), url: source.url, checkedAt: data.checkedAt }),
+                source: ConnectionNodes['ready']
+            ) => ({ url: source.url, checkedAt: data.checkedAt }),
         },
         backgroundCheckFoundOtherNetwork: {
             $: () =>
@@ -80,11 +71,13 @@ export function connectionReadyOutcomesTransitions<
                     filter((on) => onOtherChain(on, expectedChain)),
                     map((on) => ({ url: on.url, found: 'chain' in on ? on.chain : '', expected: expectedChain }))
                 ),
-            next: (
-                { url, found, expected }: { url: string; found: string; expected: string },
-                _dest: unknown,
-                source: ConnectionNodes<TCarried>['ready']
-            ) => ({ ...carry(source), ...wrongNetworkData, url, found, expected, failedChecks: 1 }),
+            next: ({ url, found, expected }: { url: string; found: string; expected: string }) => ({
+                ...wrongNetworkData,
+                url,
+                found,
+                expected,
+                failedChecks: 1,
+            }),
         },
         backgroundCheckFailed: {
             $: () =>
@@ -92,8 +85,8 @@ export function connectionReadyOutcomesTransitions<
             next: (
                 { data }: Extract<ProbeCheckEnded, { node: 'disconnected' }>,
                 _dest: unknown,
-                source: ConnectionNodes<TCarried>['ready']
-            ) => ({ ...carry(source), url: source.url, failedChecks: 1, error: data.reason }),
+                source: ConnectionNodes['ready']
+            ) => ({ url: source.url, failedChecks: 1, error: data.reason }),
         },
     };
 }

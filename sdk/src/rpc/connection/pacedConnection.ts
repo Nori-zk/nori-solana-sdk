@@ -13,8 +13,7 @@ import { type NodeData } from '@yaw-rx/ystate';
  *   across the machines sending them.
  * - Each change of the limit is a move to itself (`rateChanged`).
  * - Once the grants lift the limit, it goes back to `ready` (`relieved`).
- * - As from `ready`, a failed read checks again, going offline pauses it,
- *   and closing ends it.
+ * - As from `ready`, a failed read checks again, and going offline pauses it.
  *
  * @param serving The data `ready` carries, which `overwhelmed` carries too.
  * @returns The node and edges.
@@ -33,6 +32,5 @@ export const pacedOf = <TServing extends NodeData>(serving: TServing) => ({
         relieved: { from: 'overwhelmed', to: 'ready', on: 'relieved.next' },
         recheckStartedWhileOverwhelmed: { from: 'overwhelmed', to: 'connecting', on: 'readFailed.next' },
         wentOfflineWhileOverwhelmed: { from: 'overwhelmed', to: 'offline', on: 'networkWentOffline.next' },
-        closedWhileOverwhelmed: { from: 'overwhelmed', to: 'closed', on: 'close.next' },
     } as const,
 });

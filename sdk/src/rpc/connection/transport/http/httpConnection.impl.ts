@@ -44,8 +44,6 @@ export interface HttpConnectionEnvironment<TClient> extends HealthCheckTimings {
     chain$: ConnectionChain;
     /** The transport's clients over the connection's grants, which every request to the endpoint goes through. */
     granted: GrantedClients<TClient>;
-    /** The owner is closing the connection. */
-    close$: Observable<unknown>;
     /** The running machine's states, from `currentNode$`. */
     connection$: Observable<HttpConnectionState>;
 }
@@ -53,10 +51,10 @@ export interface HttpConnectionEnvironment<TClient> extends HealthCheckTimings {
 /**
  * Implements the HTTP connection graph over its environment: `connecting` decided by its probe and its chain,
  * moving on to the next URL after each failed check, its probe and its chain while ready, retries with backoff
- * while waiting to retry or on the wrong network, going offline and back, read failures and closing.
+ * while waiting to retry or on the wrong network, going offline and back, and read failures.
  *
  * @param environment The URLs, the expected chain, the probe and the chain, the clients over the grants, the
- *   network and close signals, the machine's own states and the timings.
+ *   network's signals, the machine's own states and the timings.
  * @returns The implemented YState machine; `.close().start('connecting')` runs it.
  */
 export function createHttpConnectionMachine<TClient>(environment: HttpConnectionEnvironment<TClient>) {
@@ -103,9 +101,8 @@ export function createHttpConnectionMachine<TClient>(environment: HttpConnection
             chain$,
             expectedChain,
             state$: environment.connection$,
-            carry: () => ({}),
         }),
-        ...wrongNetworkTransitions({ chainChecked$, expectedChain, carry: () => ({}) }),
+        ...wrongNetworkTransitions({ chainChecked$, expectedChain }),
         ...connectionTransitions({
             probeChecked$,
             chainChecked$,
@@ -116,10 +113,8 @@ export function createHttpConnectionMachine<TClient>(environment: HttpConnection
             ),
             networkWentOffline$: environment.networkWentOffline$,
             networkCameOnline$: environment.networkCameOnline$,
-            close$: environment.close$,
             state$: environment.connection$,
             timings,
-            carry: () => ({}),
         }),
         recheckDue: {
             $: () =>

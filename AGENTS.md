@@ -385,12 +385,15 @@ jk89 was sad the agents ignored his abstraction and worked around it
   graph.
 - A shape several graphs share is written once and spread:
   `readThroughConnectionsOf(data)` (a value read and kept current),
-  `connectionOf(carried)` (every connection: http, the wallet, the
-  websockets), `wrongNetworkOf` (a connection whose check can find another
+  `connectionOf()` (every connection: http, the websockets and each
+  wallet's), `wrongNetworkOf` (a connection whose check can find another
   network), `backgroundCheckedEdges` (a check every interval while ready:
-  http and the wallet), `pacedOf` (`overwhelmed`: a connection whose
-  requests go through grants), `ChainChangesGraph` (Ethereum's and Solana's
-  changes, both started by `startChainChangesMachine`). Their transitions are
+  http and the wallets), `pacedOf` (`overwhelmed`: a connection whose
+  requests go through grants), `walletOf(noWallet)` (each wallet, Ethereum's
+  and Solana's: which wallets the browser offers and which one is in use),
+  `WalletAccountShareGraph` (asking the wallet in use to share an account,
+  both chains), `ChainChangesGraph` (Ethereum's and Solana's changes, both
+  started by `startChainChangesMachine`). Their transitions are
   written once too (`readThroughConnectionsTransitions`,
   `connectionTransitions`, `wrongNetworkTransitions`,
   `backgroundCheckedTransitions`, `pacedTransitions`). One run per entry into
@@ -400,6 +403,27 @@ jk89 was sad the agents ignored his abstraction and worked around it
   Nori's websocket cannot be asked which network it serves, so its graph
   does not spread `wrongNetworkOf`; when one consumer needs only part of a
   shape, split the shape rather than carry the rest.
+- A wallet is three machines, the same on both chains, each its own domain:
+  the wallet (`walletOf`: which wallets the browser offers and which one is
+  in use, with the account it shares as `walletInUse.account$`), asking it
+  to share an account (`WalletAccountShareGraph`: the prompt the user
+  answers in the wallet), and its connection (`connectionOf`: whether
+  requests can run through it). The wallet machine owns the other two. The
+  connection starts with its probe at the first wallet in use and connects
+  again on each swap; the wallet's `stop()` stops the connection and the
+  account share first, as they follow its states, then itself, as
+  `transactionOf` stops its receipt. No machine copies another's data into
+  its nodes: the connection reads the wallet in use from the wallet
+  machine. What differs between the chains is only how each one builds its
+  streams: Ethereum's account from `eth_accounts` and `accountsChanged`,
+  Solana's from the Wallet Standard's `accounts` and `standard:events`. A
+  wallet's chain is its connection's chain question, through `walletChain`:
+  Ethereum asks `eth_chainId`, and Solana checks that the wallet lists the
+  cluster's chain, whose genesis hash the config maps give. The chain's
+  object hands out the wallet machine itself (`ethereum.wallet`,
+  `solana.wallet`), with each control on the machine whose edge it fires:
+  `chooseWallet` on the wallet, `shareAccount` on `accountShare`,
+  `switchToExpectedChain` on the connection.
 - Every request to an endpoint takes a turn from its connection's grants:
   reads, refreshes, retries, polls, subscriptions, sends and health checks.
   The only way to a transport's client is `clientOf(url, machine)` (or the
@@ -458,6 +482,10 @@ jk89 was sad the agents ignored his abstraction and worked around it
   a failure is a state.
 - Finding a shortcut means searching the whole codebase for the same
   pattern and fixing every instance.
+
+## How a machine's API is built
+
+A factory (`createXMachine`, or a transport's own) builds a machine and returns the running machine itself, extended with `Object.assign`: its controls, the streams it hands out, and the machines it owns. A control is a `Subject` that feeds the `$` of the edge it fires. The caller pushes into it, either directly or through a method that does it for them (`chooseWallet(uuid)` pushes into `chooseWallet$`), so a caller asks and the graph decides whether anything happens. Each control sits on the machine whose edge it fires. A machine that starts other machines owns them. It keeps ystate's own `stop` and replaces it on the machine with one that stops what it owns, and anything it owns that follows its states stops before it does. A machine started later, when the owner reaches some node, is handed out through a `ReplaySubject` and stopped through that same subject. A machine's own running instance goes through a `ReplaySubject` too (`started$`), because its `$` is written before it starts. Things that live and die together are made together: a connection's probe is created and started beside its connection. Before building a machine, find these patterns in the existing factories (`transactionOf`, the deposit, the HTTP connection) and follow them.
 
 ## Types
 

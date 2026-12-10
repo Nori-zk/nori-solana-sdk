@@ -6,11 +6,13 @@ import {
     distinctUntilChanged,
     filter,
     map,
+    merge,
     type Observable,
     of,
     skip,
     switchMap,
     take,
+    takeUntil,
     throwError,
 } from 'rxjs';
 import { type EthereumProvider } from '@nori-zk/ethereum-solana-bridge/iso-provider';
@@ -261,12 +263,34 @@ export function unusableRpcConnections$(
 }
 
 /**
+ * The probe of one Ethereum transport, once it exists: http's and the
+ * websocket's from the start, the wallet's once its connection starts with
+ * it, at the first wallet in use. Before that, and for a transport the app
+ * did not configure, there is none.
+ *
+ * @param connections The two chains.
+ * @param transport The Ethereum transport.
+ * @returns Its probe, or `undefined` while there is none.
+ */
+function ethereumProbe$(connections: ChainConnections, transport: RequestTransport): Observable<ConnectionProbeMachine | undefined> {
+    if (transport !== 'wallet') return of(connections.ethereum[transport].connectionProbe);
+    const { wallet } = connections.ethereum;
+    return wallet === undefined
+        ? of(undefined)
+        : merge(
+              of(undefined).pipe(takeUntil(wallet.connection$)),
+              wallet.connection$.pipe(map((connection) => connection.connectionProbe))
+          );
+}
+
+/**
  * Whether one RPC dependency is unavailable, from its probe, as it changes:
  * Ethereum when the probe of every Ethereum transport configured has found
  * its connection disconnected, Solana when its http's probe has, one
- * Ethereum transport when its own probe has. The Solana wallet only signs
- * and has no probe (spec 9.2), so it is unavailable while its machine is not
- * `ready`.
+ * Ethereum transport when its own probe has. A transport with no probe, as
+ * the wallet before its connection starts, is unavailable. The Solana wallet
+ * only signs and has no probe (spec 9.2), so it is unavailable while its
+ * machine is not `ready`.
  *
  * @param connections The two chains.
  * @param need The RPC dependency.
@@ -276,18 +300,18 @@ function dependencyUnavailable$(connections: ChainConnections, need: RpcConnecti
     if (need === 'solana') return foundDisconnected$(connections.solana.http.connectionProbe);
     if (need === 'solana.wallet') return solanaWalletUsable$(connections.solana).pipe(map((usable) => !usable));
     if (need === 'ethereum') {
-        const { http, websocket, wallet } = connections.ethereum;
-        const probes = [http.connectionProbe, websocket.connectionProbe, wallet.connectionProbe].filter(
-            (probe) => probe !== undefined
-        );
-        return probes.length === 0
+        const { provided } = connections.ethereum.configuredTransports;
+        const configured = (['http', 'websocket', 'wallet'] as const).filter((transport) => provided[transport]);
+        return configured.length === 0
             ? of(true)
-            : combineLatest(probes.map(foundDisconnected$)).pipe(
+            : combineLatest(
+                  configured.map((transport) => ethereumProbe$(connections, transport).pipe(switchMap(foundDisconnected$)))
+              ).pipe(
                   map((disconnected) => disconnected.every(Boolean)),
                   distinctUntilChanged()
               );
     }
-    return foundDisconnected$(connections.ethereum[transportOf(need)].connectionProbe);
+    return ethereumProbe$(connections, transportOf(need)).pipe(switchMap(foundDisconnected$));
 }
 
 /**
@@ -355,20 +379,20 @@ export function waitingOnChanged$(
 }
 
 /**
- * The probe of a transport, by its name.
+ * The probe of a transport, by its name, once it exists.
  *
  * @param connections The two chains.
  * @param transport The transport's name.
- * @returns Its probe, or `undefined` when it is not configured.
+ * @returns Its probe, or `undefined` while there is none.
  */
-function probeOf(
+function transportProbe$(
     connections: ChainConnections,
     { transport }: TransportState
-): ConnectionProbeMachine | undefined {
-    if (transport === 'solana.http') return connections.solana.http.connectionProbe;
+): Observable<ConnectionProbeMachine | undefined> {
+    if (transport === 'solana.http') return of(connections.solana.http.connectionProbe);
     const [chainName, kind] = transport.split('.') as [string, RequestTransport];
-    if (chainName !== 'ethereum') return undefined;
-    return connections.ethereum[kind].connectionProbe;
+    if (chainName !== 'ethereum') return of(undefined);
+    return ethereumProbe$(connections, kind);
 }
 
 /**
@@ -402,10 +426,13 @@ export function notReadyAfterRecheck$(
 ): Observable<RpcConnection[]> {
     const checks = error.notReady
         .filter(gotNoResponse)
-        .map((tried) => probeOf(connections, tried))
-        .filter((probe) => probe !== undefined)
-        // A probe that stopped ends its check without an outcome: its connection closed.
-        .map((probe) => probe.checkNow().pipe(defaultIfEmpty(undefined)));
+        .map((tried) =>
+            transportProbe$(connections, tried).pipe(
+                take(1),
+                // A probe that stopped ends its check without an outcome: its connection was stopped.
+                switchMap((probe) => (probe === undefined ? of(undefined) : probe.checkNow().pipe(defaultIfEmpty(undefined))))
+            )
+        );
     return combineLatest(checks).pipe(
         defaultIfEmpty([]),
         take(1),

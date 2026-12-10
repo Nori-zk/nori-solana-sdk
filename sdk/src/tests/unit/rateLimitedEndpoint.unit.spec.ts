@@ -162,7 +162,7 @@ describe('Solana http (kit) against an endpoint that rate-limits', () => {
             {
                 http,
                 websocket: {
-                    connection: { state$: new BehaviorSubject({ node: 'closed', data: {} }) },
+                    connection: { state$: new BehaviorSubject({ node: 'offline', data: {} }) },
                     socket: {},
                     clientOf: () => ({}),
                     load$: NEVER,

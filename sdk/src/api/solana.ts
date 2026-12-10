@@ -31,7 +31,13 @@ export { proofQueueBatchAddress$, stateAddress$ } from '../rpc/solana/programAdd
 export { solanaRpcRead$ } from '../rpc/solana/solanaRpcRead.js';
 export { SolanaRpcTransportError } from '../rpc/solana/errors.js';
 
+// The Solana wallet: `solana.wallet`, whose `walletInUse` holds the account it shares (`account$`).
 export { SolanaWalletGraph, type SolanaWalletInfo, type SolanaWalletState } from '../rpc/solana/transport/wallet/solanaWallet.js';
+// Whether the Solana wallet in use can sign and send on the cluster's chain: `solana.wallet.connection$`.
+export {
+    SolanaWalletConnectionGraph,
+    type SolanaWalletConnectionState,
+} from '../rpc/solana/transport/wallet/solanaWalletConnection.js';
 export { NoSolanaWalletConfiguredError } from '../rpc/solana/errors.js';
 
 // The programs' custom error names, for naming a refusal or a revert.

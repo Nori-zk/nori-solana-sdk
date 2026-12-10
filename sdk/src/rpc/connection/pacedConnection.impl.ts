@@ -1,4 +1,4 @@
-import { type NodeData, type ResolveNodeData, type SourceNodeData, type StateUnion } from '@yaw-rx/ystate';
+import { type ResolveNodeData, type SourceNodeData, type StateUnion } from '@yaw-rx/ystate';
 import { filter, type Observable, switchMap, take } from 'rxjs';
 import { type ConnectionNodes } from './connection.impl.js';
 import { type pacedOf } from './pacedConnection.js';
@@ -23,12 +23,12 @@ export const probeFailedWhileOverwhelmed$ = (
     runOnceOnEntry$(state$, 'overwhelmed', () => nextCheckEnded$(probe)).pipe(filter(isNode('disconnected')));
 
 /** The nodes a graph spreading `pacedOf` serves in: `ready`, carrying `TServing`, and `overwhelmed`. */
-type PacedNodes<TServing extends ConnectionNodes<NodeData>['ready']> = { ready: TServing } & ReturnType<
+type PacedNodes<TServing extends ConnectionNodes['ready']> = { ready: TServing } & ReturnType<
     typeof pacedOf<TServing>
 >['nodes'];
 
 /** What the transitions of a graph spreading `pacedOf` react to. */
-export interface PacedTransitionsOptions<TServing extends ConnectionNodes<NodeData>['ready']> {
+export interface PacedTransitionsOptions<TServing extends ConnectionNodes['ready']> {
     /** The connection's clients over its grants, whose count and rate it follows. */
     granted: GrantedClients<unknown>;
     /** The machine's states, from `currentNode$`. */
@@ -42,13 +42,13 @@ export interface PacedTransitionsOptions<TServing extends ConnectionNodes<NodeDa
  * endpoint the connection serves limiting the rate, changing the limit,
  * and lifting it. Each carries the serving node's data (`TServing`, what
  * `ready` carries) as it is. Spread into the graph's `implement` next to
- * `connectionTransitions`, whose failed read, going offline and closing
+ * `connectionTransitions`, whose failed read and going offline
  * serve `overwhelmed`'s edges too.
  *
  * @param options The grants, the machine's states, and which endpoint a node serves.
  * @returns The transitions, by name.
  */
-export function pacedTransitions<TServing extends ConnectionNodes<NodeData>['ready']>(options: PacedTransitionsOptions<TServing>) {
+export function pacedTransitions<TServing extends ConnectionNodes['ready']>(options: PacedTransitionsOptions<TServing>) {
     const { granted, state$ } = options;
     type Nodes = PacedNodes<TServing>;
     const endpointOf = options.endpointOf ?? ((serving: ResolveNodeData<Nodes, 'ready' | 'overwhelmed'>) => serving.url);

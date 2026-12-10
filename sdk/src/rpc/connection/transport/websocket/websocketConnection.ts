@@ -1,8 +1,8 @@
 import { define, type StateUnion } from '@yaw-rx/ystate';
 import { connectionOf, wrongNetworkOf } from '../../connection.js';
 
-const { nodes, edges } = connectionOf({});
-const wrongNetwork = wrongNetworkOf({});
+const { nodes, edges } = connectionOf();
+const wrongNetwork = wrongNetworkOf();
 
 /** The node a websocket has besides `connectionOf`'s: it stopped trying. */
 const socketNodes = { gaveUp: { error: '' } };
@@ -14,7 +14,6 @@ const socketEdges = {
     attemptsRanOut: { from: 'connecting', to: 'gaveUp', on: 'attemptsRanOut.next' },
     retryRequested: { from: 'gaveUp', to: 'connecting', on: 'retry.next' },
     wentOfflineAfterGivingUp: { from: 'gaveUp', to: 'offline', on: 'networkWentOffline.next' },
-    closedAfterGivingUp: { from: 'gaveUp', to: 'closed', on: 'close.next' },
 } as const;
 
 /**
@@ -31,7 +30,7 @@ const socketEdges = {
  *   subscriptions (`reconnectedWithFewerSubscriptions`).
  * - Back to `ready` once the pool says it no longer is (`relieved`).
  * - As from `ready`, a failed read checks again, going offline pauses it,
- *   closing ends it, and the socket dropping waits to retry.
+ *   and the socket dropping waits to retry.
  */
 const overwhelmed = {
     nodes: { overwhelmed: { ...nodes.ready } },
@@ -45,7 +44,6 @@ const overwhelmed = {
         relieved: { from: 'overwhelmed', to: 'ready', on: 'relieved.next' },
         recheckStartedWhileOverwhelmed: { from: 'overwhelmed', to: 'connecting', on: 'readFailed.next' },
         wentOfflineWhileOverwhelmed: { from: 'overwhelmed', to: 'offline', on: 'networkWentOffline.next' },
-        closedWhileOverwhelmed: { from: 'overwhelmed', to: 'closed', on: 'close.next' },
         droppedWhileOverwhelmed: { from: 'overwhelmed', to: 'waitingToRetry', on: 'dropped.next' },
     } as const,
 };

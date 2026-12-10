@@ -1,5 +1,6 @@
-import { type RunningMachineSet } from '@yaw-rx/ystate';
-import { runOnceOnEntry$ } from '@yaw-rx/ystate/selectors';
+import { type ResolveNodeData, type RunningMachine, type RunningMachineSet } from '@yaw-rx/ystate';
+import { untilStopped } from '@yaw-rx/ystate/operators';
+import { isNode, runOnceOnEntry$ } from '@yaw-rx/ystate/selectors';
 import { address, getTransactionEncoder, signatureBytes, type TransactionSendingSigner } from '@solana/kit';
 import {
     catchError,
@@ -9,22 +10,41 @@ import {
     filter,
     map,
     merge,
+    NEVER,
     Observable,
     of,
     ReplaySubject,
+    pairwise,
     share,
     Subject,
     Subscription,
     switchMap,
     take,
+    takeUntil,
+    tap,
+    throwError,
     timer,
+    withLatestFrom,
 } from 'rxjs';
-import { messageOf } from '../../../../utils/messageOf.js';
+import { SOLANA_NETWORKS } from '../../../../chains/solana.const.js';
 import { currentNode$ } from '../../../../utils/machines.js';
-import { type RequestResult } from '../../../connection/transport/http/grants.js';
-import { requestErrorCode, USER_REJECTED_REQUEST } from '../../../eth/eip1193.js';
+import { type ChainOn, onChain, onOtherChain } from '../../../connection/chain/chain.js';
+import { walletChain } from '../../../connection/chain/wallet.js';
+import { SERVING_NODES } from '../../../connection/connection.js';
+import { connectingChecks, connectionTransitions, wrongNetworkTransitions } from '../../../connection/connection.impl.js';
+import { connectionReadyOutcomesTransitions } from '../../../connection/connectionReadyOutcomes.impl.js';
+import { type HealthCheckTimings, resolveHealthCheckTimings } from '../../../connection/healthCheckTimings.js';
+import { type NetworkMachine } from '../../../connection/network.impl.js';
+import { pacedTransitions, probeFailedWhileOverwhelmed$ } from '../../../connection/pacedConnection.impl.js';
+import { type ConnectionProbeMachine } from '../../../connection/probe/connectionProbe.impl.js';
+import { transportFailureCheckStarted$ } from '../../../connection/probe/connectionProbeOutcomes.js';
+import { createSolanaWalletConnectionProbeMachine } from '../../../connection/probe/probes/transports/solanaWalletProbe.impl.js';
+import { grantedClients, type GrantedSend, type RequestResult, TOO_MANY_REQUESTS } from '../../../connection/transport/http/grants.js';
+import { createWalletAccountShareMachine } from '../../../connection/transport/wallet/walletAccountShare.impl.js';
+import { requestErrorCode } from '../../../eth/eip1193.js';
 import { browserWindow } from '../../../eth/transport/wallet/ethereumWallet.impl.js';
 import { SolanaWalletGraph, type SolanaWalletInfo } from './solanaWallet.js';
+import { SolanaWalletConnectionGraph } from './solanaWalletConnection.js';
 
 /** An account a wallet shares (Wallet Standard `WalletAccount`). */
 export interface StandardWalletAccount {
@@ -65,11 +85,12 @@ interface EventsFeature {
     on(event: 'change', listener: (properties: WalletChange) => void): () => void;
 }
 
+/** One transaction a wallet is asked to sign and send: the account that signs, the chain, and the transaction. */
+type SignAndSendInput = { account: StandardWalletAccount; chain: string; transaction: Uint8Array };
+
 /** `solana:signAndSendTransaction`: signs each transaction with an account and sends it on a chain. */
 interface SignAndSendFeature {
-    signAndSendTransaction(
-        ...inputs: { account: StandardWalletAccount; chain: string; transaction: Uint8Array }[]
-    ): Promise<readonly { signature: Uint8Array }[]>;
+    signAndSendTransaction(...inputs: SignAndSendInput[]): Promise<readonly { signature: Uint8Array }[]>;
 }
 
 /** Whether a value is an object whose fields can be read. */
@@ -112,6 +133,14 @@ const isSignAndSendFeature = (feature: unknown): feature is SignAndSendFeature =
     isRecord(feature) && typeof feature.signAndSendTransaction === 'function';
 
 /**
+ * Whether the wallet in use is another wallet than the one before it.
+ *
+ * @param wallets The wallet in use before, and now.
+ * @returns `true` when it is another wallet.
+ */
+const isAnotherWallet = ([previous, next]: [StandardWallet, StandardWallet]): boolean => previous.name !== next.name;
+
+/**
  * Wallets registering themselves on `walletEvents` (Wallet Standard): each
  * one already loaded, answering `wallet-standard:app-ready`, and each one
  * loading later, through `wallet-standard:register-wallet`.
@@ -149,9 +178,46 @@ const walletChange$ = (wallet: StandardWallet): Observable<WalletChange> => {
         : EMPTY;
 };
 
-export interface SolanaWalletOptions {
-    /** The Wallet Standard chain the wallet sends on, e.g. `solana:devnet`. */
-    chain: string;
+/**
+ * A wallet's `solana:signAndSendTransaction` whose every call goes through the grants (`send$`): the wallet signs
+ * and sends each transaction on the subscriber's turn.
+ *
+ * @param feature The wallet's feature.
+ * @param send$ Sends a request on its subscriber's turn.
+ * @returns The feature, its calls on the subscriber's turns.
+ */
+const grantedSignAndSend = (feature: SignAndSendFeature, send$: GrantedSend): SignAndSendFeature => ({
+    signAndSendTransaction: (...inputs) =>
+        new Promise((resolve, reject) => {
+            send$(() => defer(() => feature.signAndSendTransaction(...inputs))).subscribe({ next: resolve, error: reject });
+        }),
+});
+
+/**
+ * Whether the wallet turned a sign and send away for too many requests: its error carries the HTTP status the
+ * wallet's RPC answered with, 429.
+ *
+ * @param result How the sign and send came back.
+ * @returns `true` when it was turned away.
+ */
+// CHECKME: no standard says how a Solana wallet reports too many requests; code 429 is a guess, to be checked
+// against real wallets (Phantom, Solflare, Backpack).
+const turnedAway = (result: RequestResult<unknown>): boolean =>
+    'failed' in result && requestErrorCode(result.failed) === TOO_MANY_REQUESTS;
+
+/**
+ * Whether the wallet answered a sign and send: with signatures, or with an error carrying a code (the user saying
+ * no included). A failure with no code is no answer.
+ *
+ * @param result How the sign and send came back.
+ * @returns `true` when the wallet answered.
+ */
+const walletAnswered = (result: RequestResult<unknown>): boolean =>
+    'answered' in result || requestErrorCode(result.failed) !== undefined;
+
+export interface SolanaWalletOptions extends HealthCheckTimings {
+    /** The cluster's genesis hash: the chain the wallet signs and sends on. */
+    expectedGenesisHash: string;
     /** How long to wait for wallets to register themselves, in ms (default: 500). */
     walletSearchMs?: number;
     /**
@@ -161,259 +227,437 @@ export interface SolanaWalletOptions {
     walletEvents?: EventTarget;
 }
 
-/** What one entry into `connecting` found: the wallet as it registered, and the accounts it shares without asking. */
-type ConnectingResult = { standard: StandardWallet | undefined; accounts: readonly StandardWalletAccount[] };
-
-/** How one request to connect came back: the accounts the wallet shares, or what it failed with. */
-type ConnectResult = RequestResult<readonly StandardWalletAccount[]>;
-
 /**
- * Opens the user's Solana wallet and runs its machine: finds the user's
- * wallets, settles which one signs, checks that it serves the chain and can
- * sign and send, and follows the account the user shares with the app. A
- * signer over the wallet's account is made on each entry into `ready`.
+ * Opens the user's Solana wallet. The wallet machine (`SolanaWalletGraph`) finds the user's wallets and settles
+ * which one the app uses, with the account it shares on the cluster's chain, and owns the two machines that need a
+ * wallet in use:
  *
- * @param options The chain, how long to search for wallets, and where they register.
+ * - its connection (`SolanaWalletConnectionGraph`), started with its probe once the wallet machine first has a
+ *   wallet in use: it follows whether that wallet lists the cluster's chain and can sign and send, and connects
+ *   again on each swap;
+ * - asking the wallet in use to share an account (`WalletAccountShareGraph`), with `standard:connect`.
+ *
+ * Every sign and send through the wallet takes a turn from its grants (`grantedClients`), kept per wallet. The
+ * cluster's chain is its genesis hash: a Wallet Standard chain is the genesis hash `SOLANA_NETWORKS` gives it, and
+ * `solana:localnet` is the expected genesis hash when that is no public cluster's.
+ *
+ * @param options The cluster's genesis hash, how long to search for wallets, where they register, and timings.
+ * @param network The running network machine the connection follows.
  * @returns
- *   - `connection`: the running wallet machine.
- *   - `current()`: a sending signer over the shared account, while `ready`.
- *   - `chooseWallet(name)`: picks one of several wallets, while choosing.
- *   - `connect()`: asks the user to share an account, while not connected or after a decline.
- *   - `disconnect()`: stops sharing the account, while ready.
- *   - `close()`: moves the machine to `closed`.
+ *   - `wallet`: the running wallet machine, with:
+ *     - `chooseWallet(name)`: picks one of several wallets while choosing, or swaps to another while one is in use;
+ *     - `disconnect()`: asks the wallet in use to stop sharing its accounts (`standard:disconnect`);
+ *     - `accountShare`: the running machine asking the wallet in use to share an account, with `shareAccount()`;
+ *     - `connection$`: the running connection machine, once the wallet machine first has a wallet in use, with its
+ *       `connectionProbe` and its grants' `load$`;
+ *     - `stop()`: stops it, the account share, the connection and its probe, and closes the grants.
+ *   - `current(subscriber)`: a sending signer over the shared account, its sends on the subscriber's turns, while the
+ *     connection serves.
  */
-export function solanaWallet(options: SolanaWalletOptions) {
-    const { chain, walletSearchMs = 500, walletEvents = browserWindow() } = options;
-    const chooseWallet$ = new Subject<string>();
-    const connect$ = new Subject<void>();
-    const disconnect$ = new Subject<void>();
-    const close$ = new Subject<void>();
-    const started$ = new ReplaySubject<RunningMachineSet<typeof SolanaWalletGraph.nodes, typeof SolanaWalletGraph.edges>>(1);
-    const state$ = currentNode$(started$);
+export function solanaWallet(options: SolanaWalletOptions, network: NetworkMachine) {
+    const { expectedGenesisHash, walletSearchMs = 500, walletEvents = browserWindow() } = options;
+    const timings = resolveHealthCheckTimings(options);
 
-    // Every wallet that has registered itself, by name, and each one as it does.
+    const chooseWallet$ = new Subject<string>();
+    const connectionProbe$ = new ReplaySubject<ConnectionProbeMachine>(1);
+    const walletStarted$ = new ReplaySubject<RunningMachineSet<typeof SolanaWalletGraph.nodes, typeof SolanaWalletGraph.edges>>(1);
+    const walletState$ = currentNode$(walletStarted$);
+    // The running connection machine, for its own states, and as the wallet hands it out.
+    const runningConnection$ = new ReplaySubject<
+        RunningMachineSet<typeof SolanaWalletConnectionGraph.nodes, typeof SolanaWalletConnectionGraph.edges>
+    >(1);
+    const state$ = currentNode$(runningConnection$);
+    // The wallet machine stopping, which ends every stream its nodes hand out.
+    const walletStopped$ = walletStarted$.pipe(
+        switchMap((walletMachine) => walletMachine.status$),
+        filter((status) => status !== 'running')
+    );
+
+    // Every wallet that has registered itself, by name, each one as it does, and all of them as the list grows.
     const wallets = new Map<string, StandardWallet>();
     const registered$ = new Subject<StandardWallet>();
+    const infoOf = ({ name, icon }: StandardWallet): SolanaWalletInfo => ({ name, icon });
+    const walletList$ = new ReplaySubject<SolanaWalletInfo[]>(1);
+    walletList$.next([]);
     const subscriptions = new Subscription();
     subscriptions.add(
         (walletEvents ? registeredWallet$(walletEvents) : EMPTY).subscribe((wallet) => {
             if (wallets.has(wallet.name)) return;
             wallets.set(wallet.name, wallet);
+            walletList$.next([...wallets.values()].map(infoOf));
             registered$.next(wallet);
         })
     );
-    const infoOf = ({ name, icon }: StandardWallet): SolanaWalletInfo => ({ name, icon });
-
-    // The chosen wallet, from the wallet the machine carries.
-    const chosen$ = state$.pipe(
-        map(({ data }) => ('wallet' in data ? data.wallet.name : undefined)),
-        filter((name) => name !== undefined),
-        distinctUntilChanged(),
-        map((name) => wallets.get(name)),
-        filter((wallet) => wallet !== undefined),
-        share({ connector: () => new ReplaySubject(1), resetOnRefCountZero: false })
-    );
-    // The chosen wallet's changes, shared by the edges that follow them.
-    const change$ = chosen$.pipe(switchMap(walletChange$), share());
-    // An account serving the chain, from those the wallet shares.
-    const accountOn = (accounts: readonly StandardWalletAccount[]) => accounts.find(({ chains }) => chains.includes(chain));
 
     /**
-     * Why a wallet cannot serve the app: it does not serve the chain, or it
-     * cannot sign and send a transaction.
+     * The genesis hash of a Wallet Standard chain: a public cluster's from `SOLANA_NETWORKS`, and `solana:localnet`'s
+     * the expected genesis hash when that is no public cluster's, as a local validator's is.
      *
-     * @param standard The wallet as it registered, if it did.
-     * @returns The reason, or `undefined` when it can serve the app.
+     * @param chain The Wallet Standard chain, e.g. `solana:devnet`.
+     * @returns The genesis hash, or `undefined` for a chain that is not Solana's.
      */
-    const unsupportedReason = (standard: StandardWallet | undefined): string | undefined => {
-        if (standard === undefined || !standard.chains.includes(chain)) return `The wallet does not serve ${chain}.`;
-        if (!offers(standard, 'solana:signAndSendTransaction', 'signAndSendTransaction'))
-            return 'The wallet cannot sign and send a transaction.';
-        return undefined;
+    const genesisHashOf = (chain: string): string | undefined => {
+        const network = Object.entries(SOLANA_NETWORKS).find(([name]) => chain === `solana:${name}`);
+        if (network !== undefined) return network[1].genesisHash;
+        const onPublicCluster = Object.values(SOLANA_NETWORKS).some(({ genesisHash }) => genesisHash === expectedGenesisHash);
+        return chain === 'solana:localnet' && !onPublicCluster ? expectedGenesisHash : undefined;
     };
+    /**
+     * The Wallet Standard chain a wallet signs and sends on for the cluster: the one it lists whose genesis hash is
+     * the expected one.
+     *
+     * @param standard The wallet.
+     * @returns The chain, or `undefined` when the wallet lists none.
+     */
+    const clusterChainOf = (standard: StandardWallet): string | undefined =>
+        standard.chains.find((chain) => genesisHashOf(chain) === expectedGenesisHash);
+    /**
+     * The chain a wallet is on, as the connection's chain question asks it. The app chooses the chain, the cluster's,
+     * and names it in every sign and send, so a wallet listing it is on it: the expected genesis hash. A wallet that
+     * does not list it is on none of the app's, and says what it lists instead.
+     *
+     * @param standard The wallet.
+     * @returns The expected genesis hash, or the chains the wallet lists.
+     */
+    const chainOf = (standard: StandardWallet): string =>
+        clusterChainOf(standard) !== undefined ? expectedGenesisHash : standard.chains.join(', ');
+    /**
+     * The account a wallet shares on the cluster's chain, from the accounts it shares.
+     *
+     * @param standard The wallet.
+     * @param accounts The accounts it shares.
+     * @returns The account, or `undefined` when none is on the cluster's chain.
+     */
+    const accountOn = (standard: StandardWallet, accounts: readonly StandardWalletAccount[]): StandardWalletAccount | undefined => {
+        const chain = clusterChainOf(standard);
+        return chain === undefined ? undefined : accounts.find(({ chains }) => chains.includes(chain));
+    };
+    /**
+     * Whether a chain check found the cluster's chain on a wallet that cannot sign and send a transaction
+     * (`solana:signAndSendTransaction`).
+     *
+     * @param checked The chain check, and the wallet in use.
+     * @returns `true` when the wallet serves the chain and cannot sign and send.
+     */
+    const cannotSignAndSend = ([on, standard]: [ChainOn, StandardWallet]): boolean =>
+        onChain(on, expectedGenesisHash) && !offers(standard, 'solana:signAndSendTransaction', 'signAndSendTransaction');
+
+    // The wallet in use, from the wallet machine's `walletInUse`, as it registered itself.
+    const walletInUse$ = walletState$.pipe(
+        filter(isNode('walletInUse')),
+        map(({ data }) => wallets.get(data.wallet.name)),
+        filter((standard) => standard !== undefined),
+        distinctUntilChanged((last, next) => last.name === next.name),
+        share({ connector: () => new ReplaySubject(1), resetOnRefCountZero: false })
+    );
+    const walletInUseName$ = walletInUse$.pipe(map(({ name }) => name));
+    // The wallet in use's changes, shared by the edges that follow them.
+    const change$ = walletInUse$.pipe(switchMap(walletChange$), share());
+
+    // Every sign and send through a wallet takes a turn from its grants: one granted feature per wallet (by name) and subscriber.
+    const granted = grantedClients<SignAndSendFeature>(
+        {
+            clientOn: (name, send$) => {
+                const feature = wallets.get(name)?.features['solana:signAndSendTransaction'];
+                if (!isSignAndSendFeature(feature)) throw new Error(`The wallet ${name} cannot sign and send a transaction.`);
+                return grantedSignAndSend(feature, send$);
+            },
+            turnedAway,
+            reachedEndpoint: walletAnswered,
+        },
+        options.quietSecondsToLift
+    );
+
+    // The accounts each `standard:connect` of ours answered with, by wallet: a wallet need not send a change for them.
+    const connected$ = new Subject<{ name: string; accounts: readonly StandardWalletAccount[] }>();
+    /**
+     * The account a wallet shares with the app on the cluster's chain: the accounts it already shares (a silent
+     * `standard:connect`, or its `accounts` when it refuses one), then each `standard:events` change of them and each
+     * of our asks it answers.
+     *
+     * @param standard The wallet.
+     * @returns The account's address, or `undefined` while the wallet shares none on the cluster's chain, as it changes.
+     */
+    const account$ = (standard: StandardWallet): Observable<string | undefined> => {
+        const connect = standard.features['standard:connect'];
+        const alreadyShared$ = isConnectFeature(connect)
+            ? defer(() => connect.connect({ silent: true })).pipe(
+                  map(({ accounts }) => accounts),
+                  // A wallet refusing a silent connect shares what it lists.
+                  catchError(() => of(standard.accounts))
+              )
+            : of(standard.accounts);
+        const changed$ = walletChange$(standard).pipe(
+            map(({ accounts }) => accounts),
+            filter((accounts) => accounts !== undefined)
+        );
+        const answered$ = connected$.pipe(
+            filter(({ name }) => name === standard.name),
+            map(({ accounts }) => accounts)
+        );
+        return merge(alreadyShared$, changed$, answered$).pipe(
+            map((accounts) => accountOn(standard, accounts)?.address),
+            distinctUntilChanged()
+        );
+    };
+
+    /**
+     * What `walletInUse` holds for a wallet: the wallet, every other wallet the browser offers, and the account the
+     * wallet shares, each stream ending when the wallet machine stops.
+     *
+     * @param standard The wallet put in use.
+     * @returns The node's data.
+     */
+    const walletInUseData = (standard: StandardWallet) => ({
+        wallet: infoOf(standard),
+        otherWallets$: walletList$.pipe(
+            map((list) => list.filter(({ name }) => name !== standard.name)),
+            takeUntil(walletStopped$)
+        ),
+        account$: account$(standard).pipe(
+            takeUntil(walletStopped$),
+            share({ connector: () => new ReplaySubject(1), resetOnRefCountZero: false })
+        ),
+    });
 
     // The search's three outcome edges share one look at what registered in time.
     const search$ = timer(walletSearchMs).pipe(
-        map(() => [...wallets.values()].map(infoOf)),
+        map(() => [...wallets.values()]),
         share()
     );
 
-    // One silent connect per entry into `connecting`, for a wallet that can serve the app.
-    const connectingResult$ = runOnceOnEntry$(
-        state$,
-        'connecting',
-        ({ wallet }): Observable<ConnectingResult> => {
-            const standard = wallets.get(wallet.name);
-            if (standard === undefined || unsupportedReason(standard) !== undefined) return of({ standard, accounts: [] });
-            const connect = standard.features['standard:connect'];
-            const shared$ = isConnectFeature(connect)
-                ? defer(() => connect.connect({ silent: true })).pipe(
-                      map(({ accounts }) => accounts),
-                      // A wallet refusing a silent connect shares nothing yet.
-                      catchError(() => of(standard.accounts))
-                  )
-                : of(standard.accounts);
-            return shared$.pipe(map((accounts): ConnectingResult => ({ standard, accounts })));
-        }
-    );
-    // The wallet can serve the app.
-    const supported$ = connectingResult$.pipe(filter(({ standard }) => unsupportedReason(standard) === undefined));
-
-    // One request to connect per entry into `askingToConnect`.
-    const connectResult$ = runOnceOnEntry$(
-        state$,
-        'askingToConnect',
-        ({ wallet }): Observable<ConnectResult> => {
-            const connect = wallets.get(wallet.name)?.features['standard:connect'];
-            if (!isConnectFeature(connect)) return of<ConnectResult>({ failed: new Error('The wallet cannot share an account.') });
-            return defer(() => connect.connect()).pipe(
-                map(({ accounts }): ConnectResult => ({ answered: accounts })),
-                catchError((error: unknown) => of<ConnectResult>({ failed: error }))
-            );
-        }
-    );
-    /**
-     * Whether the user declined to share an account.
-     *
-     * @param result How the request to connect came back.
-     * @returns `true` when it was declined.
-     */
-    const isConnectDeclined = (result: ConnectResult): result is { failed: unknown } =>
-        'failed' in result && requestErrorCode(result.failed) === USER_REJECTED_REQUEST;
-
-    const machine = SolanaWalletGraph.implement({
+    const walletMachine = SolanaWalletGraph.implement({
         foundOneWallet: {
             $: () => search$.pipe(filter((found) => found.length === 1)),
-            next: ([wallet]) => ({ wallet }),
+            next: ([standard]) => walletInUseData(standard),
         },
         foundSeveralWallets: {
             $: () => search$.pipe(filter((found) => found.length > 1)),
-            next: (found) => ({ wallets: found }),
+            next: () => ({ wallets$: walletList$.pipe(takeUntil(walletStopped$)) }),
         },
         foundNoWallet: {
             $: () => search$.pipe(filter((found) => found.length === 0)),
             next: () => ({}),
         },
-        walletRegistered: {
-            $: () => registered$.pipe(map(infoOf)),
-            next: (info, _dest, source) => ('wallets' in source ? { wallets: [...source.wallets, info] } : { wallet: info }),
+        walletAnnounced: {
+            $: () => registered$,
+            next: walletInUseData,
         },
         chooseWallet: {
             $: () =>
                 chooseWallet$.pipe(
                     map((name) => wallets.get(name)),
-                    filter((wallet) => wallet !== undefined),
-                    map(infoOf)
+                    filter((standard) => standard !== undefined)
                 ),
-            next: (wallet) => ({ wallet }),
+            next: walletInUseData,
         },
-        // The wallet shares an account on the chain without asking.
-        sharedAccountFound: {
-            $: () =>
-                supported$.pipe(
-                    map(({ accounts }) => accountOn(accounts)),
-                    filter((account) => account !== undefined)
-                ),
-            next: (account, _dest, { wallet }) => ({ wallet, account: account.address }),
+    })
+        .close()
+        .start('lookingForWallets');
+    walletStarted$.next(walletMachine);
+
+    // The wallet's chain, driven by each attempt to connect, each entry into `connecting`, named by the wallet's name as
+    // the connection names it: read from the chains it lists until it answers, then each change of them.
+    const { chain$, changes$: chainChangesWithinAttempt$ } = walletChain({
+        attempt$: state$.pipe(
+            filter(isNode('connecting')),
+            switchMap(() => walletInUseName$.pipe(take(1))),
+            map((name) => ({ id: name, url: name }))
+        ),
+        probe$: connectionProbe$,
+        ask: (name) => {
+            const standard = wallets.get(name);
+            return standard === undefined ? throwError(() => new Error(`The wallet ${name} no longer registers itself.`)) : of(chainOf(standard));
         },
-        // The wallet shares no account on the chain yet.
-        noSharedAccount: {
-            $: () => supported$.pipe(filter(({ accounts }) => accountOn(accounts) === undefined)),
-            next: (_found, _dest, { wallet }) => ({ wallet, lastConnectError: '' }),
+        chainChanged$: (name) => {
+            const standard = wallets.get(name);
+            return standard === undefined
+                ? EMPTY
+                : walletChange$(standard).pipe(
+                      filter(({ chains }) => chains !== undefined),
+                      map(() => chainOf(standard))
+                  );
         },
-        // The wallet cannot serve the app, with why.
-        walletUnsupported: {
-            $: () =>
-                connectingResult$.pipe(
-                    map(({ standard }) => unsupportedReason(standard)),
-                    filter((reason) => reason !== undefined)
-                ),
-            next: (reason, _dest, { wallet }) => ({ wallet, reason }),
-        },
-        walletChanged: {
-            $: () => change$.pipe(filter(({ chains, features }) => chains !== undefined || features !== undefined)),
-            next: (_change, _dest, source) => ({ wallet: source.wallet }),
-        },
-        connect: {
-            $: () => connect$,
-            next: (_request, _dest, source) => ({ wallet: source.wallet }),
-        },
-        // The user shared an account on the chain.
-        accountShared: {
-            $: () =>
-                connectResult$.pipe(
-                    map((result) => ('answered' in result ? accountOn(result.answered) : undefined)),
-                    filter((account) => account !== undefined)
-                ),
-            next: (account, _dest, { wallet }) => ({ wallet, account: account.address }),
-        },
-        // The user declined.
-        connectDeclined: {
-            $: () => connectResult$.pipe(filter(isConnectDeclined)),
-            next: (_declined, _dest, { wallet }) => ({ wallet }),
-        },
-        // The wallet shared no account on the chain, or the request failed in any other way, with why.
-        connectFailed: {
-            $: () =>
-                merge(
-                    connectResult$.pipe(
-                        filter((result) => 'answered' in result && accountOn(result.answered) === undefined),
-                        map(() => `The wallet shared no account on ${chain}.`)
-                    ),
-                    connectResult$.pipe(
-                        filter((result): result is { failed: unknown } => 'failed' in result && !isConnectDeclined(result)),
-                        map(({ failed }) => messageOf(failed))
-                    )
-                ),
-            next: (lastConnectError, _dest, { wallet }) => ({ wallet, lastConnectError }),
-        },
-        accountsChanged: {
-            $: () =>
-                change$.pipe(
-                    map(({ accounts }) => (accounts === undefined ? undefined : accountOn(accounts))),
-                    filter((account) => account !== undefined)
-                ),
-            next: (account, _dest, source) => ({ wallet: source.wallet, account: account.address }),
-        },
-        accountsUnshared: {
-            $: () =>
-                change$.pipe(filter(({ accounts }) => accounts !== undefined && accountOn(accounts) === undefined)),
-            next: (_change, _dest, source) => ({ wallet: source.wallet, lastConnectError: '' }),
-        },
-        disconnect: {
-            $: () =>
-                disconnect$.pipe(
-                    switchMap(() => chosen$.pipe(take(1))),
-                    switchMap((wallet) => {
-                        const feature = wallet.features['standard:disconnect'];
-                        // Stopping to share is the user's wish: it disconnects here whatever the wallet answers.
-                        return isDisconnectFeature(feature)
-                            ? defer(() => feature.disconnect()).pipe(catchError(() => of(undefined)))
-                            : of(undefined);
-                    })
-                ),
-            next: (_disconnected, _dest, source) => ({ wallet: source.wallet, lastConnectError: '' }),
-        },
-        close: { $: () => close$, next: () => ({}) },
+        // A Solana wallet is never asked to switch: each send names its chain.
+        switched$: () => EMPTY,
     });
 
-    const connection = machine.close().start('lookingForWallets');
-    started$.next(connection);
+    // On each entry into `connecting`, the probe forced and then the chain checked, of the wallet in use, by its name.
+    const { probeChecked$, chainChecked$ } = connectingChecks({
+        state$,
+        probe$: connectionProbe$,
+        chain$,
+        expectedChain: expectedGenesisHash,
+        url$: () => walletInUseName$.pipe(take(1)),
+    });
+    // Every chain check but one that found the cluster's chain on a wallet that cannot sign and send, which is
+    // `unsupportedWallet`.
+    const checkedOnSupported$ = chainChecked$.pipe(
+        withLatestFrom(walletInUse$),
+        filter((checked) => !cannotSignAndSend(checked)),
+        map(([on]) => on)
+    );
+
+    const implementedConnection = SolanaWalletConnectionGraph.implement({
+        ...pacedTransitions<ResolveNodeData<typeof SolanaWalletConnectionGraph.nodes, 'ready'>>({
+            granted,
+            state$,
+        }),
+        ...connectionReadyOutcomesTransitions({
+            connectionProbe$,
+            chain$,
+            expectedChain: expectedGenesisHash,
+            state$,
+        }),
+        ...wrongNetworkTransitions({
+            chainChecked$: checkedOnSupported$,
+            expectedChain: expectedGenesisHash,
+        }),
+        ...connectionTransitions({
+            probeChecked$,
+            chainChecked$: checkedOnSupported$,
+            expectedChain: expectedGenesisHash,
+            readFailed$: connectionProbe$.pipe(
+                switchMap((probe) => merge(transportFailureCheckStarted$(probe), probeFailedWhileOverwhelmed$(probe, state$)))
+            ),
+            networkWentOffline$: network.state$.pipe(filter(isNode('offline'))),
+            networkCameOnline$: network.state$.pipe(filter(isNode('online'))),
+            state$,
+            timings,
+        }),
+        // The wallet's chains changing. While `ready`, a change that leaves the cluster's chain is
+        // `switchedToWrongNetwork` instead.
+        walletChangedChain: {
+            $: () =>
+                chainChangesWithinAttempt$.pipe(
+                    withLatestFrom(state$),
+                    filter(([on, state]) => !(state.node === 'ready' && onOtherChain(on, expectedGenesisHash))),
+                    map(([on]) => on)
+                ),
+            next: () => ({ failedChecks: 0 }),
+        },
+        // The wallet lists the cluster's chain and cannot sign and send.
+        walletUnsupported: {
+            $: () => chainChecked$.pipe(withLatestFrom(walletInUse$), filter(cannotSignAndSend)),
+            next: ([on]) => ({ url: on.url, reason: 'The wallet cannot sign and send a transaction.' }),
+        },
+        // The wallet's features changing.
+        walletChangedFeatures: {
+            $: () => change$.pipe(filter(({ features }) => features !== undefined)),
+            next: () => ({ failedChecks: 0 }),
+        },
+        // The user swapped to another wallet in the wallet machine.
+        walletSwapped: {
+            $: () => walletInUse$.pipe(pairwise(), filter(isAnotherWallet)),
+            next: () => ({ failedChecks: 0 }),
+        },
+    }).close();
+
+    // The connection and its probe start together once the wallet machine first has a wallet in use: there is
+    // nothing to connect through before. The probe checks the wallet in use from every sign and send through it, and
+    // with none for an interval reads it for the chains it serves. The probe ends with the connection.
+    const connection$ = new ReplaySubject<ReturnType<typeof startConnection>>(1);
+    const startConnection = () => {
+        const connectionProbe = createSolanaWalletConnectionProbeMachine({
+            name$: walletInUseName$,
+            evidenceOf: granted.evidenceOf,
+            testQuery: (name) => {
+                const standard = wallets.get(name);
+                return standard === undefined
+                    ? throwError(() => new Error(`The wallet ${name} no longer registers itself.`))
+                    : of(standard.chains);
+            },
+            intervalMs: timings.healthCheckIntervalMs,
+            timeoutMs: timings.healthCheckTimeoutMs,
+        });
+        connectionProbe$.next(connectionProbe);
+        const running = implementedConnection.start('connecting');
+        runningConnection$.next(running);
+        running.status$
+            .pipe(
+                filter((status) => status !== 'running'),
+                take(1)
+            )
+            .subscribe(() => connectionProbe.stop());
+        return Object.assign(running, {
+            /** The connection's checks, each one shown as it happens. */
+            connectionProbe,
+            /** Each second's count of the sign and sends through the wallet in use's grants, and the rate after it. */
+            load$: walletInUseName$.pipe(switchMap((name) => granted.loadOf(name)), untilStopped(running)),
+        });
+    };
+    const connectionStart = walletInUse$.pipe(take(1)).subscribe(() => connection$.next(startConnection()));
+
+    // Whether the connection serves (`ready`, `overwhelmed`), as it changes.
+    const servesRequests$ = state$.pipe(
+        map(({ node }) => SERVING_NODES.includes(node)),
+        distinctUntilChanged()
+    );
+
+    // Asking the wallet in use to share an account (`standard:connect`), offered while it shares none on the cluster's
+    // chain. A wallet that answers with no account on the cluster's chain failed the ask, with why.
+    const accountShare = createWalletAccountShareMachine({
+        askToShare$: () =>
+            walletInUse$.pipe(
+                take(1),
+                switchMap((standard) => {
+                    const connect = standard.features['standard:connect'];
+                    if (!isConnectFeature(connect)) return throwError(() => new Error('The wallet cannot share an account.'));
+                    return defer(() => connect.connect()).pipe(
+                        tap(({ accounts }) => connected$.next({ name: standard.name, accounts })),
+                        map(({ accounts }) => {
+                            if (accountOn(standard, accounts) === undefined)
+                                throw new Error(`The wallet shared no account on ${clusterChainOf(standard) ?? expectedGenesisHash}.`);
+                            return accounts;
+                        })
+                    );
+                })
+            ),
+        accountsChanged$: change$.pipe(filter(({ accounts }) => accounts !== undefined)),
+        noAccountShared$: walletState$.pipe(
+            filter(isNode('walletInUse')),
+            switchMap(({ data }) => data.account$),
+            map((account) => account === undefined),
+            distinctUntilChanged()
+        ),
+        // The prompt is the wallet's own: the user can still answer it with the connection down, so nothing ends the ask.
+        walletLeftReady$: NEVER,
+    });
+
+    // The account the wallet in use shares on the cluster's chain, as it changes.
+    let sharedAccount: string | undefined;
+    subscriptions.add(
+        walletState$
+            .pipe(
+                filter(isNode('walletInUse')),
+                switchMap(({ data }) => data.account$)
+            )
+            .subscribe((account) => {
+                sharedAccount = account;
+            })
+    );
+    let serving: StandardWallet | undefined;
+    subscriptions.add(
+        servesRequests$.pipe(withLatestFrom(walletInUse$)).subscribe(([serves, standard]) => {
+            serving = serves ? standard : undefined;
+        })
+    );
 
     /**
-     * A sending signer over the wallet's shared account: each transaction is
-     * signed and sent by the wallet on the chain.
+     * A sending signer over the account the wallet in use shares: each transaction is signed and sent by the wallet
+     * on the cluster's chain, on the subscriber's turn.
      *
-     * @param wallet The wallet.
-     * @param account The shared account's address.
-     * @returns The signer, or `undefined` when the wallet does not share the account.
+     * @param subscriber The machine the sends are for.
+     * @returns The signer, or `undefined` while the connection does not serve or no account is shared.
      */
-    const signerOf = (wallet: StandardWallet, account: string): TransactionSendingSigner | undefined => {
-        const shared = wallet.accounts.find((candidate) => candidate.address === account);
-        const feature = wallet.features['solana:signAndSendTransaction'];
-        if (shared === undefined || !isSignAndSendFeature(feature)) return undefined;
+    const current = (subscriber: RunningMachine): TransactionSendingSigner | undefined => {
+        const standard = serving;
+        const chain = standard === undefined ? undefined : clusterChainOf(standard);
+        const shared = standard?.accounts.find((candidate) => candidate.address === sharedAccount);
+        if (standard === undefined || chain === undefined || shared === undefined) return undefined;
+        const feature = granted.clientOf(standard.name, subscriber);
         return {
-            address: address(account),
+            address: address(shared.address),
             signAndSendTransactions: (transactions) =>
                 feature
                     .signAndSendTransaction(
@@ -427,27 +671,44 @@ export function solanaWallet(options: SolanaWalletOptions) {
         };
     };
 
-    // A signer over the shared account on each entry into `ready`.
-    let signer: TransactionSendingSigner | undefined;
+    // The wallet in use stops sharing its accounts when asked: whatever it answers, the accounts it shares are none.
+    const disconnect$ = new Subject<void>();
     subscriptions.add(
-        connection.state$.subscribe((state) => {
-            const wallet = state.node === 'ready' ? wallets.get(state.data.wallet.name) : undefined;
-            signer = wallet !== undefined && state.node === 'ready' ? signerOf(wallet, state.data.account) : undefined;
-        })
-    );
-    subscriptions.add(
-        connection.status$.pipe(filter((status) => status !== 'running')).subscribe(() => subscriptions.unsubscribe())
+        disconnect$
+            .pipe(
+                switchMap(() => walletInUse$.pipe(take(1))),
+                switchMap((standard) => {
+                    const feature = standard.features['standard:disconnect'];
+                    const disconnected$ = isDisconnectFeature(feature)
+                        ? defer(() => feature.disconnect()).pipe(catchError(() => of(undefined)))
+                        : of(undefined);
+                    return disconnected$.pipe(map(() => standard.name));
+                })
+            )
+            .subscribe((name) => connected$.next({ name, accounts: [] }))
     );
 
-    return {
-        connection,
-        current: (): TransactionSendingSigner | undefined => signer,
+    // ystate's own stop, kept before `stop` below replaces it on the machine.
+    const { stop } = walletMachine;
+    const wallet = Object.assign(walletMachine, {
         chooseWallet: (name: string) => chooseWallet$.next(name),
-        connect: () => connect$.next(),
         disconnect: () => disconnect$.next(),
-        close: () => close$.next(),
-    };
+        accountShare,
+        connection$: connection$.asObservable(),
+        // The connection and the account share follow the wallet machine's states, so they stop before it does.
+        stop: () => {
+            connectionStart.unsubscribe();
+            connection$.pipe(take(1)).subscribe((connection) => connection.stop());
+            connection$.complete();
+            accountShare.stop();
+            stop();
+            granted.close();
+            subscriptions.unsubscribe();
+        },
+    });
+
+    return { wallet, current };
 }
 
-/** The user's Solana wallet with its running machine and its controls. */
+/** The user's Solana wallet: its running wallet machine, and the signer the chain gives out. */
 export type SolanaWallet = ReturnType<typeof solanaWallet>;

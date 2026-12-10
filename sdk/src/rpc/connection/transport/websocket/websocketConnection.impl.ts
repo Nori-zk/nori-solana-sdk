@@ -82,8 +82,6 @@ export interface WebSocketConnectionEnvironment<TNodes extends typeof WebSocketC
     networkWentOffline$: Observable<unknown>;
     /** The network machine came back online. */
     networkCameOnline$: Observable<unknown>;
-    /** The owner is closing the connection. */
-    close$: Observable<unknown>;
     /**
      * Whether the connection is over the endpoint's limit and unstable, as the seat pool determines it: from each cut
      * until the quiet window passes without another, and while a warning about `only` subscriptions stands. Replays its
@@ -110,8 +108,8 @@ export interface WebSocketConnectionEnvironment<TNodes extends typeof WebSocketC
  *   the quiet window passed without another cut, and no such warning stands.
  *
  * @param environment The socket's signals, the probe and the chain, the
- *   network, retry and close signals, the seat pool's facts, the machine's
- *   own states, the backoff and the attempts allowed.
+ *   network and retry signals, the seat pool's facts, the machine's own
+ *   states, the backoff and the attempts allowed.
  * @returns
  *   - `transitions`: the transitions, by name.
  *   - `chainChecked$`: each attempt's chain check but the last one allowed, which a network-checked graph's `wrongNetwork` reads too.
@@ -168,10 +166,8 @@ function websocketTransitions<TNodes extends typeof WebSocketConnectionGraph.nod
         readFailed$: environment.readFailed$,
         networkWentOffline$: environment.networkWentOffline$,
         networkCameOnline$: environment.networkCameOnline$,
-        close$: environment.close$,
         state$: environment.connection$,
         timings,
-        carry: () => ({}),
     });
 
     const transitions = {
@@ -230,9 +226,9 @@ function websocketTransitions<TNodes extends typeof WebSocketConnectionGraph.nod
 /**
  * Implements the websocket connection graph over its environment.
  *
- * @param environment The socket's signals, the probe, the network, retry and
- *   close signals, the seat pool's facts, the machine's own states, the
- *   backoff and the attempts allowed.
+ * @param environment The socket's signals, the probe, the network and retry
+ *   signals, the seat pool's facts, the machine's own states, the backoff and
+ *   the attempts allowed.
  * @returns The implemented YState machine; `.close().start('connecting')` runs it.
  */
 export function createWebSocketConnectionMachine(environment: WebSocketConnectionEnvironment<typeof WebSocketConnectionGraph.nodes>) {
@@ -254,7 +250,7 @@ export function createWebSocketConnectionWithWrongNetworkMachine(
     const { transitions, chainChecked$, expectedChain, timings } = websocketTransitions(environment);
     return WebSocketConnectionWithWrongNetworkGraph.implement({
         ...transitions,
-        ...wrongNetworkTransitions({ chainChecked$, expectedChain, carry: () => ({}) }),
+        ...wrongNetworkTransitions({ chainChecked$, expectedChain }),
         recheckDue: {
             $: () =>
                 nodeDataOnEntry$(environment.connection$, 'wrongNetwork').pipe(
@@ -399,7 +395,6 @@ export function websocketConnection<T, TClient, TSubscription>(
         readFailed$: probeGotNoAnswer$,
         networkWentOffline$: network.state$.pipe(filter(isNode('offline'))),
         networkCameOnline$: network.state$.pipe(filter(isNode('online'))),
-        close$: socket.close$,
         overwhelmed$: socket.url$.pipe(switchMap((url) => pooled.overwhelmedOf(url))),
     };
 
@@ -420,6 +415,8 @@ export function websocketConnection<T, TClient, TSubscription>(
         started$.next(connection);
         startedWithWrongNetwork$.complete();
     }
+    // Its owner ends the websocket by completing its socket (`socket.complete()`), which stops the machine.
+    socket.close$.pipe(take(1)).subscribe(() => connection.stop());
     // The probe, the pools and the socket end with the machine.
     connection.status$
         .pipe(

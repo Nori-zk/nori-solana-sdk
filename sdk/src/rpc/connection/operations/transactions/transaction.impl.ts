@@ -8,8 +8,9 @@ import {
     type Signer,
     type TransactionResponse,
 } from 'ethers';
-import { catchError, defer, filter, map, type Observable, of, race, ReplaySubject, switchMap, take } from 'rxjs';
+import { catchError, defer, filter, map, type Observable, of, race, ReplaySubject, switchMap, take, throwError } from 'rxjs';
 import { checkTransportSupport } from '../../../../proofRequest/connectedRead.js';
+import { NoWalletConfiguredError } from '../../../eth/errors.js';
 import { type ChainConnections } from '../../connections.js';
 import { currentNode$ } from '../../../../utils/machines.js';
 import { messageOf } from '../../../../utils/messageOf.js';
@@ -286,7 +287,9 @@ export function createWalletTransactionMachine(
                 sendTransaction$(
                     running$.pipe(
                         take(1),
-                        switchMap((machine) => wallet.ready$(machine)),
+                        switchMap((machine) =>
+                            wallet === undefined ? throwError(() => new NoWalletConfiguredError()) : wallet.ready$(machine)
+                        ),
                         switchMap((provider) => defer(() => provider.getSigner()))
                     ),
                     transaction

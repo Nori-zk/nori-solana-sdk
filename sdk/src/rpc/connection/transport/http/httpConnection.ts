@@ -3,8 +3,8 @@ import { connectionReadyOutcomesEdges } from '../../connectionReadyOutcomes.js';
 import { connectionOf, wrongNetworkOf } from '../../connection.js';
 import { pacedOf } from '../../pacedConnection.js';
 
-const { nodes, edges } = connectionOf({});
-const wrongNetwork = wrongNetworkOf({});
+const { nodes, edges } = connectionOf();
+const wrongNetwork = wrongNetworkOf();
 const paced = pacedOf(nodes.ready);
 
 /**

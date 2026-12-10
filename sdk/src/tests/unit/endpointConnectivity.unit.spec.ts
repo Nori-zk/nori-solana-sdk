@@ -1,4 +1,4 @@
-import { BehaviorSubject, defer, filter, firstValueFrom, type Observable, of, Subject, throwError } from 'rxjs';
+import { BehaviorSubject, defer, filter, firstValueFrom, type Observable, of, throwError } from 'rxjs';
 import { httpConnection } from '../../rpc/connection/transport/http/httpConnection.impl.js';
 import { EXPECTED_GENESIS_HASH, FAST_TIMINGS, statesDuring, testSubscriber, waitForNode } from '../testUtils.js';
 
@@ -25,7 +25,6 @@ function startSolanaEndpoints(
     );
     const checked: string[] = [];
     const network$ = new BehaviorSubject<'online' | 'offline'>('online');
-    const close$ = new Subject<void>();
     const answerOf = (url: string): Observable<string> =>
         defer(() => {
             checked.push(url);
@@ -49,16 +48,15 @@ function startSolanaEndpoints(
         networkCameOnline$: network$.pipe(
             filter((status) => status === 'online')
         ),
-        close$,
     });
     /** A read of the endpoint at `url`, on a machine of its own, as a read machine's would be. */
     const read = (url: string) => firstValueFrom(machine.clientOf(url, testSubscriber()).genesisHash$());
-    return { machine, answers, checked, network$, read, close$ };
+    return { machine, answers, checked, network$, read };
 }
 
 describe('HTTP connection machine, over Solana RPC endpoints', () => {
     test('moves on to the next endpoint when one is down', async () => {
-        const { machine, checked, close$ } = startSolanaEndpoints(
+        const { machine, checked } = startSolanaEndpoints(
             ['https://first.test', 'https://second.test'],
             { 'https://first.test': 'down' }
         );
@@ -68,11 +66,11 @@ describe('HTTP connection machine, over Solana RPC endpoints', () => {
         );
         expect(checked[0]).toBe('https://first.test');
         expect(checked).toContain('https://second.test');
-        close$.next();
+        machine.stop();
     });
 
     test('an endpoint on another cluster says which, and keeps checking until one is right', async () => {
-        const { machine, answers, close$ } = startSolanaEndpoints(
+        const { machine, answers } = startSolanaEndpoints(
             ['https://only.test'],
             {
                 'https://only.test': 'otherCluster',
@@ -89,23 +87,23 @@ describe('HTTP connection machine, over Solana RPC endpoints', () => {
         );
         answers.set('https://only.test', 'answers');
         await waitForNode(machine, 'ready');
-        close$.next();
+        machine.stop();
     });
 
     test('checks while ready stay on the endpoint that passed', async () => {
-        const { machine, checked, close$ } = startSolanaEndpoints([
+        const { machine, checked } = startSolanaEndpoints([
             'https://first.test',
             'https://second.test',
         ]);
         await waitForNode(machine, 'ready');
         const states = await statesDuring(machine, 350);
-        close$.next();
+        machine.stop();
         expect(new Set(states.map(({ node }) => node))).toEqual(new Set(['ready']));
         expect(new Set(checked)).toEqual(new Set(['https://first.test']));
     });
 
     test('a read that gets no answer fails the probe at once, and going offline and back recovers', async () => {
-        const { machine, answers, read, network$, close$ } = startSolanaEndpoints(['https://only.test']);
+        const { machine, answers, read, network$ } = startSolanaEndpoints(['https://only.test']);
         await waitForNode(machine, 'ready');
         answers.set('https://only.test', 'down');
         await expect(read('https://only.test')).rejects.toThrow('did not answer');
@@ -115,17 +113,17 @@ describe('HTTP connection machine, over Solana RPC endpoints', () => {
         answers.set('https://only.test', 'answers');
         network$.next('online');
         await waitForNode(machine, 'ready');
-        close$.next();
+        machine.stop();
     });
 
     test('a read that gets no answer starts a check of the probe, which fails', async () => {
-        const { machine, answers, read, close$ } = startSolanaEndpoints(['https://only.test']);
+        const { machine, answers, read } = startSolanaEndpoints(['https://only.test']);
         await waitForNode(machine, 'ready');
         await waitForNode(machine.connectionProbe, 'connected');
         answers.set('https://only.test', 'down');
         await expect(read('https://only.test')).rejects.toThrow();
         const disconnected = await waitForNode(machine.connectionProbe, 'disconnected');
         expect(disconnected.data.reason).toContain('did not answer');
-        close$.next();
+        machine.stop();
     });
 });

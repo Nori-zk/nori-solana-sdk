@@ -1,5 +1,5 @@
 import { type RunningMachine } from '@yaw-rx/ystate';
-import { defer, filter, firstValueFrom, forkJoin, lastValueFrom, map, NEVER, type Observable, of, Subject } from 'rxjs';
+import { defer, filter, firstValueFrom, forkJoin, lastValueFrom, map, NEVER, type Observable, of } from 'rxjs';
 import { RequestNotSentError, TOO_MANY_REQUESTS } from '../../rpc/connection/transport/http/grants.js';
 import { httpConnection } from '../../rpc/connection/transport/http/httpConnection.impl.js';
 import { createEthereumBlocksMachine } from '../../proofQueue/ethereumBlocks.impl.js';
@@ -58,7 +58,6 @@ interface EndpointClient {
  * @returns The connection, a request on a machine's turn, and `close()`.
  */
 function connectionTo(endpoint: ReturnType<typeof rateLimitedEndpoint>, healthCheckTimeoutMs = 5_000) {
-    const close$ = new Subject<void>();
     const connection = httpConnection<EndpointClient>({
         ...FAST_TIMINGS,
         healthCheckTimeoutMs,
@@ -74,10 +73,9 @@ function connectionTo(endpoint: ReturnType<typeof rateLimitedEndpoint>, healthCh
         askChain: (client) => client.get$().pipe(map(() => CHAIN)),
         networkWentOffline$: NEVER,
         networkCameOnline$: NEVER,
-        close$,
     });
     const get$ = (machine: RunningMachine) => connection.clientOf(URL, machine).get$();
-    return { connection, get$, close: () => close$.next() };
+    return { connection, get$, close: () => connection.stop() };
 }
 
 describe('connection grants', () => {

@@ -95,16 +95,20 @@ export { type ConnectionLoad } from '../rpc/connection/transport/http/grants.js'
 export { type SeatPoolMetrics, type SeatPriority, type SeatWarning } from '../rpc/connection/transport/websocket/seatPool.js';
 // Each second's messages on a websocket, in and out, by kind (`messagesPerSecond$`).
 export { type WebSocketMessagesPerSecond } from '../rpc/connection/transport/websocket/websocketConnection.impl.js';
+// The Ethereum wallet: `ethereum.wallet`, whose `walletInUse` holds the account it shares (`account$`).
 export {
     EthereumWalletGraph,
     type EthereumWalletState,
     type WalletInfo,
 } from '../rpc/eth/transport/wallet/ethereumWallet.js';
-// The account the Ethereum wallet shares: `ethereum.wallet.account`.
-export { WalletAccountGraph, type WalletAccountState } from '../rpc/eth/transport/wallet/walletAccount.js';
-// The wallet's permission prompt for sharing an account: `ethereum.wallet.account.share`.
-export { WalletAccountShareGraph, type WalletAccountShareState } from '../rpc/eth/transport/wallet/walletAccountShare.js';
-export { type WalletAccount } from '../rpc/eth/transport/wallet/walletAccount.impl.js';
+// Whether requests can run through the Ethereum wallet in use: `ethereum.wallet.connection$`.
+export {
+    EthereumWalletConnectionGraph,
+    type EthereumWalletConnectionState,
+} from '../rpc/eth/transport/wallet/ethereumWalletConnection.js';
+// Asking the wallet in use to share an account: `ethereum.wallet.accountShare`.
+export { WalletAccountShareGraph, type WalletAccountShareState } from '../rpc/connection/transport/wallet/walletAccountShare.js';
+export { type WalletAccountShare } from '../rpc/connection/transport/wallet/walletAccountShare.impl.js';
 export { PUBLIC_SOLANA_CLUSTERS, type SolanaCluster, type SolanaRpc } from '../rpc/solana/transport/http.js';
 export { PUBLIC_SOLANA_WEBSOCKETS } from '../rpc/solana/transport/websocket.js';
 export { DEFAULT_NORI_WEBSOCKET_URL } from '../rpc/nori/noriWebsocket.js';

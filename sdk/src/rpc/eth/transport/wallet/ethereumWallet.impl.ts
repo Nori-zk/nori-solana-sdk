@@ -18,11 +18,13 @@ import {
     Subscription,
     switchMap,
     take,
+    takeUntil,
     tap,
     timer,
     withLatestFrom,
 } from 'rxjs';
 import { type ResolveNodeData, type RunningMachine, type RunningMachineSet } from '@yaw-rx/ystate';
+import { untilStopped } from '@yaw-rx/ystate/operators';
 import { BrowserProvider, toQuantity } from 'ethers';
 import { messageOf } from '../../../../utils/messageOf.js';
 import { currentNode$ } from '../../../../utils/machines.js';
@@ -59,11 +61,9 @@ import {
     USER_REJECTED_REQUEST,
 } from '../../eip1193.js';
 import { chainId$ } from '../../chainId.js';
-import { type Transport } from '../../../connection/transport/transport.js';
-import {
-    EthereumWalletGraph,
-    type WalletInfo,
-} from './ethereumWallet.js';
+import { EthereumWalletGraph, type WalletInfo } from './ethereumWallet.js';
+import { EthereumWalletConnectionGraph } from './ethereumWalletConnection.js';
+import { createWalletAccountShareMachine } from '../../../connection/transport/wallet/walletAccountShare.impl.js';
 import { isNode, runOnceOnEntry$ } from '@yaw-rx/ystate/selectors';
 
 /** A wallet as it announces itself (EIP-6963): who it is, and its provider. */
@@ -113,6 +113,32 @@ type SwitchResult = RequestResult<never>;
  */
 const isSwitchDeclined = (result: SwitchResult): result is { failed: unknown } =>
     'failed' in result && requestErrorCode(result.failed) === USER_REJECTED_REQUEST;
+
+/**
+ * Whether the wallet answered an ask for its accounts.
+ *
+ * @param result How the ask came back.
+ * @returns `true` when the wallet answered.
+ */
+const isAnswered = (result: RequestResult<unknown>): result is { answered: unknown } => 'answered' in result;
+
+/**
+ * Whether the wallet in use is another wallet than the one before it.
+ *
+ * @param wallets The wallet in use before, and now.
+ * @returns `true` when it is another wallet.
+ */
+const isAnotherWallet = ([previous, next]: [WalletInfo, WalletInfo]): boolean => previous.uuid !== next.uuid;
+
+/**
+ * The account a wallet shares with the app, from its accounts as `eth_accounts` and `accountsChanged` give them:
+ * the first one, the account the wallet acts as.
+ *
+ * @param accounts The wallet's accounts.
+ * @returns The account's address, or `undefined` when the wallet shares none.
+ */
+const sharedAccount = (accounts: unknown): string | undefined =>
+    Array.isArray(accounts) && typeof accounts[0] === 'string' ? accounts[0] : undefined;
 
 /**
  * Whether an announcement event carries a wallet as EIP-6963 describes it:
@@ -214,36 +240,39 @@ const walletAnswered = (result: RequestResult<unknown>): boolean => {
 };
 
 /**
- * Opens the user's wallet for reads and runs its machine: finds the user's
- * wallets, settles which one reads go through, follows which chain it is
- * on, and checks that reads through it work. Every request through the
- * wallet takes a turn from its grants (`grantedClients`). Ethers providers
- * over the wallet are made afresh each time the machine comes to serve
- * requests (ethers caches the network it detected and fails every call
- * after a change).
+ * Opens the user's Ethereum wallet. The wallet machine (`EthereumWalletGraph`) finds the user's wallets and settles
+ * which one the app uses, with the account it shares, and owns the two machines that need a wallet in use:
  *
- * Every subscription through the wallet goes through the wallet's pool
- * (`pooledClients`), one per wallet: it seats them, makes them again each
- * time the wallet comes to serve, and cuts them when the wallet refuses a
- * subscribe for too many requests.
+ * - its connection (`EthereumWalletConnectionGraph`), started with its probe once the wallet machine first has a
+ *   wallet in use: it follows which chain that wallet is on and checks that reads through it work, and connects
+ *   again on each swap;
+ * - asking the wallet in use to share an account (`WalletAccountShareGraph`).
+ *
+ * Every request through the wallet takes a turn from its grants (`grantedClients`), kept per wallet. Ethers
+ * providers over the wallet are made afresh each time the connection comes to serve requests (ethers caches the
+ * network it detected and fails every call after a change). Every subscription through the wallet goes through the
+ * wallet's pool (`pooledClients`), one per wallet: it seats them, makes them again each time the connection comes to
+ * serve, and cuts them when the wallet refuses a subscribe for too many requests.
  *
  * @param options The expected chain, how long to search for wallets, and timings.
  * @param network The running network machine the connection follows.
  * @param networkConnectionProbe The network's connection probe: whether the internet is up.
  * @param chainPosition$ Ethereum's current block, from its clock, which each subscription's lag is measured against.
  * @returns
- *   - `connection`: the running wallet machine.
- *   - `connectionProbe`: its running probe (`createEthereumWalletConnectionProbeMachine`).
- *   - `current(subscriber)`: the subscriber's ethers provider over the wallet, made afresh on each entry into `ready` or `overwhelmed`.
- *   - `currentWalletProvider(subscriber)`: the chosen wallet's EIP-1193 provider, its requests on the subscriber's turns, if one is chosen.
- *   - `chooseWallet(uuid)`: picks one of several wallets, while choosing.
- *   - `switchToExpectedChain()`: asks the wallet to switch, once, while on another chain.
- *   - `walletProvider$(subscriber)`: the chosen wallet's provider, its requests on the subscriber's turns, once there is one.
- *   - `walletEvents$`: the chosen wallet's events alone, once there is one.
- *   - `load$`: each second's count of the requests through the wallet, and the rate after it.
- *   - `uuid$`, `subscriptionsOf(uuid, machine)`, `metrics$`, `warnings$`: the chosen wallet's subscriptions through
- *     its pool, and the pool's measurements and warnings.
- *   - `close()`: moves the machine to `closed`.
+ *   - `wallet`: the running wallet machine, with:
+ *     - `chooseWallet(uuid)`: picks one of several wallets while choosing, or swaps to another while one is in use;
+ *     - `accountShare`: the running machine asking the wallet in use to share an account, with `shareAccount()`;
+ *     - `connection$`: the running connection machine, once the wallet machine first has a wallet in use, with its
+ *       `connectionProbe`, its grants' `load$`, its pool's `metrics$` and `warnings$`, and `switchToExpectedChain()`;
+ *     - `stop()`: stops it, the account share, the connection and its probe, and closes the grants and the pool.
+ *   - For the chain the wallet is a transport of:
+ *     - `current(subscriber)`: the subscriber's ethers provider over the wallet, made afresh on each entry into
+ *       `ready` or `overwhelmed`;
+ *     - `currentWalletProvider(subscriber)`: the wallet in use's EIP-1193 provider, its requests on the subscriber's
+ *       turns, if one is in use;
+ *     - `walletProvider$(subscriber)`: the same, once a wallet is in use, and each wallet put in use after;
+ *     - `walletEvents$`: the wallet in use's events alone;
+ *     - `uuid$`, `subscriptionsOf(uuid, machine)`: the wallet in use, and its subscriptions through its pool.
  */
 export function ethereumWallet(
     options: EthereumWalletOptions,
@@ -264,19 +293,29 @@ export function ethereumWallet(
     const chooseWallet$ = new Subject<string>();
     const switchToExpectedChain$ = new Subject<void>();
     const connectionProbe$ = new ReplaySubject<ConnectionProbeMachine>(1);
-    const close$ = new Subject<void>();
-    const started$ = new ReplaySubject<RunningMachineSet<typeof EthereumWalletGraph.nodes, typeof EthereumWalletGraph.edges>>(1);
-    const state$ = currentNode$(started$);
+    const walletStarted$ = new ReplaySubject<RunningMachineSet<typeof EthereumWalletGraph.nodes, typeof EthereumWalletGraph.edges>>(1);
+    const walletState$ = currentNode$(walletStarted$);
+    // The running connection machine, for its own requests and its states, and as the wallet hands it out.
+    const runningConnection$ = new ReplaySubject<
+        RunningMachineSet<typeof EthereumWalletConnectionGraph.nodes, typeof EthereumWalletConnectionGraph.edges>
+    >(1);
+    const state$ = currentNode$(runningConnection$);
 
-    // Every wallet that has announced itself, by uuid, and each one as it does.
+    // Every wallet that has announced itself, by uuid, each one as it does, and all of them as the list grows.
     const wallets = new Map<string, WalletAnnouncement>();
     const announced$ = new Subject<WalletAnnouncement>();
+    const walletList$ = new ReplaySubject<WalletInfo[]>(1);
+    walletList$.next([]);
+    const addWallet = (announcement: WalletAnnouncement): void => {
+        wallets.set(announcement.info.uuid, announcement);
+        walletList$.next([...wallets.values()].map(({ info }) => info));
+    };
     const subscriptions = new Subscription();
     subscriptions.add(
         (walletEvents ? walletAnnouncement$(walletEvents) : EMPTY).subscribe(
             (announcement) => {
                 if (wallets.has(announcement.info.uuid)) return;
-                wallets.set(announcement.info.uuid, announcement);
+                addWallet(announcement);
                 announced$.next(announcement);
             }
         )
@@ -294,22 +333,26 @@ export function ethereumWallet(
         turnedAway,
         reachedEndpoint: walletAnswered,
     }, options.quietSecondsToLift);
-    // The running wallet machine, once started: the subscriber its own requests (chain asks, switch requests) take their turns as.
-    const running$ = new ReplaySubject<RunningMachine>(1);
+    // The wallet machine stopping, which ends every stream its nodes hand out.
+    const walletStopped$ = walletStarted$.pipe(
+        switchMap((walletMachine) => walletMachine.status$),
+        filter((status) => status !== 'running')
+    );
 
-    // The chosen wallet, by uuid, from the wallet the machine carries.
-    const chosenUuid$ = state$.pipe(
-        map(({ data }) => ('wallet' in data ? data.wallet.uuid : undefined)),
-        filter((uuid) => uuid !== undefined),
-        filter((uuid) => wallets.has(uuid)),
-        distinctUntilChanged(),
+    // The wallet in use, from the wallet machine's `walletInUse`.
+    const walletInUse$ = walletState$.pipe(
+        filter(isNode('walletInUse')),
+        map(({ data }) => data.wallet),
+        filter((wallet) => wallets.has(wallet.uuid)),
+        distinctUntilChanged((last, next) => last.uuid === next.uuid),
         share({
             connector: () => new ReplaySubject(1),
             resetOnRefCountZero: false,
         })
     );
-    // The chosen wallet's provider: its events, and what its requests go to through the grants.
-    const walletProvider$ = chosenUuid$.pipe(
+    const walletInUseUuid$ = walletInUse$.pipe(map(({ uuid }) => uuid));
+    // The wallet in use's provider: its events, and what its requests go to through the grants.
+    const walletProvider$ = walletInUseUuid$.pipe(
         map((uuid) => wallets.get(uuid)?.provider),
         filter(
             (provider): provider is Eip1193EventProvider =>
@@ -317,14 +360,14 @@ export function ethereumWallet(
         )
     );
     /**
-     * The chosen wallet's provider for one subscriber: every request takes
+     * The wallet in use's provider for one subscriber: every request takes
      * the subscriber's turn, its events are the wallet's own.
      *
      * @param subscriber The machine the requests are for.
-     * @returns The provider, once a wallet is chosen, and each wallet chosen after.
+     * @returns The provider, once a wallet is in use, and each wallet put in use after.
      */
     const grantedWalletProvider$ = (subscriber: RunningMachine): Observable<Eip1193EventProvider> =>
-        chosenUuid$.pipe(map((uuid) => granted.clientOf(uuid, subscriber)));
+        walletInUseUuid$.pipe(map((uuid) => granted.clientOf(uuid, subscriber)));
 
     // The search's three outcome edges share one look at what announced
     // itself in time; the legacy wallet counts only when none did.
@@ -335,14 +378,108 @@ export function ethereumWallet(
                 found.length === 0 && injectedProvider
                     ? { info: LEGACY_WALLET_INFO, provider: injectedProvider }
                     : undefined;
-            if (legacy) wallets.set(legacy.info.uuid, legacy);
+            if (legacy) addWallet(legacy);
             return legacy ? [legacy.info] : found.map(({ info }) => info);
         }),
         share()
     );
 
+    // Whether the connection serves requests (`ready`, `overwhelmed`), as it changes.
+    const servesRequests$ = state$.pipe(
+        map(({ node }) => SERVING_NODES.includes(node)),
+        distinctUntilChanged()
+    );
+
+    // The accounts each `eth_requestAccounts` of ours answered with, by wallet: a wallet need not send an
+    // `accountsChanged` for them.
+    const requested$ = new Subject<{ uuid: string; accounts: unknown }>();
+
     /**
-     * A wallet asked for its chain (`eth_chainId`), on the machine's turns; each request times out from when it is sent.
+     * The account a wallet shares with the app: asked (`eth_accounts`, which never prompts the user) on the wallet
+     * machine's turn each time the connection comes to serve requests, then each `accountsChanged` and each of our
+     * asks it answers. A failed ask
+     * is the connection's: its grants take it as evidence, its probe takes the connection out of `ready`, and the
+     * account is asked again the next time the connection serves.
+     *
+     * @param uuid The wallet.
+     * @returns The account's address, or `undefined` while the wallet shares none, as it changes.
+     */
+    const account$ = (uuid: string): Observable<string | undefined> =>
+        merge(
+            servesRequests$.pipe(
+                filter((serves) => serves),
+                switchMap(() => walletStarted$.pipe(take(1))),
+                switchMap((walletMachine) => {
+                    const provider = granted.clientOf(uuid, walletMachine);
+                    const asked$ = defer(() => provider.request({ method: 'eth_accounts' })).pipe(
+                        map((accounts): RequestResult<unknown> => ({ answered: accounts })),
+                        catchError((error: unknown) => of<RequestResult<unknown>>({ failed: error })),
+                        filter(isAnswered),
+                        map(({ answered }) => sharedAccount(answered))
+                    );
+                    const changed$ = eip1193Event$(provider, 'accountsChanged').pipe(map(sharedAccount));
+                    return merge(asked$, changed$);
+                })
+            ),
+            // The user answers the prompt in the wallet, with the connection up or down.
+            requested$.pipe(
+                filter((requested) => requested.uuid === uuid),
+                map(({ accounts }) => sharedAccount(accounts))
+            )
+        ).pipe(distinctUntilChanged());
+
+    /**
+     * What `walletInUse` holds for a wallet: the wallet, every other wallet the browser offers, and the account the
+     * wallet shares, each stream ending when the wallet machine stops.
+     *
+     * @param wallet The wallet put in use.
+     * @returns The node's data.
+     */
+    const walletInUseData = (wallet: WalletInfo) => ({
+        wallet,
+        otherWallets$: walletList$.pipe(
+            map((list) => list.filter(({ uuid }) => uuid !== wallet.uuid)),
+            takeUntil(walletStopped$)
+        ),
+        account$: account$(wallet.uuid).pipe(
+            takeUntil(walletStopped$),
+            share({ connector: () => new ReplaySubject(1), resetOnRefCountZero: false })
+        ),
+    });
+
+    const walletMachine = EthereumWalletGraph.implement({
+        foundOneWallet: {
+            $: () => search$.pipe(filter((found) => found.length === 1)),
+            next: ([wallet]) => walletInUseData(wallet),
+        },
+        foundSeveralWallets: {
+            $: () => search$.pipe(filter((found) => found.length > 1)),
+            next: () => ({ wallets$: walletList$.pipe(takeUntil(walletStopped$)) }),
+        },
+        foundNoWallet: {
+            $: () => search$.pipe(filter((found) => found.length === 0)),
+            next: () => ({}),
+        },
+        walletAnnounced: {
+            $: () => announced$,
+            next: ({ info }) => walletInUseData(info),
+        },
+        chooseWallet: {
+            $: () =>
+                chooseWallet$.pipe(
+                    map((uuid) => wallets.get(uuid)?.info),
+                    filter((info) => info !== undefined)
+                ),
+            next: walletInUseData,
+        },
+    })
+        .close()
+        .start('lookingForWallets');
+    walletStarted$.next(walletMachine);
+
+    /**
+     * A wallet asked for its chain (`eth_chainId`), on the connection machine's turns; each request times out from
+     * when it is sent.
      *
      * @param uuid The wallet.
      * @param timeoutMs How long a request may go unanswered once sent, in ms.
@@ -350,7 +487,7 @@ export function ethereumWallet(
      * @returns The chain id, once; errors when the wallet does not answer.
      */
     const askChain = (uuid: string, timeoutMs: number, joinsIdenticalRequests?: boolean): Observable<string> =>
-        running$.pipe(
+        runningConnection$.pipe(
             take(1),
             switchMap((running) => {
                 const provider = granted.clientOf(uuid, running, timeoutMs, joinsIdenticalRequests);
@@ -359,12 +496,14 @@ export function ethereumWallet(
         );
     // Each switch request of ours that succeeds: the wallet is on the chain it was asked to switch to.
     const switched$ = new Subject<{ uuid: string; chain: string }>();
-    // The wallet's chain, driven by each attempt to connect, each entry into `connecting`: asked until it answers, then
-    // each `chainChanged`, and each switch of ours that succeeds; with its changes within each attempt.
+    // The wallet's chain, driven by each attempt to connect, each entry into `connecting`, named by the wallet's uuid as
+    // the connection names it: asked until it answers, then each `chainChanged`, and each switch of ours that succeeds;
+    // with its changes within each attempt.
     const { chain$, changes$: chainChangesWithinAttempt$ } = walletChain({
         attempt$: state$.pipe(
             filter(isNode('connecting')),
-            map(({ data }) => ({ uuid: data.wallet.uuid, rdns: data.wallet.rdns || data.wallet.uuid }))
+            switchMap(() => walletInUseUuid$.pipe(take(1))),
+            map((uuid) => ({ id: uuid, url: uuid }))
         ),
         probe$: connectionProbe$,
         ask: (uuid) => askChain(uuid, timings.healthCheckTimeoutMs),
@@ -387,55 +526,55 @@ export function ethereumWallet(
     const switchResult$ = runOnceOnEntry$(
         state$,
         'askingToSwitchChain',
-        (asking): Observable<SwitchResult> =>
-            walletProvider$.pipe(
+        (): Observable<SwitchResult> =>
+            walletInUseUuid$.pipe(
                 take(1),
-                switchMap(() => running$.pipe(take(1))),
-                switchMap((running) =>
-                    defer(() =>
-                        granted.clientOf(asking.wallet.uuid, running).request({
-                            method: 'wallet_switchEthereumChain',
-                            params: [{ chainId: toQuantity(expectedChainId) }],
-                        })
-                    ).pipe(
-                        tap(() => switched$.next({ uuid: asking.wallet.uuid, chain: expectedChain })),
-                        switchMap(() => NEVER),
-                        catchError((error: unknown) => of<SwitchResult>({ failed: error }))
+                switchMap((uuid) =>
+                    runningConnection$.pipe(
+                        take(1),
+                        switchMap((running) =>
+                            defer(() =>
+                                granted.clientOf(uuid, running).request({
+                                    method: 'wallet_switchEthereumChain',
+                                    params: [{ chainId: toQuantity(expectedChainId) }],
+                                })
+                            ).pipe(
+                                tap(() => switched$.next({ uuid, chain: expectedChain })),
+                                switchMap(() => NEVER),
+                                catchError((error: unknown) => of<SwitchResult>({ failed: error }))
+                            )
+                        )
                     )
                 )
             )
     );
 
-    // On each entry into `connecting`, the probe forced and then the chain checked, of the chosen wallet.
+    // On each entry into `connecting`, the probe forced and then the chain checked, of the wallet in use, by its uuid.
     const { probeChecked$, chainChecked$ } = connectingChecks({
         state$,
         probe$: connectionProbe$,
         chain$,
         expectedChain,
-        url$: (data) => of(data.wallet.rdns),
+        url$: () => walletInUseUuid$.pipe(take(1)),
     });
     // The wallet's `wrongNetwork` also carries why the last request to switch chain failed.
     const wrongNetworkData = { lastSwitchError: '' };
 
-    const machine = EthereumWalletGraph.implement({
-        ...pacedTransitions<ResolveNodeData<typeof EthereumWalletGraph.nodes, 'ready'>>({
+    const implementedConnection = EthereumWalletConnectionGraph.implement({
+        ...pacedTransitions<ResolveNodeData<typeof EthereumWalletConnectionGraph.nodes, 'ready'>>({
             granted,
             state$,
-            // A wallet's requests are granted per wallet.
-            endpointOf: ({ wallet }) => wallet.uuid,
         }),
         ...connectionReadyOutcomesTransitions({
             connectionProbe$,
             chain$,
             expectedChain,
             state$,
-            carry: ({ wallet }) => ({ wallet }),
             wrongNetworkData,
         }),
         ...wrongNetworkTransitions({
             chainChecked$,
             expectedChain,
-            carry: ({ wallet }) => ({ wallet }),
             wrongNetworkData,
         }),
         ...connectionTransitions({
@@ -447,38 +586,9 @@ export function ethereumWallet(
             ),
             networkWentOffline$: network.state$.pipe(filter(isNode('offline'))),
             networkCameOnline$: network.state$.pipe(filter(isNode('online'))),
-            close$,
             state$,
             timings,
-            carry: ({ wallet }) => ({ wallet }),
         }),
-        foundOneWallet: {
-            $: () => search$.pipe(filter((found) => found.length === 1)),
-            next: ([wallet]) => ({ wallet, failedChecks: 0 }),
-        },
-        foundSeveralWallets: {
-            $: () => search$.pipe(filter((found) => found.length > 1)),
-            next: (found) => ({ wallets: found }),
-        },
-        foundNoWallet: {
-            $: () => search$.pipe(filter((found) => found.length === 0)),
-            next: () => ({}),
-        },
-        walletAnnounced: {
-            $: () => announced$,
-            next: ({ info }, _dest, source) =>
-                'wallets' in source
-                    ? { wallets: [...source.wallets, info] }
-                    : { wallet: info, failedChecks: 0 },
-        },
-        chooseWallet: {
-            $: () =>
-                chooseWallet$.pipe(
-                    map((uuid) => wallets.get(uuid)?.info),
-                    filter((info) => info !== undefined)
-                ),
-            next: (wallet) => ({ wallet, failedChecks: 0 }),
-        },
         // The wallet's chain changing. While `ready`, a change is to another chain, which is `switchedToWrongNetwork`
         // instead.
         walletChangedChain: {
@@ -488,15 +598,16 @@ export function ethereumWallet(
                     filter(([on, state]) => !(state.node === 'ready' && onOtherChain(on, expectedChain))),
                     map(([on]) => on)
                 ),
-            next: (_chainChanged, _dest, source) => ({
-                wallet: source.wallet,
-                failedChecks: 0,
-            }),
+            next: () => ({ failedChecks: 0 }),
+        },
+        // The user swapped to another wallet in the wallet machine.
+        walletSwapped: {
+            $: () => walletInUse$.pipe(pairwise(), filter(isAnotherWallet)),
+            next: () => ({ failedChecks: 0 }),
         },
         switchToExpectedChain: {
             $: () => switchToExpectedChain$,
             next: (_request, _dest, source) => ({
-                wallet: source.wallet,
                 url: source.url,
                 found: source.found,
                 expected: source.expected,
@@ -520,7 +631,6 @@ export function ethereumWallet(
         switchTimedOut: {
             $: () => timer(switchTimeoutMs),
             next: (_timedOut, _dest, source) => ({
-                wallet: source.wallet,
                 url: source.url,
                 found: source.found,
                 expected: source.expected,
@@ -528,14 +638,17 @@ export function ethereumWallet(
                 lastSwitchError: `The wallet did not answer the request to switch chain within ${switchTimeoutMs} ms.`,
             }),
         },
+        // The wallet in use disconnected from every chain, named by its uuid.
         walletDisconnected: {
             $: () =>
-                walletProvider$.pipe(
-                    switchMap((provider) => eip1193Event$(provider, 'disconnect'))
+                walletInUseUuid$.pipe(
+                    switchMap((uuid) => {
+                        const provider = wallets.get(uuid)?.provider;
+                        return provider === undefined ? EMPTY : eip1193Event$(provider, 'disconnect').pipe(map(() => uuid));
+                    })
                 ),
-            next: (_disconnected, _dest, source) => ({
-                wallet: source.wallet,
-                url: source.wallet.rdns,
+            next: (url) => ({
+                url,
                 failedChecks: 1,
                 error: 'The wallet disconnected from every chain.',
             }),
@@ -545,29 +658,20 @@ export function ethereumWallet(
                 walletProvider$.pipe(
                     switchMap((provider) => eip1193Event$(provider, 'connect'))
                 ),
-            next: (_connected, _dest, source) => ({
-                wallet: source.wallet,
-                failedChecks: 0,
-            }),
+            next: () => ({ failedChecks: 0 }),
         },
-    });
+    }).close();
 
-    const connection = machine.close().start('lookingForWallets');
-    started$.next(connection);
-    running$.next(connection);
-
-    // The wallet's subscriptions go through its pool, one per wallet (by uuid). A session is each stretch the wallet
-    // serves requests: it ends when the wallet leaves `ready` or `overwhelmed`, or disconnects from every chain.
-    const servesRequests$ = connection.state$.pipe(
-        map(({ node }) => SERVING_NODES.includes(node)),
-        distinctUntilChanged()
-    );
+    // The wallet's subscriptions go through its pool, one per wallet (by uuid). A session is each stretch the
+    // connection serves requests: it ends when the connection leaves `ready` or `overwhelmed`, or the wallet
+    // disconnects from every chain.
+    let walletInUseUuid: string | undefined;
     const pooled = pooledClients<WalletChannel, unknown, WalletSubscriptions, WalletSubscription>(
         {
-            providerOf: (machine) => (chosenUuid === undefined ? undefined : granted.clientOf(chosenUuid, machine)),
+            providerOf: (machine) => (walletInUseUuid === undefined ? undefined : granted.clientOf(walletInUseUuid, machine)),
         },
         {
-            url$: chosenUuid$,
+            url$: walletInUseUuid$,
             serving$: servesRequests$.pipe(
                 scan(({ session }, serves) => ({ serves, session: serves ? session + 1 : session }), { serves: false, session: 0 }),
                 filter(({ serves }) => serves),
@@ -598,61 +702,95 @@ export function ethereumWallet(
         networkConnectionProbe,
         chainPosition$
     );
-    // The pool of a wallet that is no longer the chosen one is released.
     subscriptions.add(
-        chosenUuid$.pipe(pairwise()).subscribe(([left]) => pooled.release(left, `The wallet ${left} is no longer the chosen one.`))
+        walletInUseUuid$.subscribe((uuid) => {
+            walletInUseUuid = uuid;
+        })
+    );
+    // The pool of a wallet that is no longer the one in use is released.
+    subscriptions.add(
+        walletInUseUuid$.pipe(pairwise()).subscribe(([left]) => pooled.release(left, `The wallet ${left} is no longer the one in use.`))
     );
 
-    // The wallet's probe: its checks of the chosen wallet, from every request sent to it, on the machine's own turns.
-    // Its test query asks the chain on its own, never joining an identical request, so its answer answers it.
-    const connectionProbe = createEthereumWalletConnectionProbeMachine({
-        uuid$: chosenUuid$,
-        evidenceOf: granted.evidenceOf,
-        disconnected$: walletProvider$.pipe(
-            switchMap((provider) => eip1193Event$(provider, 'disconnect')),
-            map((): TransportFailure => ({ reason: 'The wallet disconnected from every chain.', code: 4900 }))
-        ),
-        testQuery: (uuid, timeoutMs) => askChain(uuid, timeoutMs, false),
-        intervalMs: timings.healthCheckIntervalMs,
-        timeoutMs: timings.healthCheckTimeoutMs,
-    });
-    connectionProbe$.next(connectionProbe);
+    // The connection and its probe start together once the wallet machine first has a wallet in use: there is
+    // nothing to connect through before. The probe checks the wallet in use, from every request sent to it, on the
+    // connection's own turns; its test query asks the chain on its own, never joining an identical request, so its
+    // answer answers it. The probe ends with the connection.
+    const connection$ = new ReplaySubject<ReturnType<typeof startConnection>>(1);
+    const startConnection = () => {
+        const connectionProbe = createEthereumWalletConnectionProbeMachine({
+            uuid$: walletInUseUuid$,
+            evidenceOf: granted.evidenceOf,
+            disconnected$: walletProvider$.pipe(
+                switchMap((provider) => eip1193Event$(provider, 'disconnect')),
+                map((): TransportFailure => ({ reason: 'The wallet disconnected from every chain.', code: 4900 }))
+            ),
+            testQuery: (uuid, timeoutMs) => askChain(uuid, timeoutMs, false),
+            intervalMs: timings.healthCheckIntervalMs,
+            timeoutMs: timings.healthCheckTimeoutMs,
+        });
+        connectionProbe$.next(connectionProbe);
+        const running = implementedConnection.start('connecting');
+        runningConnection$.next(running);
+        running.status$
+            .pipe(
+                filter((status) => status !== 'running'),
+                take(1)
+            )
+            .subscribe(() => connectionProbe.stop());
+        return Object.assign(running, {
+            /** The connection's checks, each one shown as it happens. */
+            connectionProbe,
+            /** Each second's count of the requests through the wallet in use's grants, and the rate after it. */
+            load$: walletInUseUuid$.pipe(switchMap((uuid) => granted.loadOf(uuid)), untilStopped(running)),
+            /** Each second's measurements of the wallet in use's pool. */
+            metrics$: walletInUseUuid$.pipe(switchMap((uuid) => pooled.metricsOf(uuid)), untilStopped(running)),
+            /** The `only` subscriptions the wallet in use will not carry, as they change. */
+            warnings$: walletInUseUuid$.pipe(switchMap((uuid) => pooled.warningsOf(uuid)), untilStopped(running)),
+            /** Asks the wallet to switch to the expected chain, once, while on another chain. */
+            switchToExpectedChain: () => switchToExpectedChain$.next(),
+        });
+    };
+    const connectionStart = walletInUse$.pipe(take(1)).subscribe(() => connection$.next(startConnection()));
 
-    // Fresh ethers providers over the wallet, one per subscriber, on each
-    // entry into a node that serves requests (`ready`, `overwhelmed`) from
-    // another node; `stillReady` and moving between the two keep them.
+    // Asking the wallet in use to share an account, offered while it shares none.
+    const accountShare = createWalletAccountShareMachine({
+        askToShare$: (subscriber) =>
+            walletInUseUuid$.pipe(
+                take(1),
+                switchMap((uuid) =>
+                    defer(() => granted.clientOf(uuid, subscriber).request({ method: 'eth_requestAccounts' })).pipe(
+                        tap((accounts) => requested$.next({ uuid, accounts }))
+                    )
+                )
+            ),
+        accountsChanged$: walletProvider$.pipe(switchMap((provider) => eip1193Event$(provider, 'accountsChanged'))),
+        noAccountShared$: walletState$.pipe(
+            filter(isNode('walletInUse')),
+            switchMap(({ data }) => data.account$),
+            map((account) => account === undefined),
+            distinctUntilChanged()
+        ),
+        // The connection stops serving: `overwhelmed` still serves, at the rate its grants allow.
+        walletLeftReady$: servesRequests$.pipe(filter((serves) => !serves)),
+    });
+
+    // Fresh ethers providers over the wallet, one per subscriber, on each entry into a node that serves requests
+    // (`ready`, `overwhelmed`) from another node; `stillReady` and moving between the two keep them. A serving node's
+    // `url` is the wallet's uuid.
     let serving:
         | { uuid: string; made: BrowserProvider[]; bySubscriber: WeakMap<RunningMachine, BrowserProvider> }
         | undefined;
-    let chosenUuid: string | undefined;
     subscriptions.add(
-        chosenUuid$.subscribe((uuid) => {
-            chosenUuid = uuid;
-        })
-    );
-    subscriptions.add(
-        connection.state$
+        state$
             .pipe(
-                map((state) =>
-                    state.node === 'ready' || state.node === 'overwhelmed' ? state.data.wallet.uuid : undefined
-                ),
+                map((state) => (state.node === 'ready' || state.node === 'overwhelmed' ? state.data.url : undefined)),
                 distinctUntilChanged(),
                 filter((uuid) => uuid !== undefined)
             )
             .subscribe((uuid) => {
                 serving?.made.forEach((client) => client.destroy());
                 serving = { uuid, made: [], bySubscriber: new WeakMap() };
-            })
-    );
-    subscriptions.add(
-        connection.status$
-            .pipe(filter((status) => status !== 'running'))
-            .subscribe(() => {
-                serving?.made.forEach((client) => client.destroy());
-                connectionProbe.stop();
-                granted.close();
-                pooled.close();
-                subscriptions.unsubscribe();
             })
     );
 
@@ -674,17 +812,32 @@ export function ethereumWallet(
         return client;
     };
 
+    // ystate's own stop, kept before `stop` below replaces it on the machine.
+    const { stop } = walletMachine;
+    const wallet = Object.assign(walletMachine, {
+        chooseWallet: (uuid: string) => chooseWallet$.next(uuid),
+        accountShare,
+        connection$: connection$.asObservable(),
+        // The connection and the account share follow the wallet machine's states, so they stop before it does.
+        stop: () => {
+            connectionStart.unsubscribe();
+            connection$.pipe(take(1)).subscribe((connection) => connection.stop());
+            connection$.complete();
+            accountShare.stop();
+            stop();
+            serving?.made.forEach((client) => client.destroy());
+            granted.close();
+            pooled.close();
+            subscriptions.unsubscribe();
+        },
+    });
+
     return {
-        connection,
-        /** The wallet's checks, each one shown as it happens. */
-        connectionProbe,
+        wallet,
         current,
         currentWalletProvider: (subscriber: RunningMachine): Eip1193EventProvider | undefined =>
-            chosenUuid === undefined ? undefined : granted.clientOf(chosenUuid, subscriber),
-        chooseWallet: (uuid: string) => chooseWallet$.next(uuid),
-        switchToExpectedChain: () => switchToExpectedChain$.next(),
+            walletInUseUuid === undefined ? undefined : granted.clientOf(walletInUseUuid, subscriber),
         walletProvider$: grantedWalletProvider$,
-        load$: chosenUuid$.pipe(switchMap((uuid) => granted.loadOf(uuid))),
         walletEvents$: walletProvider$.pipe(
             map(
                 (provider): Eip1193Events => ({
@@ -693,17 +846,12 @@ export function ethereumWallet(
                 })
             )
         ),
-        /** The chosen wallet's uuid, as it changes: what its pool is for. */
-        uuid$: chosenUuid$,
-        /** The chosen wallet's subscriptions, through its pool, on the machine's behalf. */
+        /** The wallet in use's uuid, as it changes: what its pool is for. */
+        uuid$: walletInUseUuid$,
+        /** The wallet in use's subscriptions, through its pool, on the machine's behalf. */
         subscriptionsOf: (uuid: string, machine: RunningMachine): WalletSubscriptions => pooled.clientOf(uuid, machine),
-        /** Each second's measurements of the chosen wallet's pool. */
-        metrics$: chosenUuid$.pipe(switchMap((uuid) => pooled.metricsOf(uuid))),
-        /** The `only` subscriptions the chosen wallet will not carry, as they change. */
-        warnings$: chosenUuid$.pipe(switchMap((uuid) => pooled.warningsOf(uuid))),
-        close: () => close$.next(),
-    } satisfies Transport;
+    };
 }
 
-/** The user's wallet with its running machine and its controls. */
+/** The user's Ethereum wallet: its running wallet machine, and what the chain it is a transport of uses. */
 export type EthereumWallet = ReturnType<typeof ethereumWallet>;
