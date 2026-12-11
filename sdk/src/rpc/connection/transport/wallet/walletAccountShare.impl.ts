@@ -7,30 +7,34 @@ import { messageOf } from '../../../../utils/messageOf.js';
 import { requestErrorCode, USER_REJECTED_REQUEST } from '../../../eth/eip1193.js';
 import { WalletAccountShareGraph } from './walletAccountShare.js';
 
-/** How one ask to share an account came back: the wallet's answer, or what it failed with. */
-type ShareResult = RequestResult<unknown>;
-
 /**
  * Whether the user declined to share an account: the wallet's user-rejected error, code 4001, on both chains.
  *
  * @param result How the ask came back.
  * @returns `true` when it was declined.
  */
-const isDeclined = (result: ShareResult) => 'failed' in result && requestErrorCode(result.failed) === USER_REJECTED_REQUEST;
+const isDeclined = <TAnswer>(result: RequestResult<TAnswer>) =>
+    'failed' in result && requestErrorCode(result.failed) === USER_REJECTED_REQUEST;
 
-/** What the share is given from the wallet: its ask, its account changes, and its connection. */
-export interface WalletAccountShareSources {
+/**
+ * What the share is given from the wallet: its ask, its account changes, and its connection.
+ *
+ * @template TAnswer The wallet's answer to an ask.
+ * @template TAccountsChanged What the wallet sends when its accounts change.
+ * @template TWalletLeftReady What the wallet's connection gives when it leaves the nodes that serve requests.
+ */
+export interface WalletAccountShareSources<TAnswer, TAccountsChanged, TWalletLeftReady> {
     /**
      * One ask of the wallet in use to share an account, on the subscriber's turn: `eth_requestAccounts` for an
      * Ethereum wallet, `standard:connect` for a Solana wallet. Its answer once, or its error.
      */
-    askToShare$: (subscriber: RunningMachine) => Observable<unknown>;
+    askToShare$: (subscriber: RunningMachine) => Observable<TAnswer>;
     /** The wallet in use's accounts changing. */
-    accountsChanged$: Observable<unknown>;
+    accountsChanged$: Observable<TAccountsChanged>;
     /** Whether the wallet in use shares no account, from its `account$`, as it changes. */
     noAccountShared$: Observable<boolean>;
     /** The wallet's connection leaving the nodes that serve requests. */
-    walletLeftReady$: Observable<unknown>;
+    walletLeftReady$: Observable<TWalletLeftReady>;
 }
 
 /**
@@ -42,7 +46,9 @@ export interface WalletAccountShareSources {
  *   - `shareAccount()`: asks the user to share an account, while none is shared or after a decline.
  *   - `stop()`: stops the machine.
  */
-export function createWalletAccountShareMachine(sources: WalletAccountShareSources) {
+export function createWalletAccountShareMachine<TAnswer, TAccountsChanged, TWalletLeftReady>(
+    sources: WalletAccountShareSources<TAnswer, TAccountsChanged, TWalletLeftReady>
+) {
     const { accountsChanged$, noAccountShared$, walletLeftReady$ } = sources;
     const shareAccount$ = new Subject<void>();
     const started$ = new ReplaySubject<RunningMachineSet<typeof WalletAccountShareGraph.nodes, typeof WalletAccountShareGraph.edges>>(1);
@@ -52,18 +58,16 @@ export function createWalletAccountShareMachine(sources: WalletAccountShareSourc
     const shareResult$ = runOnceOnEntry$(
         state$,
         'askingToShareAccount',
-        (): Observable<ShareResult> =>
+        (): Observable<RequestResult<TAnswer>> =>
             started$.pipe(
                 take(1),
                 switchMap((machine) => sources.askToShare$(machine)),
                 take(1),
-                map((answer): ShareResult => ({ answered: answer })),
-                catchError((error: unknown) => of<ShareResult>({ failed: error }))
+                map((answer) => ({ answered: answer })),
+                catchError((error: unknown) => of({ failed: error }))
             )
     );
     const enter = <TData>(data: TData) => data;
-    // What every node holds, kept when the ask ends without an answer of its own.
-    const keep = (_event: unknown, _dest: unknown, source: { lastShareError: string }) => ({ lastShareError: source.lastShareError });
 
     const machine = WalletAccountShareGraph.implement({
         // Offered from `notAsking` while the wallet shares no account, and after a decline.
@@ -87,9 +91,10 @@ export function createWalletAccountShareMachine(sources: WalletAccountShareSourc
             $: () => shareResult$.pipe(filter((result) => 'answered' in result)),
             next: () => ({ lastShareError: '' }),
         },
+        // Declined: why the last ask failed is kept.
         shareDeclined: {
             $: () => shareResult$.pipe(filter(isDeclined)),
-            next: keep,
+            next: (_declined, _dest, { lastShareError }) => ({ lastShareError }),
         },
         // Any other failure, with the wallet's error.
         shareRequestFailed: {
@@ -100,8 +105,9 @@ export function createWalletAccountShareMachine(sources: WalletAccountShareSourc
                 ),
             next: ({ failed }) => ({ lastShareError: messageOf(failed) || 'The wallet failed the request.' }),
         },
-        accountsChanged: { $: () => accountsChanged$, next: keep },
-        walletLeftReady: { $: () => walletLeftReady$, next: keep },
+        // The ask ends without an answer of its own: why the last ask failed is kept.
+        accountsChanged: { $: () => accountsChanged$, next: (_accounts, _dest, { lastShareError }) => ({ lastShareError }) },
+        walletLeftReady: { $: () => walletLeftReady$, next: (_left, _dest, { lastShareError }) => ({ lastShareError }) },
     })
         .close()
         .start('notAsking', undefined, { notAsking: { lastShareError: '' } });

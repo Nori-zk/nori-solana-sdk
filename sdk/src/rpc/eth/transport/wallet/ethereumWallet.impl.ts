@@ -28,6 +28,7 @@ import { untilStopped } from '@yaw-rx/ystate/operators';
 import { BrowserProvider, toQuantity } from 'ethers';
 import { messageOf } from '../../../../utils/messageOf.js';
 import { currentNode$ } from '../../../../utils/machines.js';
+import { isStringArray } from '../../../../utils/validation/index.js';
 import { grantedClients, type GrantedSend, type RequestResult } from '../../../connection/transport/http/grants.js';
 import {
     type HealthCheckTimings,
@@ -46,12 +47,7 @@ import { transportFailureCheckStarted$ } from '../../../connection/probe/connect
 import { type NetworkMachine } from '../../../connection/network.impl.js';
 import { pacedTransitions, probeFailedWhileOverwhelmed$ } from '../../../connection/pacedConnection.impl.js';
 import { pooledClients } from '../../../connection/transport/websocket/seatPool.js';
-import {
-    type WalletChannel,
-    type WalletSubscription,
-    type WalletSubscriptions,
-    walletSubscriptionTransport,
-} from './subscriptions.js';
+import { type WalletSubscriptions, walletSubscriptionTransport } from './subscriptions.js';
 import {
     type Eip1193EventProvider,
     eip1193Event$,
@@ -120,7 +116,7 @@ const isSwitchDeclined = (result: SwitchResult) =>
  * @param result How the ask came back.
  * @returns `true` when the wallet answered.
  */
-const isAnswered = (result: RequestResult<unknown>) => 'answered' in result;
+const isAnswered = <TAnswer>(result: RequestResult<TAnswer>) => 'answered' in result;
 
 /**
  * Whether the wallet in use is another wallet than the one before it.
@@ -131,14 +127,22 @@ const isAnswered = (result: RequestResult<unknown>) => 'answered' in result;
 const isAnotherWallet = ([previous, next]: [WalletInfo, WalletInfo]): boolean => previous.uuid !== next.uuid;
 
 /**
- * The account a wallet shares with the app, from its accounts as `eth_accounts` and `accountsChanged` give them:
- * the first one, the account the wallet acts as.
+ * A wallet's accounts as `eth_accounts`, `eth_requestAccounts` and `accountsChanged` give them: a list of
+ * addresses. Wallets are third-party extensions, so what they give is checked, not assumed; anything else shares no
+ * account.
+ *
+ * @param answer What the wallet gave.
+ * @returns The addresses, or none.
+ */
+const accountsIn = (answer: unknown): readonly string[] => (isStringArray(answer) ? answer : []);
+
+/**
+ * The account a wallet shares with the app: the first of its accounts, the account the wallet acts as.
  *
  * @param accounts The wallet's accounts.
  * @returns The account's address, or `undefined` when the wallet shares none.
  */
-const sharedAccount = (accounts: unknown): string | undefined =>
-    Array.isArray(accounts) && typeof accounts[0] === 'string' ? accounts[0] : undefined;
+const sharedAccount = (accounts: readonly string[]): string | undefined => accounts[0];
 
 /**
  * Whether an announcement event carries a wallet as EIP-6963 describes it:
@@ -389,7 +393,7 @@ export function ethereumWallet(
 
     // The accounts each `eth_requestAccounts` of ours answered with, by wallet: a wallet need not send an
     // `accountsChanged` for them.
-    const requested$ = new Subject<{ uuid: string; accounts: unknown }>();
+    const requested$ = new Subject<{ uuid: string; accounts: readonly string[] }>();
 
     /**
      * The account a wallet shares with the app: asked (`eth_accounts`, which never prompts the user) on the wallet
@@ -409,12 +413,12 @@ export function ethereumWallet(
                 switchMap((walletMachine) => {
                     const provider = granted.clientOf(uuid, walletMachine);
                     const asked$ = defer(() => provider.request({ method: 'eth_accounts' })).pipe(
-                        map((accounts): RequestResult<unknown> => ({ answered: accounts })),
-                        catchError((error: unknown) => of<RequestResult<unknown>>({ failed: error })),
+                        map((answer) => ({ answered: accountsIn(answer) })),
+                        catchError((error: unknown) => of({ failed: error })),
                         filter(isAnswered),
                         map(({ answered }) => sharedAccount(answered))
                     );
-                    const changed$ = eip1193Event$(provider, 'accountsChanged').pipe(map(sharedAccount));
+                    const changed$ = eip1193Event$(provider, 'accountsChanged').pipe(map(accountsIn), map(sharedAccount));
                     return merge(asked$, changed$);
                 })
             ),
@@ -664,7 +668,7 @@ export function ethereumWallet(
     // connection serves requests: it ends when the connection leaves `ready` or `overwhelmed`, or the wallet
     // disconnects from every chain.
     let walletInUseUuid: string | undefined;
-    const pooled = pooledClients<WalletChannel, unknown, WalletSubscriptions, WalletSubscription>(
+    const pooled = pooledClients(
         {
             providerOf: (machine) => (walletInUseUuid === undefined ? undefined : granted.clientOf(walletInUseUuid, machine)),
         },
@@ -758,11 +762,15 @@ export function ethereumWallet(
                 take(1),
                 switchMap((uuid) =>
                     defer(() => granted.clientOf(uuid, subscriber).request({ method: 'eth_requestAccounts' })).pipe(
+                        map(accountsIn),
                         tap((accounts) => requested$.next({ uuid, accounts }))
                     )
                 )
             ),
-        accountsChanged$: walletProvider$.pipe(switchMap((provider) => eip1193Event$(provider, 'accountsChanged'))),
+        accountsChanged$: walletProvider$.pipe(
+            switchMap((provider) => eip1193Event$(provider, 'accountsChanged')),
+            map(accountsIn)
+        ),
         noAccountShared$: walletState$.pipe(
             filter(isNode('walletInUse')),
             switchMap(({ data }) => data.account$),

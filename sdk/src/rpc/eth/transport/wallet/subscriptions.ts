@@ -150,9 +150,10 @@ export interface WalletChannel {
  * asked, so its `eth_unsubscribe` goes to the same provider. A wallet
  * refuses a subscribe for too many requests with EIP-1474's `-32005`. No
  * wallet is known to close or send a message for too many subscriptions or
- * pushes.
+ * pushes. Its channel receives no messages of its own (`never`): a push comes
+ * to the subscription it is for.
  */
-export const walletSubscriptionTransport: PooledTransport<WalletChannel, unknown, WalletSubscriptions, WalletSubscription> = {
+export const walletSubscriptionTransport: PooledTransport<WalletChannel, never, WalletSubscriptions, WalletSubscription> = {
     clientOn: (_wallet, _uuid, subscribe$, machine) => ({
         subscription$: <TResult>(params: unknown[], priority: SeatPriority) => subscribe$<TResult>({ params, machine }, priority),
     }),

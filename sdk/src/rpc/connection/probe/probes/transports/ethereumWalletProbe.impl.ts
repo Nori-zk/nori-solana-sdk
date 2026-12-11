@@ -2,19 +2,24 @@ import { merge, type Observable, switchMap, take, throwError, timeout } from 'rx
 import { type TransportFailure } from '../../check.js';
 import { type ConnectionProbeMachine, createConnectionProbeMachine } from '../../connectionProbe.impl.js';
 
-/** What the Ethereum wallet's probe is made from. */
-export interface EthereumWalletConnectionProbeSources {
+/**
+ * What the Ethereum wallet's probe is made from.
+ *
+ * @template TReceived What a request to the wallet comes back with.
+ * @template TAnswer What the test query answers with.
+ */
+export interface EthereumWalletConnectionProbeSources<TReceived, TAnswer> {
     /** The chosen wallet's uuid, as it changes: what its requests are granted per. */
     uuid$: Observable<string>;
     /** What the requests to one wallet say of it, as they come back: those it answered, and those it did not. */
-    evidenceOf: (uuid: string) => { received$: Observable<unknown>; transportFailures$: Observable<TransportFailure> };
+    evidenceOf: (uuid: string) => { received$: Observable<TReceived>; transportFailures$: Observable<TransportFailure> };
     /** The chosen wallet disconnecting from every chain (EIP-1193 `disconnect`). */
     disconnected$: Observable<TransportFailure>;
     /**
      * One wallet asked through the grants for its chain, given `timeoutMs`: its answer once, or an error when it fails
      * or goes unanswered for `timeoutMs` from when the grants send it (the wait for its turn is not counted).
      */
-    testQuery: (uuid: string, timeoutMs: number) => Observable<unknown>;
+    testQuery: (uuid: string, timeoutMs: number) => Observable<TAnswer>;
     /** How long a check waits for evidence before it sends the test query, in ms. */
     intervalMs: number;
     /** How long a request of the test query may go unanswered once sent, in ms. */
@@ -34,7 +39,9 @@ export interface EthereumWalletConnectionProbeSources {
  * @param sources The chosen wallet, the evidence per wallet, its disconnects, the test query and the timings.
  * @returns The running probe. Its owner ends it with `stop()`.
  */
-export function createEthereumWalletConnectionProbeMachine(sources: EthereumWalletConnectionProbeSources): ConnectionProbeMachine {
+export function createEthereumWalletConnectionProbeMachine<TReceived, TAnswer>(
+    sources: EthereumWalletConnectionProbeSources<TReceived, TAnswer>
+): ConnectionProbeMachine {
     return createConnectionProbeMachine({
         received$: sources.uuid$.pipe(switchMap((uuid) => sources.evidenceOf(uuid).received$)),
         transportFailures$: merge(

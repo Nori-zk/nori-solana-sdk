@@ -1,4 +1,4 @@
-import { concatMap, filter, firstValueFrom, interval, lastValueFrom, NEVER, take, toArray } from 'rxjs';
+import { concatMap, filter, firstValueFrom, interval, lastValueFrom, NEVER, share, take, toArray } from 'rxjs';
 import { ethereumWebsocket } from '../../rpc/eth/transport/websocket.js';
 import { solanaWebsocket } from '../../rpc/solana/transport/websocket.js';
 import { type JsonRpcSubscription } from '../../rpc/connection/transport/websocket/jsonRpc.js';
@@ -160,10 +160,14 @@ describe('websocket connection', () => {
         );
         const websocket = ethereumOver(server);
         await waitForNode(websocket.connection,'ready');
+        // One subscription, shared by every listener below: each subscribe of its own would ask for a seat of its own.
         const acknowledged$ = websocket
             .clientOf(ETHEREUM_URL, testSubscriber())
             .subscription$(NEW_HEADS, 'any')
-            .pipe(filter(({ kind }) => kind === 'acknowledged'));
+            .pipe(
+                filter(({ kind }) => kind === 'acknowledged'),
+                share()
+            );
 
         // Someone keeps listening throughout, so the subscription on the new socket stays wanted.
         const listening = acknowledged$.subscribe();
@@ -235,9 +239,10 @@ describe('websocket connection', () => {
         const seconds = valuesDuring(websocket.messagesPerSecond$, 2_500);
 
         const client = websocket.clientOf(ETHEREUM_URL, testSubscriber());
-        const acknowledged = firstValueFrom(client.subscription$(NEW_HEADS, 'any').pipe(filter(({ kind }) => kind === 'acknowledged')));
-        const listening = client.subscription$(NEW_HEADS, 'any').subscribe();
-        await acknowledged;
+        // One subscription, shared by both listeners: each subscribe of its own would ask for a seat of its own.
+        const subscription$ = client.subscription$(NEW_HEADS, 'any').pipe(share());
+        const listening = subscription$.subscribe();
+        await firstValueFrom(subscription$.pipe(filter(({ kind }) => kind === 'acknowledged')));
         await firstValueFrom(client.request$('eth_blockNumber', []));
         server.notify('0x1', { number: '0x10' });
         server.notify('0x1', { number: '0x11' });

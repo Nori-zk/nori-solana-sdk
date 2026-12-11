@@ -179,7 +179,7 @@ export function startProbeMachine({ scheduled$, forced }: ProbeChecks) {
  * @param sources What the connection's checks are made from.
  * @returns The running probe, with `checkNow()`. Its owner ends it with `stop()`.
  */
-export function createConnectionProbeMachine<TAnswer>(sources: ConnectionCheckSources<TAnswer>) {
+export function createConnectionProbeMachine<TReceived, TAnswer>(sources: ConnectionCheckSources<TReceived, TAnswer>) {
     const testQueryCheck = (): ProbeCheck => ({ transportFailure: undefined, check$: () => testQueryCheck$(sources) });
     return startProbeMachine({
         scheduled$: (state$) =>

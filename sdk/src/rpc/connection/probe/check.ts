@@ -20,11 +20,12 @@ export type TransportFailure = { reason: string; code?: number };
 /**
  * What a connection's checks are made from.
  *
+ * @template TReceived What comes in on the connection.
  * @template TAnswer What the test query answers with.
  */
-export interface ConnectionCheckSources<TAnswer> {
+export interface ConnectionCheckSources<TReceived, TAnswer> {
     /** Anything that comes in on the connection: replies, pushes, events. It shows the connection is working. */
-    received$: Observable<unknown>;
+    received$: Observable<TReceived>;
     /** Each time the transport fails. It shows the connection has failed. */
     transportFailures$: Observable<TransportFailure>;
     /**
@@ -105,11 +106,11 @@ export const transportFailureOfClose = (close: ChannelClose): TransportFailure |
  * @param sources The connection's check sources.
  * @returns The outcome, once.
  */
-export const testQueryCheck$ = <TAnswer>({
+export const testQueryCheck$ = <TReceived, TAnswer>({
     testQuery,
     timeoutMs,
     transportFailures$,
-}: ConnectionCheckSources<TAnswer>): Observable<ProbeCheckOutcome> =>
+}: ConnectionCheckSources<TReceived, TAnswer>): Observable<ProbeCheckOutcome> =>
     race(
         transportFailures$.pipe(take(1), map(checkFailedWith)),
         defer(() => testQuery(timeoutMs)).pipe(

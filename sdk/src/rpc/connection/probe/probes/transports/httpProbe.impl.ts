@@ -3,19 +3,24 @@ import { distinctUntilChanged, map, type Observable, shareReplay, switchMap, tak
 import { type ConnectionProbeMachine, createConnectionProbeMachine } from '../../connectionProbe.impl.js';
 import { type TransportFailure } from '../../check.js';
 
-/** What an http connection's probe is made from. */
-export interface HttpConnectionProbeSources {
+/**
+ * What an http connection's probe is made from.
+ *
+ * @template TReceived What a request to the URL comes back with.
+ * @template TAnswer What the test query answers with.
+ */
+export interface HttpConnectionProbeSources<TReceived, TAnswer> {
     /** The endpoint's URLs, in the order the connection tries them. */
     urls: string[];
     /** The connection machine's states, from which the URL it is on is read. */
     connection$: Observable<RunningNode>;
     /** What the requests to one URL say of it, as they come back: those that reached it, and those that did not. */
-    evidenceOf: (url: string) => { received$: Observable<unknown>; transportFailures$: Observable<TransportFailure> };
+    evidenceOf: (url: string) => { received$: Observable<TReceived>; transportFailures$: Observable<TransportFailure> };
     /**
      * One URL asked through the grants for its chain, given `timeoutMs`: its answer once, or an error when it fails or
      * goes unanswered for `timeoutMs` from when the grants send it (the wait for its turn is not counted).
      */
-    testQuery: (url: string, timeoutMs: number) => Observable<unknown>;
+    testQuery: (url: string, timeoutMs: number) => Observable<TAnswer>;
     /** How long a check waits for evidence before it sends the test query, in ms. */
     intervalMs: number;
     /** How long a request of the test query may go unanswered once sent, in ms. */
@@ -50,7 +55,9 @@ export const urlOf = ({ data }: RunningNode, urls: string[]): string => {
  * @param sources The URLs, the connection's states, the evidence per URL, the test query and the timings.
  * @returns The running probe. Its owner ends it with `stop()`.
  */
-export function createHttpConnectionProbeMachine(sources: HttpConnectionProbeSources): ConnectionProbeMachine {
+export function createHttpConnectionProbeMachine<TReceived, TAnswer>(
+    sources: HttpConnectionProbeSources<TReceived, TAnswer>
+): ConnectionProbeMachine {
     const url$ = sources.connection$.pipe(
         map((state) => urlOf(state, sources.urls)),
         distinctUntilChanged(),

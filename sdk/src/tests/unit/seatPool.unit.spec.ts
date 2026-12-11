@@ -66,7 +66,7 @@ function nodeWithLimit(accept: (open: number) => boolean = () => true) {
  *
  * @param server The server.
  * @param chainPosition$ The chain's current block, as its clock would give it.
- * @returns The running websocket, and the internet switch.
+ * @returns The running websocket, the internet switch, and the network probe the switch drives.
  */
 function websocketOver(server: ReturnType<typeof websocketServer>, chainPosition$: Observable<bigint> = new BehaviorSubject(0n)) {
     const { internet, probe } = networkProbe();
@@ -77,7 +77,7 @@ function websocketOver(server: ReturnType<typeof websocketServer>, chainPosition
         EXPECTED_CHAIN_ID,
         chainPosition$
     );
-    return { websocket, internet };
+    return { websocket, internet, probe };
 }
 
 /**
@@ -92,19 +92,20 @@ function asking(websocket: ReturnType<typeof ethereumWebsocket>, name: string, p
     const machine = testSubscriber();
     const events$ = websocket.clientOf(URL, machine).subscription$<unknown>(logsOf(name), priority);
     const seats$ = new BehaviorSubject<'hasSeat' | 'noSeat' | undefined>(undefined);
+    const acknowledgements$ = new BehaviorSubject(0);
     const subscription = events$.subscribe({
         next: (event: SeatedSubscriptionEvent<unknown>) => {
             if (event.kind === 'hasSeat' || event.kind === 'noSeat') seats$.next(event.kind);
+            if (event.kind === 'acknowledged') acknowledgements$.next(acknowledgements$.value + 1);
         },
         error: () => undefined,
     });
     return {
         machine,
-        events$,
         /** Resolves once the subscription's seat is `seat`. */
         seated: (seat: 'hasSeat' | 'noSeat') => firstValueFrom(seats$.pipe(filter((now) => now === seat))),
-        /** Resolves once the node has accepted it on a socket. */
-        accepted: () => firstValueFrom(events$.pipe(filter(({ kind }) => kind === 'acknowledged'))),
+        /** Resolves once the node has accepted it on as many sockets as `times`. */
+        accepted: (times = 1) => firstValueFrom(acknowledgements$.pipe(filter((count) => count >= times))),
         stop: () => subscription.unsubscribe(),
     };
 }
@@ -169,7 +170,7 @@ describe('seat pool: the count', () => {
 
         server.sockets[0].drop('lostWithoutCloseFrame');
 
-        await waitForNode(websocket.connection,'ready');
+        await waitForNode(websocket.connection,'overwhelmed');
         expect(await assumedMaxSubscriptionCount(websocket)).toBe(1);
         // One of the two waits without a seat; the other is made again on the new socket.
         const seats = await Promise.race([
@@ -183,18 +184,20 @@ describe('seat pool: the count', () => {
 
     test('a socket closed with no reason while the internet is down cuts nothing: every subscription is made again on the next socket', async () => {
         const { server } = nodeWithLimit();
-        const { websocket, internet } = websocketOver(server);
+        const { websocket, internet, probe } = websocketOver(server);
         await waitForNode(websocket.connection,'ready');
         const first = asking(websocket, 'first');
         const second = asking(websocket, 'second');
         await first.accepted();
         await second.accepted();
 
+        // The internet stays down until the pool's check of the network has found it down.
         internet.up = false;
         server.sockets[0].drop('lostWithoutCloseFrame');
+        await waitForNode(probe, 'disconnected');
         internet.up = true;
 
-        await firstValueFrom(first.events$.pipe(filter(({ kind }) => kind === 'acknowledged'), take(1)));
+        await first.accepted(2);
         const subscribesOnSecondSocket = () =>
             server.received.filter(({ method, socket }) => method === 'eth_subscribe' && socket === 1).length;
         await firstValueFrom(websocket.metrics$.pipe(filter(() => subscribesOnSecondSocket() === 2)));
@@ -227,7 +230,7 @@ describe('seat pool: pushes', () => {
 
         await busy.seated('noSeat');
         await quiet.seated('hasSeat');
-        await waitForNode(websocket.connection,'ready');
+        await waitForNode(websocket.connection,'overwhelmed');
         expect(await assumedMaxSubscriptionCount(websocket)).toBe(Infinity);
         [busy, quiet].forEach(({ stop }) => stop());
         websocket.socket.complete();
@@ -251,7 +254,7 @@ describe('seat pool: pushes', () => {
 
         server.sockets[0].drop('lostWithoutCloseFrame');
 
-        await waitForNode(websocket.connection,'ready');
+        await waitForNode(websocket.connection,'overwhelmed');
         expect(await assumedMaxSubscriptionCount(websocket)).toBe(1);
         [first, second].forEach(({ stop }) => stop());
         websocket.socket.complete();

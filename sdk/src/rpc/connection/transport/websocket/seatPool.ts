@@ -518,12 +518,14 @@ export function seatPool<TSubscription>(
             // how many were open on the session.
             tooManySubscriptionsCut(atThisUrl(evidenceOfTooManySubscriptions$)),
             tooManySubscriptionsCut(refusedForTooManySubscriptions),
-            // Closed without a reason, if the internet was up. Whether it was up is the network's check forced after the
-            // close, which only an answer to a query sent after it passes. When the session's pushes fell behind the
-            // chain before the close, the endpoint cut us for pushes; otherwise for the count, one fewer than were open
-            // on the session. The push rates and the lag are the ones at the close.
+            // Closed without a reason, with subscriptions open on the session, if the internet was up. A session with
+            // none open was cut for neither. Whether it was up is the network's check forced after the close, which only
+            // an answer to a query sent after it passes. When the session's pushes fell behind the chain before the
+            // close, the endpoint cut us for pushes; otherwise for the count, one fewer than were open on the session.
+            // The push rates and the lag are the ones at the close.
             closedWithoutAReason$.pipe(
                 withLatestFrom(sessionSubscriptions$, pushRatesOfSubscriptionsWithASeat$, busiestSubscription$, lagGrewThisSession$),
+                filter(([, open]) => open.size > 0),
                 switchMap(([, open, pushRates, busiest, lagGrew]) =>
                     networkConnectionProbe.checkNow().pipe(
                         filter(({ passed }) => passed),
