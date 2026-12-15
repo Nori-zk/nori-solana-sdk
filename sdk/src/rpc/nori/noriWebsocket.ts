@@ -6,7 +6,9 @@ import { type ReconnectingWebSocketConfig, type ReconnectingWebSocketSubject } f
 import { websocketConnection, type WebSocketMessageKinds } from '../connection/transport/websocket/websocketConnection.impl.js';
 import { decodeNoriMessage, type NoriReceived } from './noriMessages.js';
 import {
+    decodedPush,
     type PooledTransport,
+    type PushDecode,
     type SeatedSubscriptionEvent,
     type SeatPriority,
     type SubscriptionEvent,
@@ -22,10 +24,12 @@ export type NoriTopic = WebSocketServiceTopicSubscriptionMessage['topic'];
 export interface NoriTopics {
     /**
      * One topic: `hasSeat` or `noSeat` as that changes, and while it has a seat, `acknowledged` each time it is
-     * subscribed on a socket and each message the server publishes on it. It carries on across sockets.
+     * subscribed on a socket and each message the server publishes on it, as `decodeMessage` reads it. It carries on
+     * across sockets.
      */
-    topic$<TMessage extends WebSocketServiceTopicSubscriptionMessage>(
+    topic$<TMessage>(
         topic: NoriTopic,
+        decodeMessage: PushDecode<TMessage>,
         priority: SeatPriority
     ): Observable<SeatedSubscriptionEvent<TMessage>>;
 }
@@ -50,6 +54,39 @@ const isTopicMessage = (message: NoriReceived) => 'topic' in message;
 const isPong = (message: NoriReceived) => 'data' in message;
 
 /**
+ * One topic on one of the websocket's sockets, the one numbered
+ * `socketNumber`: listened for first, then subscribed on that socket, which
+ * the server accepts as it is sent; unsubscribed on that same socket when it
+ * ends, and dropped if that socket has already gone.
+ *
+ * @param socket Nori's reconnecting websocket.
+ * @param socketNumber The socket to make it on, as `serving$` numbers them.
+ * @param topic The topic.
+ * @param decodeMessage How the topic's messages are read; one of no shape it knows is dropped with a warning.
+ * @returns The server accepting it, then each message it publishes on the topic.
+ */
+function topicOnSocket$<TMessage>(
+    socket: ReconnectingWebSocketSubject<NoriRequest, NoriReceived>,
+    socketNumber: number,
+    topic: NoriTopic,
+    decodeMessage: PushDecode<TMessage>
+): Observable<SubscriptionEvent<TMessage>> {
+    return merge(
+        socket.pipe(
+            filter(isTopicMessage),
+            filter((message) => message.topic === topic),
+            map((message) => decodedPush(message, decodeMessage, `Nori's ${topic} topic`)),
+            filter((message) => message !== undefined),
+            map((message): SubscriptionEvent<TMessage> => ({ kind: 'notification', result: message }))
+        ),
+        defer(() => {
+            socket.nextOn(socketNumber, { method: 'subscribe', topic });
+            return of<SubscriptionEvent<TMessage>>({ kind: 'acknowledged' });
+        })
+    ).pipe(finalize(() => socket.nextOn(socketNumber, { method: 'unsubscribe', topic })));
+}
+
+/**
  * What Nori's websocket gives for its topics. Its client is its topics,
  * through the seat pool. Its server never answers a subscribe and never
  * refuses one, so a topic subscribed on a socket is accepted when the
@@ -58,25 +95,9 @@ const isPong = (message: NoriReceived) => 'data' in message;
  */
 const noriWebsocketTransport: PooledTransport<ReconnectingWebSocketSubject<NoriRequest, NoriReceived>, NoriReceived, NoriTopics, NoriTopic> = {
     clientOn: (_socket, _url, subscribe$) => ({
-        topic$: <TMessage extends WebSocketServiceTopicSubscriptionMessage>(topic: NoriTopic, priority: SeatPriority) =>
-            subscribe$<TMessage>(topic, priority),
+        topic$: (topic, decodeMessage, priority) => subscribe$(topic, decodeMessage, priority),
     }),
-    subscriptionOnSession$: (socket, socketNumber, topic): Observable<SubscriptionEvent<unknown>> =>
-        merge(
-            // Listened for first, then subscribed on this socket.
-            socket.pipe(
-                filter(isTopicMessage),
-                filter((message) => message.topic === topic),
-                map((message): SubscriptionEvent<unknown> => ({ kind: 'notification', result: message }))
-            ),
-            defer(() => {
-                socket.nextOn(socketNumber, { method: 'subscribe', topic });
-                return of<SubscriptionEvent<unknown>>({ kind: 'acknowledged' });
-            })
-        ).pipe(
-            // Unsubscribed on this socket when it ends here; dropped if this socket has already gone.
-            finalize(() => socket.nextOn(socketNumber, { method: 'unsubscribe', topic }))
-        ),
+    subscriptionOnSession$: (socket, socketNumber, topic, decodeMessage) => topicOnSocket$(socket, socketNumber, topic, decodeMessage),
     closeIndicatesTooManySubscriptions: () => false,
     refusalIndicatesTooManySubscriptions: () => false,
     closeIndicatesTooManyPushes: () => false,

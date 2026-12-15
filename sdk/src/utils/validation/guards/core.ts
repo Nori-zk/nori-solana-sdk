@@ -402,7 +402,15 @@ export const diagnose = <T>(
         `${path}: expected ${getFullTypeName(fn) || 'valid value'}, got ${identify(val)}`
       );
     }
-    // Don't recurse if constraint failed
+    // An array guard also fails for an element: each element that fails is named under it
+    const inner = meta?.inner;
+    if (inner && Array.isArray(val)) {
+      const elementErrorsBefore = errors.length;
+      val.forEach((element, index) => diagnose(inner, element, `${path}[${index}]`, errors));
+      for (let i = elementErrorsBefore; i < errors.length; i++) {
+        errors[i] = `  ${errors[i]}`;
+      }
+    }
     return errors;
   }
 

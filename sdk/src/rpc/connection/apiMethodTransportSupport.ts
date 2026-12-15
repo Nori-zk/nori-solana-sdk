@@ -1,10 +1,16 @@
 import { type SeatPriority } from './transport/websocket/seatPool.js';
 
+/** The transports a request can go through: http, the websocket and the wallet. */
+export const REQUEST_TRANSPORTS = ['http', 'websocket', 'wallet'] as const;
+
 /** A transport a request can go through: http, the websocket or the wallet. */
-export type RequestTransport = 'http' | 'websocket' | 'wallet';
+export type RequestTransport = (typeof REQUEST_TRANSPORTS)[number];
+
+/** The transports that serve subscriptions: the websocket and the wallet. */
+export const SUBSCRIPTION_TRANSPORTS = ['websocket', 'wallet'] as const;
 
 /** A transport that serves subscriptions: the websocket or the wallet. */
-export type SubscriptionTransport = 'websocket' | 'wallet';
+export type SubscriptionTransport = (typeof SUBSCRIPTION_TRANSPORTS)[number];
 
 /** The order Ethereum's transports are tried in, per kind of request; the configurer's. */
 export interface EthereumOrder {

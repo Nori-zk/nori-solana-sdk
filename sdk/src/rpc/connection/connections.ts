@@ -53,8 +53,10 @@ import {
     providedSubscriptionTransports,
     providedTransportsFor,
     type RequestKind,
+    REQUEST_TRANSPORTS,
     type RequestTransport,
     seatPriorityOf,
+    SUBSCRIPTION_TRANSPORTS,
     type SubscriptionTransport,
     TransportsNotProvidedError,
 } from './apiMethodTransportSupport.js';
@@ -70,9 +72,6 @@ import { createNetworkConnectionProbeMachine } from './probe/probes/network/netw
 import { createTestEndpointsConnectionProbeMachine, type NetworkOptions } from './probe/probes/network/testEndpointsProbe.impl.js';
 import { type SeatedSubscriptionEvent, SeatPoolReleasedError } from './transport/websocket/seatPool.js';
 import { isNode, type RunningNode } from '@yaw-rx/ystate/selectors';
-
-/** The transports that can serve subscriptions on Ethereum. */
-const ETHEREUM_SUBSCRIPTION_TRANSPORTS: readonly RequestTransport[] = ['websocket', 'wallet'];
 
 /** What makes up the Ethereum chain object: the transports the app configured. */
 export interface EthereumTransports {
@@ -197,7 +196,7 @@ function walletState$(wallet: EthereumWallet['wallet'] | SolanaWallet['wallet'])
 function orderFor<TTransport extends RequestTransport>(
     kind: RequestKind,
     given: TTransport[] | undefined,
-    capable: TTransport[],
+    capable: readonly TTransport[],
     configured: (transport: TTransport) => boolean
 ): TTransport[] {
     if (given !== undefined) return given;
@@ -233,9 +232,9 @@ export function ethereumChain(
     const provided: ProvidedTransports = { http: configured('http'), websocket: configured('websocket'), wallet: configured('wallet') };
     const transportName = (transport: RequestTransport): TransportName => `ethereum.${transport}`;
     const configurersOrder: Record<RequestKind, RequestTransport[]> = {
-        calls: orderFor('calls', order.calls, ['http', 'websocket', 'wallet'], configured),
-        logs: orderFor('logs', order.logs, ['http', 'websocket', 'wallet'], configured),
-        subscriptions: orderFor('subscriptions', order.subscriptions, ['websocket', 'wallet'], configured),
+        calls: orderFor('calls', order.calls, REQUEST_TRANSPORTS, configured),
+        logs: orderFor('logs', order.logs, REQUEST_TRANSPORTS, configured),
+        subscriptions: orderFor('subscriptions', order.subscriptions, SUBSCRIPTION_TRANSPORTS, configured),
     };
     const configuredTransports: ConfiguredTransports = { chain: 'ethereum', order: configurersOrder, provided };
 
@@ -257,7 +256,7 @@ export function ethereumChain(
      * @throws As `providedSubscriptionTransports`.
      */
     const subscriptionTransportsFor = (support: ApiMethodTransportSupport): SubscriptionTransport[] =>
-        providedSubscriptionTransports(support, configurersOrder.subscriptions, provided, ETHEREUM_SUBSCRIPTION_TRANSPORTS, 'ethereum').filter(
+        providedSubscriptionTransports(support, configurersOrder.subscriptions, provided, SUBSCRIPTION_TRANSPORTS, 'ethereum').filter(
             (transport) => transport !== 'http'
         );
 

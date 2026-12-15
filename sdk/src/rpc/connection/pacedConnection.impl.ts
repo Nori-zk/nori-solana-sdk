@@ -27,10 +27,16 @@ type PacedNodes<TServing extends ConnectionNodes['ready']> = { ready: TServing }
     typeof pacedOf<TServing>
 >['nodes'];
 
-/** What the transitions of a graph spreading `pacedOf` react to. */
-export interface PacedTransitionsOptions<TServing extends ConnectionNodes['ready']> {
+/**
+ * What the transitions of a graph spreading `pacedOf` react to.
+ *
+ * @template TServing What `ready` carries.
+ * @template TClient The transport's client over the grants.
+ * @template TAnswer What the transport's requests answer with.
+ */
+export interface PacedTransitionsOptions<TServing extends ConnectionNodes['ready'], TClient, TAnswer> {
     /** The connection's clients over its grants, whose count and rate it follows. */
-    granted: GrantedClients<unknown>;
+    granted: GrantedClients<TClient, TAnswer>;
     /** The machine's states, from `currentNode$`. */
     state$: Observable<StateUnion<PacedNodes<TServing>> | RunningNode>;
     /** The endpoint a serving node serves, whose grants it follows (default: its `url`). */
@@ -48,7 +54,9 @@ export interface PacedTransitionsOptions<TServing extends ConnectionNodes['ready
  * @param options The grants, the machine's states, and which endpoint a node serves.
  * @returns The transitions, by name.
  */
-export function pacedTransitions<TServing extends ConnectionNodes['ready']>(options: PacedTransitionsOptions<TServing>) {
+export function pacedTransitions<TServing extends ConnectionNodes['ready'], TClient, TAnswer>(
+    options: PacedTransitionsOptions<TServing, TClient, TAnswer>
+) {
     const { granted, state$ } = options;
     type Nodes = PacedNodes<TServing>;
     const endpointOf = options.endpointOf ?? ((serving: ResolveNodeData<Nodes, 'ready' | 'overwhelmed'>) => serving.url);

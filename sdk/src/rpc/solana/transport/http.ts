@@ -110,7 +110,7 @@ function createTransportNamingUnansweredRequests(rpcUrl: string, timeoutMs: numb
  * @param send$ Sends a request on its subscriber's turn.
  * @returns The RPC.
  */
-function createSolanaRpc(rpcUrl: string, timeoutMs: number, send$: GrantedSend) {
+function createSolanaRpc(rpcUrl: string, timeoutMs: number, send$: GrantedSend<unknown>) {
     const transport = createTransportNamingUnansweredRequests(rpcUrl, timeoutMs);
     const granted: RpcTransport = <TResponse>(config: Parameters<RpcTransport>[0]) =>
         new Promise<RpcResponse<TResponse>>((resolve, reject) => {
@@ -232,7 +232,7 @@ export function solanaHttp(options: SolanaHttpOptions, network: NetworkMachine) 
 
     const { requestTimeoutMs } = resolveHealthCheckTimings(options);
 
-    const connection = httpConnection<SolanaRpc>({
+    const connection = httpConnection({
         ...options,
         urls: rpcUrls,
         transport: {

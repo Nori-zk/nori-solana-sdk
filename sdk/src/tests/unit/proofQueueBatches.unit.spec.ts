@@ -99,7 +99,7 @@ const currentWith = (machine: ReturnType<typeof createProofQueueBatchesMachine>,
     firstValueFrom(
         machine.state$.pipe(
             filter(isNode('current')),
-            map(({ data }) => describeView((data as { view: ProofQueueBatchesView }).view)),
+            map(({ data }) => describeView(data.view)),
             filter((described) => described === view),
             timeout({
                 first: timeoutMs,
@@ -252,7 +252,7 @@ describe('proof queue batch requests machine', () => {
             FAST_TIMINGS
         );
         const waiting = await waitForNode(proofQueueBatchRequests, 'waitingForConnectionWhileLoading');
-        expect((waiting.data as { waitingOn: string[] }).waitingOn).toEqual(['ethereum']);
+        expect(waiting.data.waitingOn).toEqual(['ethereum']);
 
         world.ethereumAnswers = true;
         expect(await loadedIds(proofQueueBatchRequests)).toBe('8,9,10,11');

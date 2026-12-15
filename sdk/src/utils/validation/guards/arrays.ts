@@ -33,9 +33,8 @@ type TupleUnion<T, Min extends number, Max extends number> = AccumulatorRange<
 // ============================================================================
 
 /**
- * Creates a variable-length array validator.
- * NOTE: The guard function checks only that it's an array, NOT the elements.
- * Element validation is handled by the diagnose function.
+ * Creates a variable-length array validator: an array, and each of its elements. `diagnose` names each element that
+ * fails.
  *
  * @example
  * const isStringArray = isArray(isString);
@@ -44,7 +43,7 @@ type TupleUnion<T, Min extends number, Max extends number> = AccumulatorRange<
 export const isArray = <T>(inner: ValidatorFn<T>): ValidatorFn<T[]> =>
   guard<T[]>(
     function isArray(val: unknown): val is T[] {
-      return Array.isArray(val);
+      return Array.isArray(val) && val.every(inner);
     },
     { inner: inner as ValidatorFn<unknown> }
   );
@@ -62,8 +61,7 @@ export interface FixedLengthConstraint {
 }
 
 /**
- * Creates a fixed-length array validator that returns a tuple type.
- * NOTE: The guard function checks only array type and length, NOT the elements.
+ * Creates a fixed-length array validator that returns a tuple type: the array's length, and each of its elements.
  *
  * @example
  * const isStringTriple = isArrayOfLength(isString, 3);
@@ -77,7 +75,7 @@ export const isArrayOfLength = <T, N extends number>(
     function isArrayOfLength(val: unknown): val is Tuple<T, N> {
       if (!Array.isArray(val)) return false;
       if (val.length !== len) return false;
-      return true;
+      return val.every(inner);
     },
     {
       inner: inner as ValidatorFn<unknown>,
@@ -106,8 +104,8 @@ export interface ArrayConstraints {
 }
 
 /**
- * Creates an array validator with length constraints and union of tuple types.
- * NOTE: The guard function checks only array type and length, NOT the elements.
+ * Creates an array validator with length constraints and union of tuple types: the array's length, and each of its
+ * elements.
  *
  * The return type is a union of all valid tuple lengths from minLength to maxLength.
  *
@@ -134,7 +132,7 @@ export const isArrayOfBoundedLength = <
         return false;
       if (options.maxLength !== undefined && val.length > options.maxLength)
         return false;
-      return true;
+      return val.every(inner);
     },
     {
       inner: inner as ValidatorFn<unknown>,

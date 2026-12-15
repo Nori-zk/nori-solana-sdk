@@ -3,8 +3,8 @@ import { messageOf } from '../../../../utils/messageOf.js';
 import {
     type InferSchemaType,
     isAnything,
+    hasAtLeastStructure,
     isEitherField,
-    isExactStructure,
     isNull,
     isNumber,
     isOptionalField,
@@ -15,10 +15,12 @@ import { type ReconnectingWebSocketSubject, type WebSocketHeartbeat } from './we
 import { type WebSocketMessageKinds } from './websocketConnection.impl.js';
 import {
     type PooledSubscribe,
+    type PushDecode,
     type SeatedSubscriptionEvent,
     type SeatPriority,
     type SubscriptionEvent,
     SubscriptionRefusedError,
+    decodedPush,
 } from './seatPool.js';
 
 /**
@@ -76,13 +78,14 @@ export const isJsonRpcErrorReply = (message: JsonRpcReceived) => 'error' in mess
 
 /**
  * Whether a value is a JSON-RPC message an RPC node's websocket receives.
- * Messages come from outside, so they are checked, not assumed.
+ * Messages come from outside, so they are checked, not assumed: each has the
+ * fields its kind needs, and a node may send more, which are let through.
  *
  * @param value A value parsed from a message.
  * @returns `true` for a reply with its result, a reply with an error, or a push.
  */
 const isJsonRpcReceived = (value: unknown) =>
-    isExactStructure(value, resultReplySchema) || isExactStructure(value, errorReplySchema) || isExactStructure(value, pushSchema);
+    hasAtLeastStructure(value, resultReplySchema) || hasAtLeastStructure(value, errorReplySchema) || hasAtLeastStructure(value, pushSchema);
 
 /**
  * How an RPC node's websocket text becomes a JSON-RPC message.
@@ -210,7 +213,7 @@ export const jsonRpcMessageKinds: WebSocketMessageKinds<JsonRpcRequest, JsonRpcR
  * @param reply A reply, as parsed.
  * @returns Its error's code, message and data, or `undefined`.
  */
-export const jsonRpcErrorOf = (reply: unknown) => (isExactStructure(reply, errorReplySchema) ? reply.error : undefined);
+export const jsonRpcErrorOf = (reply: unknown) => (hasAtLeastStructure(reply, errorReplySchema) ? reply.error : undefined);
 
 /** What to subscribe to on an RPC node's websocket: the subscribe method, its params, and the matching unsubscribe method. */
 export type JsonRpcSubscription = { subscribeMethod: string; params: unknown[]; unsubscribeMethod: string };
@@ -230,15 +233,17 @@ export type JsonRpcSubscription = { subscribeMethod: string; params: unknown[]; 
  * @param socket The reconnecting websocket.
  * @param socketNumber The socket to make it on, as `serving$` numbers them.
  * @param subscription What to subscribe to.
+ * @param decodePush How the subscription reads its pushes; a push of no shape it knows is dropped with a warning.
  * @param timeoutMs How long to wait for the subscribe's reply.
- * @returns The node accepting it, then each notification's result.
+ * @returns The node accepting it, then each notification's result as `decodePush` reads it.
  */
-export function jsonRpcSubscriptionOnSocket$<TResult>(
+export function jsonRpcSubscriptionOnSocket$<TPush>(
     socket: JsonRpcSocket,
     socketNumber: number,
     { subscribeMethod, params, unsubscribeMethod }: JsonRpcSubscription,
+    decodePush: PushDecode<TPush>,
     timeoutMs: number
-): Observable<SubscriptionEvent<TResult>> {
+): Observable<SubscriptionEvent<TPush>> {
     return jsonRpcRequest$(socket, subscribeMethod, params, timeoutMs, socketNumber).pipe(
         // No reply ends it with that error; a reply refusing it ends it with `SubscriptionRefusedError`.
         catchError((error: unknown) =>
@@ -250,11 +255,13 @@ export function jsonRpcSubscriptionOnSocket$<TResult>(
         ),
         switchMap((subscriptionId) =>
             merge(
-                of<SubscriptionEvent<TResult>>({ kind: 'acknowledged' }),
+                of<SubscriptionEvent<TPush>>({ kind: 'acknowledged' }),
                 socket.pipe(
                     filter(isJsonRpcPush),
                     filter((push) => push.params.subscription === subscriptionId),
-                    map((push): SubscriptionEvent<TResult> => ({ kind: 'notification', result: push.params.result as TResult }))
+                    map((push) => decodedPush(push.params.result, decodePush, `The node behind ${subscribeMethod}`)),
+                    filter((result) => result !== undefined),
+                    map((result): SubscriptionEvent<TPush> => ({ kind: 'notification', result }))
                 )
             ).pipe(
                 // When it ends on this socket, it is unsubscribed on this socket; no reply is waited for.
@@ -270,10 +277,14 @@ export interface WebSocketRpc {
     request$(method: string, params: unknown[]): Observable<unknown>;
     /**
      * One JSON-RPC subscription, through the seat pool: `hasSeat` or `noSeat` as that changes, and while it has a
-     * seat, `acknowledged` each time the node accepts it on a socket and each notification's result. It carries on
-     * across sockets; it errors when the node refuses it.
+     * seat, `acknowledged` each time the node accepts it on a socket and each notification's result, as `decodePush`
+     * reads it. It carries on across sockets; it errors when the node refuses it.
      */
-    subscription$<TResult>(subscription: JsonRpcSubscription, priority: SeatPriority): Observable<SeatedSubscriptionEvent<TResult>>;
+    subscription$<TPush>(
+        subscription: JsonRpcSubscription,
+        decodePush: PushDecode<TPush>,
+        priority: SeatPriority
+    ): Observable<SeatedSubscriptionEvent<TPush>>;
 }
 
 /**
@@ -292,6 +303,6 @@ export function webSocketRpc(
 ): WebSocketRpc {
     return {
         request$: (method, params) => jsonRpcRequest$(socket, method, params, timeoutMs),
-        subscription$: <TResult>(subscription: JsonRpcSubscription, priority: SeatPriority) => subscribe$<TResult>(subscription, priority),
+        subscription$: (subscription, decodePush, priority) => subscribe$(subscription, decodePush, priority),
     };
 }

@@ -20,8 +20,9 @@ import {
 } from 'rxjs';
 import { createBridgeStateMachine } from '../../bridgeState/bridgeState.impl.js';
 import { createFinalizedBlockMachine } from '../../bridgeState/finalizedBlock.impl.js';
-import { ETHEREUM_NETWORKS, type EthereumNetwork } from '../../chains/ethereum.const.js';
-import { SOLANA_NETWORKS, type SolanaNetwork } from '../../chains/solana.const.js';
+import { ETHEREUM_NETWORKS } from '../../chains/ethereum.const.js';
+import { SOLANA_NETWORKS } from '../../chains/solana.const.js';
+import { isKeyOf, isNumberArray } from '../../utils/validation/index.js';
 import { createBridgeStateMachine as createBridgeStateAccountMachine } from '../../proofQueue/bridgeState.impl.js';
 import { createCommittedProofQueueBatchesMachine } from '../../proofQueue/committedProofQueueBatches.impl.js';
 import { createConnections } from '../../rpc/connection/connections.js';
@@ -50,21 +51,11 @@ function env(name: string): string {
     return value;
 }
 
-/**
- * Whether a name is one of the Ethereum networks the sdk knows.
- *
- * @param name The name.
- * @returns `true` for a key of `ETHEREUM_NETWORKS`.
- */
-const isEthereumNetwork = (name: string): name is EthereumNetwork => name in ETHEREUM_NETWORKS;
+/** Whether a name is one of the Ethereum networks the sdk knows: a key of `ETHEREUM_NETWORKS`. */
+const isEthereumNetwork = isKeyOf(ETHEREUM_NETWORKS);
 
-/**
- * Whether a name is one of the Solana networks the sdk knows.
- *
- * @param name The name.
- * @returns `true` for a key of `SOLANA_NETWORKS`.
- */
-const isSolanaNetwork = (name: string): name is SolanaNetwork => name in SOLANA_NETWORKS;
+/** Whether a name is one of the Solana networks the sdk knows: a key of `SOLANA_NETWORKS`. */
+const isSolanaNetwork = isKeyOf(SOLANA_NETWORKS);
 
 /**
  * A node's data as the run's output shows it: its plain values, with bigints written out, leaving out the objects,
@@ -140,9 +131,10 @@ describe('a token deposit from Ethereum to Solana', () => {
             const proofQueueAddress = env('NORI_ETH_PROOF_QUEUE_ADDRESS');
             const privateKey = env('ETH_PRIVATE_KEY');
             const ethereumSigner = new Wallet(privateKey.startsWith('0x') ? privateKey : `0x${privateKey}`);
-            const recipient = await createKeyPairSignerFromBytes(
-                Uint8Array.from(JSON.parse(readFileSync(env('SOLANA_PAYER_KEYPAIR_PATH'), 'utf8')) as number[])
-            );
+            const keypair: unknown = JSON.parse(readFileSync(env('SOLANA_PAYER_KEYPAIR_PATH'), 'utf8'));
+            if (!isNumberArray(keypair))
+                throw new Error('SOLANA_PAYER_KEYPAIR_PATH must name a keypair file: a JSON list of its bytes.');
+            const recipient = await createKeyPairSignerFromBytes(Uint8Array.from(keypair));
 
             // The machines an app starts once, which a token deposit observes.
             const bridgeStateAccount = createBridgeStateAccountMachine(connections);

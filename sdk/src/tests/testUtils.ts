@@ -660,7 +660,7 @@ interface TestEndpoint {
  * @param endpoint How the endpoint takes a request.
  * @returns The client.
  */
-function grantedFakeProvider(provider: EthereumProvider, send$: GrantedSend, endpoint: TestEndpoint): JsonRpcProvider {
+function grantedFakeProvider(provider: EthereumProvider, send$: GrantedSend<unknown>, endpoint: TestEndpoint): JsonRpcProvider {
     return new Proxy(provider, {
         get: (target, key) => {
             const value: unknown = Reflect.get(target, key);
@@ -692,7 +692,7 @@ function grantedFakeProvider(provider: EthereumProvider, send$: GrantedSend, end
  * @param endpoint How the endpoint takes a request.
  * @returns The client.
  */
-function grantedFakeRpc(rpc: SolanaRpc, send$: GrantedSend, endpoint: TestEndpoint): SolanaRpc {
+function grantedFakeRpc(rpc: SolanaRpc, send$: GrantedSend<unknown>, endpoint: TestEndpoint): SolanaRpc {
     return new Proxy(rpc, {
         get: (target, key) => {
             const method: unknown = Reflect.get(target, key);
@@ -843,7 +843,7 @@ export function createTestConnections(
     const networkWentOffline$ = network$.pipe(filter((status) => status === 'offline'));
     const networkCameOnline$ = network$.pipe(filter((status) => status === 'online'));
 
-    const ethereumConnection = httpConnection<JsonRpcProvider>({
+    const ethereumConnection = httpConnection({
         ...FAST_TIMINGS,
         urls: [ETHEREUM_URL],
         expectedChain: EXPECTED_CHAIN_ID.toString(),
@@ -857,7 +857,7 @@ export function createTestConnections(
         networkCameOnline$,
     });
 
-    const solanaConnection = httpConnection<SolanaRpc>({
+    const solanaConnection = httpConnection({
         ...FAST_TIMINGS,
         urls: [SOLANA_URL],
         expectedChain: EXPECTED_GENESIS_HASH,

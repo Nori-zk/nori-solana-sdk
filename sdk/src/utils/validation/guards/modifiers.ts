@@ -81,3 +81,20 @@ export function isOneOf<T extends string | number | boolean | null>(values: read
     return values.some((value) => value === val);
   });
 }
+
+/**
+ * Factory function that creates a type guard validator for a field holding one of an object's own keys: a name in a
+ * map of known networks, clusters or chains.
+ *
+ * @param object - The object whose keys are allowed
+ * @returns ValidatorFn - Validator function narrowing to the object's string keys
+ *
+ * @example
+ * const isSolanaNetwork = isKeyOf(SOLANA_NETWORKS);
+ * // Returns: (val: unknown) => val is 'mainnet' | 'devnet' | 'testnet'
+ */
+export function isKeyOf<O extends object>(object: O): ValidatorFn<keyof O & string> {
+  return guard(function isKeyOf(val: unknown): val is keyof O & string {
+    return typeof val === 'string' && Object.hasOwn(object, val);
+  });
+}

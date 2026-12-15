@@ -10,11 +10,14 @@ import {
     filter,
     map,
     merge,
+    mergeMap,
     NEVER,
     type Observable,
     of,
     ReplaySubject,
+    retry,
     scan,
+    share,
     skipWhile,
     startWith,
     Subject,
@@ -26,19 +29,19 @@ import {
     timer,
 } from 'rxjs';
 import { type RunningMachine, type RunningMachineSet } from '@yaw-rx/ystate';
+import { type Block } from 'ethers';
+import { positionReached$ } from '../../../chains/chainClock.impl.js';
 import { currentNode$ } from '../../../utils/machines.js';
 import { messageOf } from '../../../utils/messageOf.js';
-import { MAX_BLOCK_RANGE_PER_QUERY } from '../../eth/blockRanges.js';
-import { blockNumber$ } from '../../eth/blockNumber.js';
 import { ethRpcRead$ } from '../../eth/ethRpcRead.js';
-import { type EthereumLog, type EthereumNewHead, type EthereumPushOf } from '../../eth/pushes.js';
+import { type EthereumLog, type EthereumNewHead } from '../../eth/pushes.js';
 import { type SolanaPush } from '../../solana/solanaChanges.impl.js';
 import { type EthereumLogsFilter } from '../../eth/topics.js';
 import { type ApiMethodTransportSupport, providedTransportsFor, type SubscriptionTransport } from '../apiMethodTransportSupport.js';
 import { ChainChangesGraph, type ChainChangesState } from './chainChanges.js';
 import { type SeatedSubscriptionEvent, type SubscriptionEvent, SubscriptionRefusedError } from '../transport/websocket/seatPool.js';
 import {
-    type Ethereum,
+    type ChainConnections,
     ethereumCallsUsable$,
     forCalls$,
     forLogs$,
@@ -46,18 +49,23 @@ import {
 } from '../connections.js';
 import { isEdge, nodeDataOnEntry$, nodeOnEntry$ } from '@yaw-rx/ystate/selectors';
 
-/** Where a poll got to: the latest block or slot, and whether the ones it covered changed the chain. */
-export type Poll = {
+/**
+ * Where a poll got to: the latest block or slot, whether the ones it covered changed the chain, and what it read of
+ * them. `TPolled` is what one poll reads.
+ */
+export type Poll<TPolled = never> = {
     lastPolled: number;
     changed: boolean;
+    /** What the poll read, as it came back; left out by a poll that reads nothing. */
+    polled?: readonly TPolled[];
 };
 
 /**
  * How one chain's changes machine subscribes and polls: what is the chain's
- * own. `TTransport` is the transports it subscribes on, and `TPush` what each
- * push of its subscription carries.
+ * own. `TTransport` is the transports it subscribes on, `TPush` what each
+ * push of its subscription carries, and `TPolled` what each of its polls reads.
  */
-export interface ChainChangesOptions<TTransport extends SubscriptionTransport, TPush> {
+export interface ChainChangesOptions<TTransport extends SubscriptionTransport, TPush, TPolled = never> {
     /** The transports its API method's subscriptions go through that are usable, in that order, as it changes. */
     subscribable$: Observable<TTransport[]>;
     /**
@@ -68,12 +76,12 @@ export interface ChainChangesOptions<TTransport extends SubscriptionTransport, T
      */
     seatedOn: (started$: Observable<RunningMachine>) => Partial<Record<TTransport, Observable<SeatedSubscriptionEvent<TPush>>>>;
     /**
-     * One poll from `lastPolled`, its requests on the machine's turns: the
-     * latest block or slot, and whether the chain changed since; `undefined`
-     * when none arrived. The first poll, with no `lastPolled`, only reads the
-     * latest one.
+     * One poll, its requests on the machine's turns: the latest block or slot,
+     * whether the chain changed, and what it read; `undefined` when no block or
+     * slot newer than `lastPolled` arrived. The first poll, with no
+     * `lastPolled`, only reads the latest one.
      */
-    poll$: (lastPolled: number | undefined, machine: RunningMachine) => Observable<Poll | undefined>;
+    poll$: (lastPolled: number | undefined, machine: RunningMachine) => Observable<Poll<TPolled> | undefined>;
     /** Whether the chain can serve a poll, as it changes. */
     callsUsable$: Observable<boolean>;
     /** How often it polls while no transport can subscribe. */
@@ -120,16 +128,21 @@ interface HeldSubscription<TPush> {
  * moves it to polling.
  *
  * @param options How the chain subscribes and polls.
- * @returns The running machine; `changes` counts the changes. Its control:
+ * @returns The running machine; `changes` counts the changes. It hands out:
+ *   - `pushes$`: what each push carries, while subscribed.
+ *   - `latest$`: the latest it observed, as it came: each push while subscribed, and while polling what each poll
+ *     found at the block or slot the clock reports. Nothing is compared with what was delivered before, so it is no
+ *     record of every change: a stretch it did not observe is a gap, for whoever holds the records to find.
+ *   Its control:
  *   - `stop()`: stops the machine and its seat requests.
  */
-export function startChainChangesMachine<TTransport extends SubscriptionTransport, TPush>({
+export function startChainChangesMachine<TTransport extends SubscriptionTransport, TPush, TPolled = never>({
     subscribable$: usable$,
     seatedOn,
     poll$,
     callsUsable$,
     pollIntervalMs,
-}: ChainChangesOptions<TTransport, TPush>) {
+}: ChainChangesOptions<TTransport, TPush, TPolled>) {
     const stoppedRunning$ = new Subject<void>();
     const started$ = new ReplaySubject<RunningMachineSet<typeof ChainChangesGraph.nodes, typeof ChainChangesGraph.edges>>(1);
     const running$ = new ReplaySubject<RunningMachine>(1);
@@ -261,6 +274,33 @@ export function startChainChangesMachine<TTransport extends SubscriptionTranspor
 
     const entered$ = nodeOnEntry$(state$);
 
+    // Each poll while polling, shared: the `polls` transition counts it, and `latest$` hands out what it read.
+    const polls$ = nodeDataOnEntry$(state$, 'polling').pipe(
+        switchMap(({ lastPolled }) =>
+            // It polls only while the chain can serve a poll, and waits in `polling` otherwise.
+            callsUsable$.pipe(
+                switchMap((usable) =>
+                    !usable
+                        ? NEVER
+                        : // The first poll goes out at once: it is where the machine starts following from.
+                          (lastPolled === undefined
+                              ? timer(pollIntervalMs, pollIntervalMs).pipe(startWith(0))
+                              : timer(pollIntervalMs, pollIntervalMs)
+                          ).pipe(
+                              exhaustMap(() =>
+                                  running$.pipe(
+                                      take(1),
+                                      switchMap((machine) => poll$(lastPolled, machine))
+                                  )
+                              ),
+                              filter((poll) => poll !== undefined)
+                          )
+                )
+            )
+        ),
+        share()
+    );
+
     const machine = ChainChangesGraph.implement({
         pushes: {
             $: () =>
@@ -346,31 +386,9 @@ export function startChainChangesMachine<TTransport extends SubscriptionTranspor
             }),
         },
         polls: {
-            $: () =>
-                nodeDataOnEntry$(state$, 'polling').pipe(
-                    switchMap(({ lastPolled }) =>
-                        // It polls only while the chain can serve a poll, and waits in `polling` otherwise.
-                        callsUsable$.pipe(
-                            switchMap((usable) =>
-                                !usable
-                                    ? NEVER
-                                    : // The first poll goes out at once: it is where the machine starts following from.
-                                      (lastPolled === undefined
-                                          ? timer(pollIntervalMs, pollIntervalMs).pipe(startWith(0))
-                                          : timer(pollIntervalMs, pollIntervalMs)
-                                      ).pipe(
-                                          exhaustMap(() =>
-                                              running$.pipe(
-                                                  take(1),
-                                                  switchMap((machine) => poll$(lastPolled, machine))
-                                              )
-                                          ),
-                                          filter((poll) => poll !== undefined)
-                                      )
-                            )
-                        )
-                    )
-                ),
+            // Where the poll got to and whether it found a change; what it read goes out on `latest$`, never through
+            // the machine's own state.
+            $: () => polls$.pipe(map(({ lastPolled, changed }) => ({ lastPolled, changed }))),
             next: ({ lastPolled, changed }, _dest, source) => ({
                 ...source,
                 lastPolled,
@@ -414,11 +432,25 @@ export function startChainChangesMachine<TTransport extends SubscriptionTranspor
         map(({ result }) => result)
     );
 
+    // The latest it observed, as it came: each push while subscribed, and what each poll found while polling. A
+    // failed poll ends nothing here: the polls are followed again on the next entry into `polling`.
+    const latest$: Observable<TPush | TPolled> = merge(
+        pushes$,
+        polls$.pipe(
+            mergeMap((poll) => poll.polled ?? []),
+            retry()
+        )
+    );
+
     // ystate's own stop, kept before `stop` below replaces it on the machine.
     const { stop } = running;
     return Object.assign(running, {
+        // CHECKME AI TRASH: `pushes$` is a subset of `latest$` (the same pushes, without what polls find). A consumer
+        // that takes `pushes$` gets nothing while polling, which brings back the dependence on the mode `latest$` removes.
         /** Each push the machine counts as a change, with what it carries; for a reading machine's `pushedBy`. */
         pushes$,
+        /** The latest it observed, as it came: each push while subscribed, and what each poll found while polling. */
+        latest$,
         stop: () => {
             stop();
             holding.unsubscribe();
@@ -427,14 +459,32 @@ export function startChainChangesMachine<TTransport extends SubscriptionTranspor
 }
 
 /**
+ * A number as a JSON-RPC quantity, the form a subscription pushes it in: hex, `0x` first, no leading zeros.
+ *
+ * @param value The number.
+ * @returns The quantity.
+ */
+const hexQuantity = (value: number): string => `0x${value.toString(16)}`;
+
+/**
  * Starts following whether Ethereum changes: subscribed on the first
  * transport its API method's subscriptions go through (the configurer's
  * subscriptions order with the method's transport support applied) that is
  * usable and has a seat in its pool, else polling through the reads the
  * support allows.
  *
- * Its pushes are what the subscription pushes: each new head
- * (`EthereumNewHead`), or with a logs filter each log (`EthereumLog`).
+ * Subscribed, it makes no call: each push is handed out on `latest$` as it
+ * came, each new head (`EthereumNewHead`), or with a logs filter each log
+ * (`EthereumLog`).
+ *
+ * Polling, each poll takes the block the Ethereum clock says the chain is at,
+ * with no request. When that block is newer than the last one polled, it
+ * makes one call, which is the data, and hands out what came back on
+ * `latest$`: with a logs filter the matching logs in that block, read from
+ * the clock and not from the last block read; with none, the latest block
+ * (`Block`). While the connection is down nothing is polled, so the blocks
+ * that pass meanwhile are left as a gap, as they are while a subscription is
+ * down.
  *
  * @param chain The Ethereum chain.
  * @param logsFilter The logs that count as a change; every new block when omitted.
@@ -444,11 +494,23 @@ export function startChainChangesMachine<TTransport extends SubscriptionTranspor
  * @throws As `providedSubscriptionTransports` and `providedSupportedTransportsInConfigurersOrder`, when the
  *   configuration cannot serve the support.
  */
-export function createChainChangesMachine<TFilter extends EthereumLogsFilter | undefined = undefined>(
-    chain: Ethereum,
-    logsFilter?: TFilter,
+// Every new block: called without a logs filter. With `strictNullChecks` off, an `undefined` filter would also match
+// the overload below, so this one comes first.
+export function createChainChangesMachine(
+    chain: ChainConnections['ethereum'],
+    logsFilter?: undefined,
+    transportSupport?: ApiMethodTransportSupport
+): ChainChanges<EthereumNewHead, Block>;
+export function createChainChangesMachine(
+    chain: ChainConnections['ethereum'],
+    logsFilter: EthereumLogsFilter,
+    transportSupport?: ApiMethodTransportSupport
+): ChainChanges<EthereumLog, EthereumLog>;
+export function createChainChangesMachine(
+    chain: ChainConnections['ethereum'],
+    logsFilter?: EthereumLogsFilter,
     transportSupport: ApiMethodTransportSupport = 'any'
-): ChainChanges<EthereumPushOf<TFilter>> {
+): ChainChanges<EthereumNewHead | EthereumLog, Block | EthereumLog> {
     // Refused here, on construction, when the configuration cannot serve the support.
     const { transports, subscribable$, seatedSubscription$, pollIntervalMs } = subscriptionsOf(chain, transportSupport);
     providedTransportsFor(transportSupport, chain.configuredTransports, 'calls');
@@ -463,33 +525,67 @@ export function createChainChangesMachine<TFilter extends EthereumLogsFilter | u
     const seated = (started$: Observable<RunningMachine>, transport: SubscriptionTransport) =>
         started$.pipe(
             take(1),
-            switchMap((machine) => seatedSubscription$<EthereumPushOf<TFilter>>(transport, params, machine))
+            switchMap((machine) => seatedSubscription$<EthereumNewHead | EthereumLog>(transport, params, machine))
         );
+    /**
+     * The one call a poll makes, which is the data: the matching logs in `block`, or the latest block.
+     *
+     * @param machine The running machine, on whose turns the call goes.
+     * @param block The block the clock says the chain is at.
+     * @returns What the call returned, once.
+     */
+    const polled$ = (machine: RunningMachine, block: number): Observable<readonly (Block | EthereumLog)[]> =>
+        logsFilter === undefined
+            ? forCalls$(
+                  chain,
+                  machine,
+                  (provider) => ethRpcRead$(() => provider.getBlock('latest'), 'Failed to read the latest block.'),
+                  transportSupport
+              ).pipe(map((latest) => (latest === null ? [] : [latest])))
+            : forLogs$(
+                  chain,
+                  machine,
+                  (provider) =>
+                      ethRpcRead$(
+                          () => provider.getLogs({ ...logsFilter, fromBlock: block, toBlock: block }),
+                          `Log query over block ${block} failed.`
+                      ),
+                  transportSupport
+              ).pipe(
+                  map((logs) =>
+                      // Each log in the shape a subscription pushes it.
+                      logs.map(
+                          (log): EthereumLog => ({
+                              address: log.address,
+                              topics: log.topics,
+                              data: log.data,
+                              blockNumber: hexQuantity(log.blockNumber),
+                              blockHash: log.blockHash,
+                              transactionHash: log.transactionHash,
+                              transactionIndex: hexQuantity(log.transactionIndex),
+                              logIndex: hexQuantity(log.index),
+                              removed: log.removed,
+                          })
+                      )
+                  )
+              );
     return startChainChangesMachine({
         subscribable$,
         // Only the transports its support lets it subscribe through are asked for a seat.
-        seatedOn: (started$): Partial<Record<SubscriptionTransport, Observable<SeatedSubscriptionEvent<EthereumPushOf<TFilter>>>>> => ({
+        seatedOn: (started$): Partial<Record<SubscriptionTransport, Observable<SeatedSubscriptionEvent<EthereumNewHead | EthereumLog>>>> => ({
             ...(transports.includes('websocket') && { websocket: seated(started$, 'websocket') }),
             ...(transports.includes('wallet') && { wallet: seated(started$, 'wallet') }),
         }),
-        // A gap longer than one log query counts as one change.
-        poll$: (lastBlock, machine) =>
-            forCalls$(chain, machine, (provider) => blockNumber$(provider, 'latest'), transportSupport).pipe(
-                switchMap((latest) => {
-                    if (lastBlock === undefined) return of({ lastPolled: latest, changed: false });
-                    if (latest <= lastBlock) return of(undefined);
-                    if (logsFilter === undefined || latest - lastBlock > MAX_BLOCK_RANGE_PER_QUERY)
-                        return of({ lastPolled: latest, changed: true });
-                    return forLogs$(
-                        chain,
-                        machine,
-                        (provider) =>
-                            ethRpcRead$(
-                                () => provider.getLogs({ ...logsFilter, fromBlock: lastBlock + 1, toBlock: latest }),
-                                `Log query over blocks ${lastBlock + 1}-${latest} failed.`
-                            ),
-                        transportSupport
-                    ).pipe(map((logs) => ({ lastPolled: latest, changed: logs.length > 0 })));
+        // The block comes from the clock, with no request, so a poll's one call is the data itself.
+        poll$: (lastBlock, machine): Observable<Poll<Block | EthereumLog> | undefined> =>
+            chain.clock$.pipe(
+                take(1),
+                switchMap((clock) => positionReached$(clock)),
+                switchMap((block) => {
+                    if (lastBlock !== undefined && block <= lastBlock) return of(undefined);
+                    return polled$(machine, block).pipe(
+                        map((polled) => ({ lastPolled: block, changed: polled.length > 0, polled }))
+                    );
                 })
             ),
         callsUsable$: ethereumCallsUsable$(chain, false, transportSupport),
@@ -502,10 +598,13 @@ export type ChainPush = EthereumNewHead | EthereumLog | SolanaPush;
 
 /**
  * A running chain changes machine, with `stop()`: Ethereum's, or Solana's
- * (`createSolanaChangesMachine`). `TPush` is what each of its pushes carries;
- * any of them by default.
+ * (`createSolanaChangesMachine`). `TPush` is what each of its pushes carries,
+ * any of them by default; `TPolled` is what each of its polls reads, nothing by
+ * default.
  */
-export type ChainChanges<TPush = ChainPush> = ReturnType<typeof startChainChangesMachine<SubscriptionTransport, TPush>>;
+export type ChainChanges<TPush = ChainPush, TPolled = never> = ReturnType<
+    typeof startChainChangesMachine<SubscriptionTransport, TPush, TPolled>
+>;
 
 /**
  * A running chain changes machine's changes, for a reading machine's

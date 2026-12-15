@@ -8,10 +8,10 @@ import {
     connectable,
     defer,
     distinctUntilChanged,
+    EMPTY,
     endWith,
     filter,
     finalize,
-    from,
     map,
     merge,
     mergeMap,
@@ -122,8 +122,34 @@ export class SeatPoolReleasedError extends Error {
  */
 export type PooledSubscribe<TSubscription> = <TPush>(
     subscription: TSubscription,
+    decodePush: PushDecode<TPush>,
     priority: SeatPriority
 ) => Observable<SeatedSubscriptionEvent<TPush>>;
+
+/**
+ * How one subscription's push, as the endpoint sent it, becomes the push the
+ * subscription is for: the push, or `undefined` for one of no shape it knows,
+ * which is dropped with a warning. Pushes come from outside, so they are
+ * checked, not assumed.
+ */
+export type PushDecode<TPush> = (sent: unknown) => TPush | undefined;
+
+/**
+ * One push as its subscription reads it, where it arrives from the endpoint.
+ * A push of no shape the subscription knows is dropped with a warning, never
+ * an error: an error would end the subscription and give up its seat, for
+ * one push.
+ *
+ * @param sent The push as the endpoint sent it.
+ * @param decodePush How the subscription reads its pushes.
+ * @param endpoint The endpoint it came from, for the warning.
+ * @returns The push, or `undefined` for one of no shape the subscription knows.
+ */
+export const decodedPush = <TPush>(sent: unknown, decodePush: PushDecode<TPush>, endpoint: string): TPush | undefined => {
+    const push = decodePush(sent);
+    if (push === undefined) console.warn(`${endpoint} sent a push of no known shape for a subscription, which was dropped.`);
+    return push;
+};
 
 /**
  * A channel whose subscriptions a pool seats: a websocket, whose sessions
@@ -177,13 +203,13 @@ export interface SeatWarning {
 }
 
 /**
- * One subscription asking for a seat: what to subscribe to, its priority, the machine that asked, its pushes per
- * second, and its lag: how many slots or blocks the chain's current one, from its clock, is past the one its newest
- * push is about. The lag has no value until both are known, and none for a subscription whose pushes are about no
- * slot or block.
+ * One subscription asking for a seat: its activity while it has one, its priority, the machine that asked, its pushes
+ * per second, and its lag: how many slots or blocks the chain's current one, from its clock, is past the one its
+ * newest push is about. The lag has no value until both are known, and none for a subscription whose pushes are about
+ * no slot or block.
  */
 interface SeatRequest {
-    subscription: unknown;
+    activity$: Observable<SubscriptionActivity>;
     priority: SeatPriority;
     machine: RunningMachine;
     pushesPerSecond$: Observable<number>;
@@ -192,15 +218,26 @@ interface SeatRequest {
 
 /**
  * What happened to a subscription with a seat: the endpoint accepted it on
- * the session, a push arrived for it, the endpoint refused it, or it came
- * off the channel.
+ * the session, a push arrived for it, the endpoint refused it, or it came off
+ * the channel.
+ *
+ * @template TPushed What a push arrives as: the push itself for its asker, where it is about for the pool.
  */
-type SubscriptionActivity =
+type ActivityOf<TPushed> =
     | { request: SeatRequest; acknowledged: true }
     | { request: SeatRequest; unacknowledged: true }
-    | { request: SeatRequest; received: unknown }
+    | { request: SeatRequest; pushed: TPushed }
     | { request: SeatRequest; failed: unknown }
     | { request: SeatRequest; ended: true };
+
+/** The slot or block a push is about, if it is about one. */
+type PushPosition = { position: bigint | undefined };
+
+/** A push as its asker reads it, and the slot or block it is about. */
+type ArrivedPush<TPush> = { push: TPush; position: bigint | undefined };
+
+/** A subscription's activity as the pool follows it: each push by the slot or block it is about. */
+type SubscriptionActivity = ActivityOf<PushPosition>;
 
 /** Each cut, what it tells us, and each subscription with a seat with its pushes per second when the endpoint cut us. */
 type Cut = { pushRates: readonly PushRate[] } & (
@@ -345,8 +382,8 @@ const sameList = <TMember>(a: readonly TMember[], b: readonly TMember[]): boolea
  *   are too many subscriptions.
  * @param evidenceOfTooManyPushes$ The transport's evidence that the endpoint told us the pushes are too much.
  * @param subscriptionOnSession$ The transport's one subscription on one session: made on the session numbered as
- *   given, it emits `acknowledged` when the endpoint accepts it, then each push; it errors when the endpoint refuses
- *   it, and is unmade on that same session when it ends.
+ *   given, it emits `acknowledged` when the endpoint accepts it, then each push as `decodePush` reads it; it errors
+ *   when the endpoint refuses it, and is unmade on that same session when it ends.
  * @param refusalIndicatesTooManySubscriptions Whether a refusal of a subscribe says there are too many subscriptions.
  * @param positionOfPush The slot or block a push is about, by the transport, if it is about one.
  * @param chainPosition$ The chain's current slot or block, from its clock (spec 9.6), as it moves.
@@ -361,13 +398,17 @@ const sameList = <TMember>(a: readonly TMember[], b: readonly TMember[]): boolea
  *   - `release(reason)`: tells every asker the pool is done with, now and later, and why.
  *   - `close()`: stops seating and subscribing.
  */
-export function seatPool<TSubscription>(
-    channel: Pick<PoolChannel<unknown>, 'url$' | 'serving$' | 'closes$'>,
+export function seatPool<TSubscription, TMessage>(
+    channel: PoolChannel<TMessage>,
     url: string,
     networkConnectionProbe: ConnectionProbeMachine,
     evidenceOfTooManySubscriptions$: Observable<unknown>,
     evidenceOfTooManyPushes$: Observable<unknown>,
-    subscriptionOnSession$: (sessionNumber: number, subscription: TSubscription) => Observable<SubscriptionEvent<unknown>>,
+    subscriptionOnSession$: <TPush>(
+        sessionNumber: number,
+        subscription: TSubscription,
+        decodePush: PushDecode<TPush>
+    ) => Observable<SubscriptionEvent<TPush>>,
     refusalIndicatesTooManySubscriptions: (refusal: unknown) => boolean,
     positionOfPush: (push: unknown) => bigint | undefined,
     chainPosition$: Observable<bigint>
@@ -415,7 +456,7 @@ export function seatPool<TSubscription>(
             switchMap(() =>
                 defer(() => allSubscriptionActivity$).pipe(
                     scan((open: ReadonlySet<SeatRequest>, activity) => {
-                        if ('received' in activity) return open;
+                        if ('pushed' in activity) return open;
                         const next = new Set(open);
                         if ('acknowledged' in activity) next.add(activity.request);
                         else next.delete(activity.request);
@@ -682,13 +723,17 @@ export function seatPool<TSubscription>(
      *   same session after a wait that doubles each time, from 1 s to 30 s.
      *
      * @param request The subscription.
-     * @returns The endpoint accepting it on each session, each push for it, or how the endpoint refused it, then that
-     *   it came off the channel.
+     * @param session$ How it is made on one session: its pushes as its asker reads them.
+     * @returns The endpoint accepting it on each session, each push for it with the slot or block it is about, or how
+     *   the endpoint refused it, then that it came off the channel.
      */
-    const subscriptionActivity$ = (request: SeatRequest): Observable<SubscriptionActivity> =>
+    const subscriptionActivity$ = <TPush>(
+        request: SeatRequest,
+        session$: (sessionNumber: number) => Observable<SubscriptionEvent<TPush>>
+    ): Observable<ActivityOf<ArrivedPush<TPush>>> =>
         servingThisUrl$.pipe(
             switchMap((sessionNumber) =>
-                defer(() => subscriptionOnSession$(sessionNumber, request.subscription as TSubscription)).pipe(
+                defer(() => session$(sessionNumber)).pipe(
                     retry({
                         resetOnSuccess: true,
                         delay: (failure: unknown, failuresInARow: number) => {
@@ -702,25 +747,27 @@ export function seatPool<TSubscription>(
                         },
                     }),
                     map(
-                        (event): SubscriptionActivity =>
-                            event.kind === 'acknowledged' ? { request, acknowledged: true } : { request, received: event.result }
+                        (event): ActivityOf<ArrivedPush<TPush>> =>
+                            event.kind === 'acknowledged'
+                                ? { request, acknowledged: true }
+                                : { request, pushed: { push: event.result, position: positionOfPush(event.result) } }
                     ),
                     takeUntil(channel.closes$)
                 )
             ),
-            catchError((failed: unknown) => of<SubscriptionActivity>({ request, failed })),
+            catchError((failed: unknown) => of<ActivityOf<ArrivedPush<TPush>>>({ request, failed })),
             takeUntil(subscriptionsWithASeat$.pipe(filter((withASeat) => !withASeat.has(request)))),
-            endWith<SubscriptionActivity>({ request, ended: true })
+            endWith<ActivityOf<ArrivedPush<TPush>>>({ request, ended: true })
         );
 
-    // Every subscription's activity, each from when it gets a seat until it loses it.
+    // Every subscription's activity, each from when it gets a seat until it loses it, while it asks for one.
     const allSubscriptionActivity$: Connectable<SubscriptionActivity> = connectable(
         merge(
-            subscriptionsWithASeat$.pipe(
-                startWith(new Set<SeatRequest>()),
-                pairwise(),
-                mergeMap(([before, after]) => from([...after].filter((request) => !before.has(request)))),
-                mergeMap(subscriptionActivity$)
+            requestChanges.pipe(
+                filter((change) => 'joined' in change),
+                mergeMap(({ joined }) =>
+                    joined.activity$.pipe(takeUntil(requestChanges.pipe(filter((change) => 'left' in change && change.left === joined))))
+                )
             ),
             unacknowledged
         ),
@@ -729,18 +776,37 @@ export function seatPool<TSubscription>(
 
     const askForSeat$ = <TPush>(
         subscription: TSubscription,
+        decodePush: PushDecode<TPush>,
         priority: SeatPriority,
         machine: RunningMachine
     ): Observable<SeatedSubscriptionEvent<TPush>> =>
         defer(() => {
+            // This subscription's activity each time it has a seat, its pushes as its asker reads them. Its asker and the
+            // pool share it, so it is made once on the endpoint; the pool follows each push by the slot or block it is
+            // about.
+            const seatedActivity$: Observable<ActivityOf<ArrivedPush<TPush>>> = defer(() =>
+                subscriptionsWithASeat$.pipe(
+                    map((withASeat) => withASeat.has(request)),
+                    distinctUntilChanged(),
+                    filter((hasSeat) => hasSeat),
+                    mergeMap(() =>
+                        subscriptionActivity$(request, (sessionNumber) => subscriptionOnSession$(sessionNumber, subscription, decodePush))
+                    )
+                )
+            ).pipe(share());
             const request: SeatRequest = {
-                subscription,
+                activity$: seatedActivity$.pipe(
+                    map(
+                        (activity): SubscriptionActivity =>
+                            'pushed' in activity ? { request: activity.request, pushed: { position: activity.pushed.position } } : activity
+                    )
+                ),
                 priority,
                 machine,
                 // Counted from when it asks until it gives up its seat request.
                 pushesPerSecond$: defer(() =>
                     allSubscriptionActivity$.pipe(
-                        filter((activity) => activity.request === request && 'received' in activity),
+                        filter((activity) => activity.request === request && 'pushed' in activity),
                         bufferTime(1000),
                         map((pushes) => pushes.length),
                         startWith(0),
@@ -754,8 +820,8 @@ export function seatPool<TSubscription>(
                         chainPosition$,
                         allSubscriptionActivity$.pipe(
                             filter((activity) => activity.request === request),
-                            filter((activity) => 'received' in activity),
-                            map(({ received }) => positionOfPush(received)),
+                            filter((activity) => 'pushed' in activity),
+                            map(({ pushed }) => pushed.position),
                             filter((position) => position !== undefined),
                             scan((newest: bigint, position) => (position > newest ? position : newest))
                         ),
@@ -765,17 +831,17 @@ export function seatPool<TSubscription>(
                     )
                 ).pipe(shareReplay({ bufferSize: 1, refCount: false })),
             };
-            const activity$ = allSubscriptionActivity$.pipe(
-                filter(
-                    (activity) =>
-                        activity.request === request &&
-                        ('acknowledged' in activity || 'unacknowledged' in activity || 'received' in activity || 'failed' in activity)
-                ),
+            const unacknowledged$ = unacknowledged.pipe(
+                filter((activity) => activity.request === request),
+                filter((activity) => 'unacknowledged' in activity)
+            );
+            const activity$ = merge(seatedActivity$, unacknowledged$).pipe(
                 mergeMap((activity): Observable<SeatedSubscriptionEvent<TPush>> => {
                     if ('acknowledged' in activity) return of({ kind: 'acknowledged' });
                     if ('unacknowledged' in activity) return of({ kind: 'unacknowledged' });
-                    if ('received' in activity) return of({ kind: 'received', event: activity.received as TPush });
-                    return throwError(() => (activity as { failed: unknown }).failed);
+                    if ('pushed' in activity) return of({ kind: 'received', event: activity.pushed.push });
+                    if ('failed' in activity) return throwError(() => activity.failed);
+                    return EMPTY;
                 })
             );
             // Subscribing to askForSeat$ adds this request to the seat requests; unsubscribing removes it.
@@ -840,8 +906,8 @@ export function seatPool<TSubscription>(
     const newestPositions$ = replayLatest(
         merge(
             allSubscriptionActivity$.pipe(
-                filter((activity) => 'received' in activity),
-                map(({ request, received }) => ({ request, position: positionOfPush(received) }))
+                filter((activity) => 'pushed' in activity),
+                map(({ request, pushed }) => ({ request, position: pushed.position }))
             ),
             requestChanges.pipe(filter((change) => 'left' in change))
         ).pipe(
@@ -872,7 +938,7 @@ export function seatPool<TSubscription>(
     );
 
     const metrics$: Observable<SeatPoolMetrics> = allSubscriptionActivity$.pipe(
-        filter((activity) => 'received' in activity),
+        filter((activity) => 'pushed' in activity),
         bufferTime(1000),
         withLatestFrom(seatRequests$, subscriptionsWithASeat$, sessionSubscriptions$, assumedMaxSubscriptionCount$, greatestLag$),
         map(([pushes, requests, withASeat, open, count, greatestLag]) => ({
@@ -919,7 +985,7 @@ export function seatPool<TSubscription>(
 }
 
 /** The seat pool of one URL. */
-export type SeatPool<TSubscription> = ReturnType<typeof seatPool<TSubscription>>;
+export type SeatPool<TSubscription, TMessage> = ReturnType<typeof seatPool<TSubscription, TMessage>>;
 
 /**
  * What a transport gives for its subscriptions to reach an endpoint through
@@ -936,10 +1002,16 @@ export interface PooledTransport<TChannel, TMessage, TClient, TSubscription> {
     clientOn: (channel: TChannel, url: string, subscribe$: PooledSubscribe<TSubscription>, machine: RunningMachine) => TClient;
     /**
      * One subscription on the session numbered `sessionNumber` (as the pool channel's `serving$` numbers them): made
-     * on that session, it emits `acknowledged` when the endpoint accepts it, then each push; it errors when the
-     * endpoint refuses it; when it ends, it is unmade on that same session, so nothing it sends reaches another one.
+     * on that session, it emits `acknowledged` when the endpoint accepts it, then each push, read where it arrives by
+     * `decodePush` (`decodedPush`); it errors when the endpoint refuses it; when it ends, it is unmade on that same
+     * session, so nothing it sends reaches another one.
      */
-    subscriptionOnSession$: (channel: TChannel, sessionNumber: number, subscription: TSubscription) => Observable<SubscriptionEvent<unknown>>;
+    subscriptionOnSession$: <TPush>(
+        channel: TChannel,
+        sessionNumber: number,
+        subscription: TSubscription,
+        decodePush: PushDecode<TPush>
+    ) => Observable<SubscriptionEvent<TPush>>;
     /** Whether a session closing, as the transport failed, indicates it held too many subscriptions, by what the endpoints send. */
     closeIndicatesTooManySubscriptions: (failure: TransportFailure) => boolean;
     /** Whether a subscribe's refusal says there are too many subscriptions on the session, by what the endpoints send. */
@@ -989,17 +1061,18 @@ export function pooledClients<TChannel, TMessage, TClient, TSubscription>(
         transportFailures$.pipe(filter(transport.closeIndicatesTooManyPushes)),
         poolChannel.received$.pipe(filter(({ message }) => transport.messageIndicatesTooManyPushes(message)))
     );
-    const poolsByUrl = new Map<string, SeatPool<TSubscription>>();
-    const poolOf = (url: string): SeatPool<TSubscription> => {
+    const poolsByUrl = new Map<string, SeatPool<TSubscription, TMessage>>();
+    const poolOf = (url: string): SeatPool<TSubscription, TMessage> => {
         const made = poolsByUrl.get(url);
         if (made !== undefined) return made;
-        const pool = seatPool<TSubscription>(
+        const pool = seatPool(
             poolChannel,
             url,
             networkConnectionProbe,
             evidenceOfTooManySubscriptions$,
             evidenceOfTooManyPushes$,
-            (sessionNumber, subscription) => transport.subscriptionOnSession$(channel, sessionNumber, subscription),
+            <TPush>(sessionNumber: number, subscription: TSubscription, decodePush: PushDecode<TPush>) =>
+                transport.subscriptionOnSession$(channel, sessionNumber, subscription, decodePush),
             transport.refusalIndicatesTooManySubscriptions,
             transport.positionOfPush,
             chainPosition$
@@ -1016,7 +1089,7 @@ export function pooledClients<TChannel, TMessage, TClient, TSubscription>(
         const client = transport.clientOn(
             channel,
             url,
-            (subscription, priority) => poolOf(url).askForSeat$(subscription, priority, machine),
+            (subscription, decodePush, priority) => poolOf(url).askForSeat$(subscription, decodePush, priority, machine),
             machine
         );
         byMachine.set(machine, client);

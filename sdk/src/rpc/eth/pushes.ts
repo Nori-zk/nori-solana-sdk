@@ -1,3 +1,11 @@
+import {
+    isAtLeastStructure,
+    isBoolean,
+    isOptionalString,
+    isString,
+    isStringArray,
+    type ValidatorFn,
+} from '../../utils/validation/index.js';
 import { type EthereumLogsFilter } from './topics.js';
 
 /**
@@ -56,3 +64,58 @@ export type EthereumLog = Readonly<{
     logIndex: string;
     removed: boolean;
 }>;
+
+/** A new head as a node pushes it: the header's fields, and any field a later fork adds. */
+const isNewHead: ValidatorFn<EthereumNewHead> = isAtLeastStructure({
+    hash: isString,
+    parentHash: isString,
+    sha3Uncles: isString,
+    miner: isString,
+    stateRoot: isString,
+    transactionsRoot: isString,
+    receiptsRoot: isString,
+    logsBloom: isString,
+    difficulty: isString,
+    number: isString,
+    gasLimit: isString,
+    gasUsed: isString,
+    timestamp: isString,
+    extraData: isString,
+    mixHash: isString,
+    nonce: isString,
+    baseFeePerGas: isOptionalString,
+    withdrawalsRoot: isOptionalString,
+    blobGasUsed: isOptionalString,
+    excessBlobGas: isOptionalString,
+    parentBeaconBlockRoot: isOptionalString,
+    requestsHash: isOptionalString,
+});
+
+/** A log as a node pushes it, and any field a node adds to it. */
+const isLog: ValidatorFn<EthereumLog> = isAtLeastStructure({
+    address: isString,
+    topics: isStringArray,
+    data: isString,
+    blockNumber: isString,
+    blockHash: isString,
+    transactionHash: isString,
+    transactionIndex: isString,
+    logIndex: isString,
+    removed: isBoolean,
+});
+
+/**
+ * A new head as a `newHeads` subscription's push. Pushes come from outside, so they are checked, not assumed.
+ *
+ * @param sent The push's result, as the node sent it.
+ * @returns The new head, or `undefined` for one of another shape.
+ */
+export const decodeNewHead = (sent: unknown) => (isNewHead(sent) ? sent : undefined);
+
+/**
+ * A log as a `logs` subscription's push. Pushes come from outside, so they are checked, not assumed.
+ *
+ * @param sent The push's result, as the node sent it.
+ * @returns The log, or `undefined` for one of another shape.
+ */
+export const decodeLog = (sent: unknown) => (isLog(sent) ? sent : undefined);

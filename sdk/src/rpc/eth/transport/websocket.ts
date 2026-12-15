@@ -45,7 +45,8 @@ const ethereumWebsocketTransport = (
     timeoutMs: number
 ): PooledTransport<JsonRpcSocket, JsonRpcReceived, WebSocketRpc, JsonRpcSubscription> => ({
     clientOn: (socket, _url, subscribe$) => webSocketRpc(socket, timeoutMs, subscribe$),
-    subscriptionOnSession$: (socket, socketNumber, subscription) => jsonRpcSubscriptionOnSocket$(socket, socketNumber, subscription, timeoutMs),
+    subscriptionOnSession$: (socket, socketNumber, subscription, decodePush) =>
+        jsonRpcSubscriptionOnSocket$(socket, socketNumber, subscription, decodePush, timeoutMs),
     // CHECKME: dRPC's close 1008 "Limit exceeded" is from the 2026-11-30 runs, which WEBSOCKET-LIMITS.md's amendment
     // says cannot be trusted.
     closeIndicatesTooManySubscriptions: (failure: TransportFailure) => failure.code === 1008 && /limit exceeded/i.test(failure.reason),

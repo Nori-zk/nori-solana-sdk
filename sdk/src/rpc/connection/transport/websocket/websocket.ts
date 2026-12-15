@@ -75,9 +75,7 @@ export type WebSocketDecode<TIn> = (text: string) => TIn | undefined;
  * @template TOut What the socket sends.
  * @template TIn What the socket receives.
  */
-export interface ReconnectingWebSocketConfig<TOut, TIn>
-    extends WebSocketSubjectConfig<string>,
-        Pick<HealthCheckTimings, 'retryBackoff' | 'healthCheckTimeoutMs' | 'healthCheckIntervalMs' | 'quietSecondsToLift'> {
+export interface ReconnectingWebSocketConfig<TOut, TIn> extends WebSocketSubjectConfig<string>, HealthCheckTimings {
     /** The socket's test query, for its probe. */
     heartbeat?: WebSocketHeartbeat<TOut, TIn>;
     /** How many attempts may fail in a row before giving up (default: no limit). */

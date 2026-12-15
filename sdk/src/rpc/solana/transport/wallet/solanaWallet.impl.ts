@@ -93,6 +93,9 @@ interface SignAndSendFeature {
     signAndSendTransaction(...inputs: SignAndSendInput[]): Promise<readonly { signature: Uint8Array }[]>;
 }
 
+/** What a wallet answers a sign and send with: each transaction's signature. */
+type SignAndSendOutput = Awaited<ReturnType<SignAndSendFeature['signAndSendTransaction']>>;
+
 /** Whether a value is an object whose fields can be read. */
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
 
@@ -186,7 +189,7 @@ const walletChange$ = (wallet: StandardWallet): Observable<WalletChange> => {
  * @param send$ Sends a request on its subscriber's turn.
  * @returns The feature, its calls on the subscriber's turns.
  */
-const grantedSignAndSend = (feature: SignAndSendFeature, send$: GrantedSend): SignAndSendFeature => ({
+const grantedSignAndSend = (feature: SignAndSendFeature, send$: GrantedSend<SignAndSendOutput>): SignAndSendFeature => ({
     signAndSendTransaction: (...inputs) =>
         new Promise((resolve, reject) => {
             send$(() => defer(() => feature.signAndSendTransaction(...inputs))).subscribe({ next: resolve, error: reject });
@@ -202,7 +205,7 @@ const grantedSignAndSend = (feature: SignAndSendFeature, send$: GrantedSend): Si
  */
 // CHECKME: no standard says how a Solana wallet reports too many requests; code 429 is a guess, to be checked
 // against real wallets (Phantom, Solflare, Backpack).
-const turnedAway = (result: RequestResult<unknown>): boolean =>
+const turnedAway = (result: RequestResult<SignAndSendOutput>): boolean =>
     'failed' in result && requestErrorCode(result.failed) === TOO_MANY_REQUESTS;
 
 /**
@@ -212,7 +215,7 @@ const turnedAway = (result: RequestResult<unknown>): boolean =>
  * @param result How the sign and send came back.
  * @returns `true` when the wallet answered.
  */
-const walletAnswered = (result: RequestResult<unknown>): boolean =>
+const walletAnswered = (result: RequestResult<SignAndSendOutput>): boolean =>
     'answered' in result || requestErrorCode(result.failed) !== undefined;
 
 export interface SolanaWalletOptions extends HealthCheckTimings {
@@ -355,7 +358,7 @@ export function solanaWallet(options: SolanaWalletOptions, network: NetworkMachi
     const change$ = walletInUse$.pipe(switchMap(walletChange$), share());
 
     // Every sign and send through a wallet takes a turn from its grants: one granted feature per wallet (by name) and subscriber.
-    const granted = grantedClients<SignAndSendFeature>(
+    const granted = grantedClients(
         {
             clientOn: (name, send$) => {
                 const feature = wallets.get(name)?.features['solana:signAndSendTransaction'];

@@ -32,13 +32,13 @@ function startSolanaEndpoints(
             if (answer === 'down') return throwError(() => new Error(`${url} did not answer.`));
             return of(answer === 'otherCluster' ? 'devnet' : EXPECTED_GENESIS_HASH);
         });
-    const machine = httpConnection<EndpointClient>({
+    const machine = httpConnection({
         ...FAST_TIMINGS,
         urls: rpcUrls,
         expectedChain: EXPECTED_GENESIS_HASH,
         // None turns a request away.
         transport: {
-            clientOn: (url, send$) => ({ genesisHash$: () => send$(() => answerOf(url)) }),
+            clientOn: (url, send$): EndpointClient => ({ genesisHash$: () => send$(() => answerOf(url)) }),
             turnedAway: () => false,
         },
         askChain: (client) => client.genesisHash$(),

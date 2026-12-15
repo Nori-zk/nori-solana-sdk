@@ -3,6 +3,8 @@ import {
     type AccountInfoWithBase64EncodedData,
     type Address,
     type Commitment,
+    type GetSignaturesForAddressApi,
+    type GetSignatureStatusesApi,
     type LogsNotificationsApi,
     type Signature,
     type SlotNotificationsApi,
@@ -11,11 +13,14 @@ import {
 } from '@solana/kit';
 import { distinctUntilChanged, isObservable, map, type Observable, of, switchMap, take } from 'rxjs';
 import { type ApiMethodTransportSupport, providedTransportsFor } from '../connection/apiMethodTransportSupport.js';
-import { type ChainChanges, startChainChangesMachine } from '../connection/chain/chainChanges.impl.js';
-import { forSolana$, type Solana, solanaCallsUsable$, solanaSubscriptionsOf } from '../connection/connections.js';
+import { type ChainChanges, type Poll, startChainChangesMachine } from '../connection/chain/chainChanges.impl.js';
+import { positionReached$ } from '../../chains/chainClock.impl.js';
+import { type ChainConnections, forSolana$, solanaCallsUsable$, solanaSubscriptionsOf } from '../connection/connections.js';
 import { type JsonRpcSubscription } from '../connection/transport/websocket/jsonRpc.js';
 import { type SeatedSubscriptionEvent } from '../connection/transport/websocket/seatPool.js';
-import { finalizedSlot$, newestTransactionSlot$ } from './slots.js';
+import { finalizedSlot$ } from './slots.js';
+import { solanaRpcRead$ } from './solanaRpcRead.js';
+import { type SolanaRpc } from './transport/http.js';
 
 /**
  * What counts as a change on Solana, besides every new finalized root:
@@ -50,6 +55,18 @@ export type SolanaAccountPush = SolanaRpcResponse<AccountInfoBase & AccountInfoW
 
 /** What a Solana watch's subscription pushes: each slot without a watch, else what the watch names. */
 export type SolanaPush = SolanaSlotPush | SolanaLogsPush | SolanaSignaturePush | SolanaAccountPush;
+
+/** A finalized transaction mentioning an address, as `getSignaturesForAddress` returns it, as kit types it. */
+export type SolanaSignatureInfo = ReturnType<GetSignaturesForAddressApi['getSignaturesForAddress']>[number];
+
+/** A transaction's status, as `getSignatureStatuses` returns it for a signature the node knows, as kit types it. */
+export type SolanaSignatureStatus = NonNullable<ReturnType<GetSignatureStatusesApi['getSignatureStatuses']>['value'][number]>;
+
+/**
+ * What a Solana watch's poll reads: the latest finalized slot without a watch, the account, the transactions
+ * mentioning the address, or the signature's status.
+ */
+export type SolanaPolled = number | SolanaAccountPush | SolanaSignatureInfo | SolanaSignatureStatus;
 
 /**
  * The subscription that pushes the watched changes on Solana's websocket,
@@ -105,17 +122,47 @@ function pushes$(
 }
 
 /**
- * The address whose transactions a poll reads for a watch: the mentioned
- * address, or the account; none for every root or a signature, which a new
- * slot stands for.
+ * The one request a poll makes for what a watch names, which is the data: the
+ * latest finalized slot without a watch, the newest finalized transactions
+ * mentioning the address, the account, or the signature's status.
  *
- * @param watch What counts as a change.
- * @returns The address, once; or `undefined`.
+ * @param rpc The Solana RPC the poll goes through.
+ * @param watch What counts as a change; every new root when omitted.
+ * @returns What the request returned, once.
  */
-function polledAddress$(watch: SolanaWatch | undefined): Observable<Address> | undefined {
-    if (watch === undefined || 'signature' in watch) return undefined;
-    if ('mentions' in watch) return of(watch.mentions);
-    return isObservable(watch.account) ? watch.account : of(watch.account);
+function watchedData$(rpc: SolanaRpc, watch: SolanaWatch | undefined): Observable<readonly SolanaPolled[]> {
+    if (watch === undefined) return finalizedSlot$(rpc).pipe(map((slot) => [slot]));
+    if ('mentions' in watch)
+        return solanaRpcRead$(
+            (abortSignal) =>
+                rpc.getSignaturesForAddress(watch.mentions, { commitment: 'finalized' }).send({ abortSignal }),
+            `Reading the transactions mentioning ${watch.mentions} failed.`
+        );
+    if ('signature' in watch) {
+        const signature$ = isObservable(watch.signature) ? watch.signature : of(watch.signature);
+        return signature$.pipe(
+            take(1),
+            switchMap((signature) =>
+                solanaRpcRead$(
+                    (abortSignal) => rpc.getSignatureStatuses([signature]).send({ abortSignal }),
+                    `Reading the status of ${signature} failed.`
+                )
+            ),
+            map(({ value: [status] }) => (status === null || status === undefined ? [] : [status]))
+        );
+    }
+    const address$ = isObservable(watch.account) ? watch.account : of(watch.account);
+    return address$.pipe(
+        take(1),
+        switchMap((address) =>
+            solanaRpcRead$(
+                (abortSignal) =>
+                    rpc.getAccountInfo(address, { encoding: 'base64', commitment: 'finalized' }).send({ abortSignal }),
+                `Reading the account ${address} failed.`
+            )
+        ),
+        map(({ context, value }) => (value === null ? [] : [{ context, value }]))
+    );
 }
 
 /**
@@ -123,9 +170,14 @@ function polledAddress$(watch: SolanaWatch | undefined): Observable<Address> | u
  * (`ChainChangesGraph`) describes: subscribed on Solana's websocket while it
  * serves, else polling through its RPC. Without a watch, every new
  * finalized root is a change; with one, what it names (`SolanaWatch`). A
- * poll compares the latest finalized slot with the last one polled, and for
- * an address, the slot of its newest finalized transaction: a transaction
- * that only reads an account counts while polling.
+ * poll takes the slot the Solana clock says the chain is at, with no request;
+ * when it is newer than the last one polled, it makes one request for what the
+ * watch names, as it is now, and
+ * hands out everything that came back on `latest$`: the newest transactions
+ * mentioning the address, the account, or the signature's status. While the
+ * connection is down nothing is
+ * polled, so the slots that pass meanwhile are left as a gap, as they are
+ * while a subscription is down.
  *
  * The subscription goes through the pool of the URL Solana's websocket
  * connects to, with the seat the API method's transport support asks for;
@@ -145,33 +197,32 @@ function polledAddress$(watch: SolanaWatch | undefined): Observable<Address> | u
  *   rules out what Solana can serve.
  */
 export function createSolanaChangesMachine(
-    solana: Solana,
+    solana: ChainConnections['solana'],
     watch: Extract<SolanaWatch, { mentions: unknown }>,
     transportSupport?: ApiMethodTransportSupport
-): ChainChanges<SolanaLogsPush>;
+): ChainChanges<SolanaLogsPush, SolanaSignatureInfo>;
 export function createSolanaChangesMachine(
-    solana: Solana,
+    solana: ChainConnections['solana'],
     watch: Extract<SolanaWatch, { account: unknown }>,
     transportSupport?: ApiMethodTransportSupport
-): ChainChanges<SolanaAccountPush>;
+): ChainChanges<SolanaAccountPush, SolanaAccountPush>;
 export function createSolanaChangesMachine(
-    solana: Solana,
+    solana: ChainConnections['solana'],
     watch: Extract<SolanaWatch, { signature: unknown }>,
     transportSupport?: ApiMethodTransportSupport
-): ChainChanges<SolanaSignaturePush>;
+): ChainChanges<SolanaSignaturePush, SolanaSignatureStatus>;
 // Every new root: called without a watch. With `strictNullChecks` off, an `undefined` watch matches the overloads above.
-export function createSolanaChangesMachine(solana: Solana): ChainChanges<SolanaSlotPush>;
+export function createSolanaChangesMachine(solana: ChainConnections['solana']): ChainChanges<SolanaSlotPush, number>;
 export function createSolanaChangesMachine(
-    solana: Solana,
+    solana: ChainConnections['solana'],
     watch?: SolanaWatch,
     transportSupport: ApiMethodTransportSupport = 'any'
-): ChainChanges<SolanaPush> {
+): ChainChanges<SolanaPush, SolanaPolled> {
     // Refused here, on construction, when the support rules out what Solana can serve. A machine that subscribes on
     // the websocket follows Solana without reads, so its polls are checked only when it cannot subscribe; without
     // http it waits in `polling` while the websocket does not serve.
     const { subscribes, subscribable$, seatedSubscription$, pollIntervalMs } = solanaSubscriptionsOf(solana, transportSupport);
     if (!subscribes) providedTransportsFor(transportSupport, solana.configuredTransports, 'calls');
-    const address$ = polledAddress$(watch);
     return startChainChangesMachine({
         subscribable$: subscribable$.pipe(map((open) => (open ? ['websocket' as const] : []))),
         // The websocket's pool is asked for a seat only when the support lets the trigger subscribe there.
@@ -186,17 +237,16 @@ export function createSolanaChangesMachine(
                       ),
                   }
                 : {},
-        poll$: (lastSlot, machine) =>
-            forSolana$(solana, machine, (rpc) => finalizedSlot$(rpc)).pipe(
+        // The slot comes from the clock, with no request, so a poll's one request is the data itself. What the watch
+        // names is read as it is now, never from the last slot read, so a gap while the connection was down stays a gap.
+        poll$: (lastSlot, machine): Observable<Poll<SolanaPolled> | undefined> =>
+            solana.clock$.pipe(
+                take(1),
+                switchMap((clock) => positionReached$(clock)),
                 switchMap((latest) => {
-                    if (lastSlot === undefined) return of({ lastPolled: latest, changed: false });
-                    if (latest <= lastSlot) return of(undefined);
-                    if (address$ === undefined) return of({ lastPolled: latest, changed: true });
-                    return address$.pipe(
-                        switchMap((address) =>
-                            forSolana$(solana, machine, (rpc) => newestTransactionSlot$(rpc, address))
-                        ),
-                        map((slot) => ({ lastPolled: latest, changed: slot !== undefined && slot > lastSlot }))
+                    if (lastSlot !== undefined && latest <= lastSlot) return of(undefined);
+                    return forSolana$(solana, machine, (rpc) => watchedData$(rpc, watch)).pipe(
+                        map((polled) => ({ lastPolled: latest, changed: polled.length > 0, polled }))
                     );
                 })
             ),

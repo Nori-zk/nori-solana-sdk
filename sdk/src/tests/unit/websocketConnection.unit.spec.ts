@@ -2,6 +2,7 @@ import { concatMap, filter, firstValueFrom, interval, lastValueFrom, NEVER, shar
 import { ethereumWebsocket } from '../../rpc/eth/transport/websocket.js';
 import { solanaWebsocket } from '../../rpc/solana/transport/websocket.js';
 import { type JsonRpcSubscription } from '../../rpc/connection/transport/websocket/jsonRpc.js';
+import { decodeNewHead } from '../../rpc/eth/pushes.js';
 import {
     EXPECTED_CHAIN_ID,
     EXPECTED_GENESIS_HASH,
@@ -141,7 +142,7 @@ describe('websocket connection', () => {
         await waitForNode(websocket.connection,'ready');
 
         const events = firstValueFrom(
-            websocket.clientOf(ETHEREUM_URL, testSubscriber()).subscription$(NEW_HEADS, 'any').pipe(take(2), toArray())
+            websocket.clientOf(ETHEREUM_URL, testSubscriber()).subscription$(NEW_HEADS, decodeNewHead, 'any').pipe(take(2), toArray())
         );
 
         expect(await events).toEqual([{ kind: 'hasSeat' }, { kind: 'acknowledged' }]);
@@ -163,7 +164,7 @@ describe('websocket connection', () => {
         // One subscription, shared by every listener below: each subscribe of its own would ask for a seat of its own.
         const acknowledged$ = websocket
             .clientOf(ETHEREUM_URL, testSubscriber())
-            .subscription$(NEW_HEADS, 'any')
+            .subscription$(NEW_HEADS, decodeNewHead, 'any')
             .pipe(
                 filter(({ kind }) => kind === 'acknowledged'),
                 share()
@@ -194,7 +195,7 @@ describe('websocket connection', () => {
         const events = await firstValueFrom(
             websocket
                 .clientOf(ETHEREUM_URL, testSubscriber())
-                .subscription$(NEW_HEADS, 'any')
+                .subscription$(NEW_HEADS, decodeNewHead, 'any')
                 .pipe(
                     filter(({ kind }) => kind !== 'hasSeat'),
                     take(2),
@@ -240,7 +241,7 @@ describe('websocket connection', () => {
 
         const client = websocket.clientOf(ETHEREUM_URL, testSubscriber());
         // One subscription, shared by both listeners: each subscribe of its own would ask for a seat of its own.
-        const subscription$ = client.subscription$(NEW_HEADS, 'any').pipe(share());
+        const subscription$ = client.subscription$(NEW_HEADS, decodeNewHead, 'any').pipe(share());
         const listening = subscription$.subscribe();
         await firstValueFrom(subscription$.pipe(filter(({ kind }) => kind === 'acknowledged')));
         await firstValueFrom(client.request$('eth_blockNumber', []));
@@ -334,7 +335,7 @@ describe('websocket fallback providers', () => {
         await waitForNode(websocket.connection,'ready');
         const machine = testSubscriber();
         const madeAtFirst = firstValueFrom(
-            websocket.clientOf(FIRST, machine).subscription$(NEW_HEADS, 'any').pipe(filter(({ kind }) => kind === 'acknowledged'))
+            websocket.clientOf(FIRST, machine).subscription$(NEW_HEADS, decodeNewHead, 'any').pipe(filter(({ kind }) => kind === 'acknowledged'))
         );
         await madeAtFirst;
 
@@ -343,7 +344,7 @@ describe('websocket fallback providers', () => {
         server.sockets[0].drop();
         await waitForNode(websocket.connection,'ready');
         await firstValueFrom(
-            websocket.clientOf(SECOND, machine).subscription$(NEW_HEADS, 'any').pipe(filter(({ kind }) => kind === 'acknowledged'))
+            websocket.clientOf(SECOND, machine).subscription$(NEW_HEADS, decodeNewHead, 'any').pipe(filter(({ kind }) => kind === 'acknowledged'))
         );
 
         expect(server.received.filter(({ method }) => method === 'eth_subscribe').map(({ url }) => url)).toContain(SECOND);

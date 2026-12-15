@@ -40,11 +40,6 @@ const describeEntry = ({ requestId, snapshot }: ProofRequestHistoryEntry) =>
         ? `${requestId}:batch${snapshot.proofQueueBatchIndex}`
         : `${requestId}:unprocessed`;
 
-/** The entries a history state carries. */
-const loadedOf = (data: unknown) =>
-    typeof data === 'object' && data !== null && 'loaded' in data
-        ? (data.loaded as ProofRequestHistoryEntry[])
-        : [];
 
 async function setUp(queueCursor = 16) {
     const ethereum = createFakeEthereumProvider(createRequests(), {
@@ -124,7 +119,7 @@ describe('proof request history machine', () => {
                 FAST_TIMINGS
             );
         const first = await waitForNode(proofRequestHistory, 'current');
-        expect(loadedOf(first.data).map((entry) => entry.requestId)).toEqual([
+        expect(first.data.loaded.map((entry) => entry.requestId)).toEqual([
             38n,
             36n,
             34n,
@@ -139,7 +134,7 @@ describe('proof request history machine', () => {
         await waitForNode(proofRequestHistory, 'current');
         proofRequestHistory.loadMore();
         const all = await waitForNode(proofRequestHistory, 'allLoaded');
-        expect(loadedOf(all.data).map((entry) => entry.requestId)).toEqual(
+        expect(all.data.loaded.map((entry) => entry.requestId)).toEqual(
             Array.from({ length: 20 }, (_, i) => BigInt(38 - i * 2))
         );
         close();
@@ -170,7 +165,7 @@ describe('proof request history machine', () => {
         );
         network$.next('online');
         const second = await waitForNode(proofRequestHistory, 'current');
-        expect(loadedOf(second.data).map((entry) => entry.requestId)).toEqual([
+        expect(second.data.loaded.map((entry) => entry.requestId)).toEqual([
             0n,
             2n,
             4n,
@@ -202,7 +197,7 @@ describe('proof request history machine', () => {
         );
         expect(ethereumReadFailures.count).toBe(1);
         const recovered = await waitForNode(proofRequestHistory, 'current');
-        expect(loadedOf(recovered.data)).toHaveLength(5);
+        expect(recovered.data.loaded).toHaveLength(5);
         close();
     }, 60_000);
 

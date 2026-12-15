@@ -217,7 +217,7 @@ function walletAnnouncement$(
  * @param send$ Sends a request on its subscriber's turn.
  * @returns The provider, its requests on the subscriber's turns.
  */
-function grantedWalletProvider(provider: Eip1193EventProvider, send$: GrantedSend): Eip1193EventProvider {
+function grantedWalletProvider(provider: Eip1193EventProvider, send$: GrantedSend<unknown>): Eip1193EventProvider {
     return {
         request: (request) =>
             new Promise((resolve, reject) => {
@@ -328,7 +328,7 @@ export function ethereumWallet(
     walletEvents?.dispatchEvent(new Event('eip6963:requestProvider'));
 
     // Every request through a wallet takes a turn from its grants: one granted provider per wallet (by uuid) and subscriber.
-    const granted = grantedClients<Eip1193EventProvider>({
+    const granted = grantedClients({
         clientOn: (uuid, send$) => {
             const announcement = wallets.get(uuid);
             if (announcement === undefined) throw new Error(`No wallet announced itself as ${uuid}.`);

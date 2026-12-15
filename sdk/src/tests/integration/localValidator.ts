@@ -102,6 +102,7 @@ export async function setAccount(address: Address, owner: Address, data: Uint8Ar
             ],
         }),
     });
-    const answer = (await response.json()) as { error?: unknown };
-    if (answer.error !== undefined) throw new Error(`surfnet_setAccount failed: ${JSON.stringify(answer.error)}`);
+    const answer: unknown = await response.json();
+    if (typeof answer === 'object' && answer !== null && 'error' in answer)
+        throw new Error(`surfnet_setAccount failed: ${JSON.stringify(answer.error)}`);
 }

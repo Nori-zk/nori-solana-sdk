@@ -1,5 +1,14 @@
 import { createServer } from 'node:http';
-import { type AddressInfo } from 'node:net';
+import {
+    type InferSchemaType,
+    isAnything,
+    isArray,
+    isAtLeastStructure,
+    isEitherField,
+    isNumber,
+    isOptionalField,
+    isString,
+} from '../../utils/validation/index.js';
 import { type RunningMachine } from '@yaw-rx/ystate';
 import { isNode, type RunningNode } from '@yaw-rx/ystate/selectors';
 import { BehaviorSubject, firstValueFrom, NEVER } from 'rxjs';
@@ -27,12 +36,18 @@ import {
     waitForState,
 } from '../testUtils.js';
 
+/** A JSON-RPC call as the endpoint receives it from ethers or kit, which add fields of their own. */
+const callSchema = {
+    id: isEitherField(isNumber, isString),
+    method: isString,
+    params: isOptionalField(isArray(isAnything)),
+};
+
 /** A JSON-RPC call as the endpoint receives it. */
-interface Call {
-    id: number | string;
-    method: string;
-    params?: unknown[];
-}
+type Call = InferSchemaType<typeof callSchema>;
+
+/** Whether a value the endpoint received is a JSON-RPC call. */
+const isCall = isAtLeastStructure(callSchema);
 
 /**
  * A local HTTP JSON-RPC endpoint that rate-limits as a public RPC does:
@@ -58,8 +73,8 @@ function rateLimitingEndpoint(answer: (call: Call) => unknown) {
         let body = '';
         request.on('data', (chunk: Buffer) => (body += chunk.toString()));
         request.on('end', () => setTimeout(() => {
-            const payload = JSON.parse(body) as Call | Call[];
-            const calls = Array.isArray(payload) ? payload : [payload];
+            const payload: unknown = JSON.parse(body);
+            const calls = (Array.isArray(payload) ? payload : [payload]).filter(isCall);
             const now = Date.now();
             while (answeredAt.length > 0 && now - answeredAt[0] >= 1000) answeredAt.shift();
             const turnedAway = answeredAt.length >= behaviour.perSecond;
@@ -92,7 +107,11 @@ function rateLimitingEndpoint(answer: (call: Call) => unknown) {
         },
         start: () =>
             new Promise<string>((resolve) =>
-                server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${(server.address() as AddressInfo).port}`))
+                server.listen(0, '127.0.0.1', () => {
+                    // Listening on a host and port, the server's address is that host's: never a pipe's name.
+                    const address = server.address();
+                    if (typeof address === 'object' && address !== null) resolve(`http://127.0.0.1:${address.port}`);
+                })
             ),
         stop: () =>
             new Promise<void>((resolve) => {

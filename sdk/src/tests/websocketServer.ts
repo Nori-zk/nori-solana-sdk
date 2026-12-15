@@ -2,13 +2,13 @@ import { startProbeMachine } from '../rpc/connection/probe/connectionProbe.impl.
 import { NEVER, of } from 'rxjs';
 import { startTestNetwork } from './testUtils.js';
 import { checkFailedWith, checkPassedNow } from '../rpc/connection/probe/check.js';
+import { type InferSchemaType, isAnything, isArray, isExactStructure, isOneOf, isString } from '../utils/validation/index.js';
+
+/** A JSON-RPC request as the server receives it: what the sdk's websocket sends. */
+const requestSchema = { jsonrpc: isOneOf(['2.0']), id: isString, method: isString, params: isArray(isAnything) };
 
 /** A JSON-RPC request as the server receives it. */
-export interface JsonRpcRequest {
-    id: string;
-    method: string;
-    params: unknown[];
-}
+export type JsonRpcRequest = InferSchemaType<typeof requestSchema>;
 
 /**
  * How the server answers one request: a result, an error, "method not found"
@@ -73,7 +73,8 @@ export function websocketServer(answer: (request: JsonRpcRequest, socket: Server
         }
 
         send(data: string) {
-            const request = JSON.parse(data) as JsonRpcRequest;
+            const request: unknown = JSON.parse(data);
+            if (!isExactStructure(request, requestSchema)) throw new Error(`The server received what is no JSON-RPC request: ${data}`);
             received.push({ ...request, socket: this.index, url: this.url });
             if (silent.on) return;
             const answered = answer(request, this);

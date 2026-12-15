@@ -35,6 +35,9 @@ describe('proofRequestsByTarget$', () => {
     const idsOf = (target: string) =>
         requests.filter((request) => request.target === target).map((request) => request.requestId);
 
+    /** No request ids: where collecting the pages' ids starts. */
+    const noRequestIds: bigint[] = [];
+
     /** Every page of target A's requests, followed until the range is exhausted, as their ids. */
     const readAllPages = (order: ProofRequestHistoryOrder, pageSize: number, maxBlockRangePerQuery: number) => {
         const { provider } = createFakeEthereumProvider(requests, { latestBlock: 5000 });
@@ -52,7 +55,7 @@ describe('proofRequestsByTarget$', () => {
             page$(undefined).pipe(
                 expand((page) => (page.done ? EMPTY : page$(page.cursor))),
                 tap((page) => expect(page.requests.length).toBeLessThanOrEqual(pageSize)),
-                reduce((ids, page) => [...ids, ...page.requests.map((request) => request.requestId)], [] as bigint[])
+                reduce((ids, page) => [...ids, ...page.requests.map((request) => request.requestId)], noRequestIds)
             )
         );
     };

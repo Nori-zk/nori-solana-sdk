@@ -1,4 +1,3 @@
-import { type RunningMachine } from '@yaw-rx/ystate';
 import { isNode } from '@yaw-rx/ystate/selectors';
 import { filter, firstValueFrom, map } from 'rxjs';
 import { type ProofRequestHistoryEntry } from '../../proofRequest/fetchProofRequestHistory.js';
@@ -31,16 +30,12 @@ function createRequests(): FakeProofRequest[] {
 const batchesUpTo = (queueCursor: number) =>
     createContiguousBatches(Array.from({ length: queueCursor / 4 }, () => 4));
 
-const describeView = (data: unknown) =>
-    typeof data === 'object' && data !== null && 'view' in data
-        ? (data.view as ProofRequestHistoryEntry[])
-              .map(({ requestId, snapshot }) =>
-                  snapshot.state === 'proofAvailable'
-                      ? `${requestId}:batch${snapshot.proofQueueBatchIndex}`
-                      : `${requestId}:unprocessed`
-              )
-              .join(',')
-        : '';
+const describeView = (view: readonly ProofRequestHistoryEntry[]) =>
+    view
+        .map(({ requestId, snapshot }) =>
+            snapshot.state === 'proofAvailable' ? `${requestId}:batch${snapshot.proofQueueBatchIndex}` : `${requestId}:unprocessed`
+        )
+        .join(',');
 
 /** Both chains, connected, over a fake node at block 400, each with its clock. */
 async function setUp(requests: FakeProofRequest[], queueCursor: number) {
@@ -61,11 +56,11 @@ async function setUp(requests: FakeProofRequest[], queueCursor: number) {
  * @param view The view, described as `requestId:state` entries.
  * @returns Once the machine is `current` with that view.
  */
-const currentWith = (machine: RunningMachine, view: string) =>
+const currentWith = (machine: ReturnType<typeof createLatestProofRequestsMachine>, view: string) =>
     firstValueFrom(
         machine.state$.pipe(
             filter(isNode('current')),
-            map(({ data }) => describeView(data)),
+            map(({ data }) => describeView(data.view)),
             filter((described) => described === view)
         )
     );
@@ -175,7 +170,7 @@ describe('latest proof requests machine', () => {
             latestProofRequests,
             'waitingForConnectionWhileRefreshing'
         );
-        expect(describeView(waiting.data)).toBe('38:batch9,36:batch9');
+        expect(describeView(waiting.data.view)).toBe('38:batch9,36:batch9');
         expect(waiting.data).toEqual(
             expect.objectContaining({ waitingOn: ['ethereum', 'solana'] })
         );

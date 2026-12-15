@@ -1,6 +1,6 @@
 import { type RunningMachine } from '@yaw-rx/ystate';
 import { defer, filter, firstValueFrom, forkJoin, lastValueFrom, map, NEVER, type Observable, of } from 'rxjs';
-import { RequestNotSentError, TOO_MANY_REQUESTS } from '../../rpc/connection/transport/http/grants.js';
+import { RequestNotSentError, type RequestResult, TOO_MANY_REQUESTS } from '../../rpc/connection/transport/http/grants.js';
 import { httpConnection } from '../../rpc/connection/transport/http/httpConnection.impl.js';
 import { createEthereumBlocksMachine } from '../../proofQueue/ethereumBlocks.impl.js';
 import {
@@ -42,9 +42,12 @@ function rateLimitedEndpoint(perSecond: number) {
     return { request, counts };
 }
 
+/** What the endpoint answers a request with: its HTTP status. */
+type EndpointAnswer = ReturnType<ReturnType<typeof rateLimitedEndpoint>['request']>;
+
 /** A client of the endpoint: one request, answered with its HTTP status. */
 interface EndpointClient {
-    get$(): Observable<{ status: number }>;
+    get$(): Observable<EndpointAnswer>;
 }
 
 /**
@@ -58,7 +61,7 @@ interface EndpointClient {
  * @returns The connection, a request on a machine's turn, and `close()`.
  */
 function connectionTo(endpoint: ReturnType<typeof rateLimitedEndpoint>, healthCheckTimeoutMs = 5_000) {
-    const connection = httpConnection<EndpointClient>({
+    const connection = httpConnection({
         ...FAST_TIMINGS,
         healthCheckTimeoutMs,
         healthCheckIntervalMs: 60_000,
@@ -66,9 +69,8 @@ function connectionTo(endpoint: ReturnType<typeof rateLimitedEndpoint>, healthCh
         urls: [URL],
         expectedChain: CHAIN,
         transport: {
-            clientOn: (_url, send$) => ({ get$: () => send$(() => defer(() => of(endpoint.request()))) }),
-            turnedAway: (result) =>
-                'answered' in result && (result.answered as { status: number }).status === TOO_MANY_REQUESTS,
+            clientOn: (_url, send$): EndpointClient => ({ get$: () => send$(() => defer(() => of(endpoint.request()))) }),
+            turnedAway: (result: RequestResult<EndpointAnswer>) => 'answered' in result && result.answered.status === TOO_MANY_REQUESTS,
         },
         askChain: (client) => client.get$().pipe(map(() => CHAIN)),
         networkWentOffline$: NEVER,

@@ -59,5 +59,5 @@ export function transactionFollow$(provider: EthereumProvider, follow: Transacti
 }
 
 /** Another transaction took its nonce: the sender's mined nonce moved past its own with no receipt for it. */
-export const replaced = (follow: Pick<TransactionFollow, 'receipt' | 'nonce' | 'minedNonce'>) =>
+export const replaced = (follow: TransactionFollow) =>
     follow.receipt === undefined && follow.nonce !== undefined && follow.minedNonce > follow.nonce;

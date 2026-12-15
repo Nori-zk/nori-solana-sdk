@@ -72,14 +72,18 @@ export function retryAfterMsOf(value: string | null | undefined): number | undef
 /** How one request came back, as its transport tells it. */
 export type RequestResult<T> = { answered: T } | { failed: unknown };
 
-/** One request sent to the endpoint, and how it came back, as it came back. */
-export interface RequestOutcome {
+/**
+ * One request sent to the endpoint, and how it came back, as it came back.
+ *
+ * @template TAnswer What the transport's requests answer with.
+ */
+export interface RequestOutcome<TAnswer> {
     /** When it came back. */
     at: number;
     /** The machine whose turn it took. */
     subscriber: RunningMachine;
     /** How it came back. */
-    outcome: RequestResult<unknown>;
+    outcome: RequestResult<TAnswer>;
 }
 
 /** One request waiting for its subscriber's turn. */
@@ -113,6 +117,7 @@ interface Waiting {
  * once. Each second's count (`load$`) is what the connection's machine
  * reads.
  *
+ * @template TAnswer What the transport's requests answer with.
  * @param quietSecondsToLift How many seconds in a row with nothing waiting and nothing turned away lift a limit.
  * @returns
  *   - `send$(subscriber, request, turnedAway, retryAfterMs)`: the request, sent on the subscriber's turn and again
@@ -123,7 +128,7 @@ interface Waiting {
  *   - `release(reason)`: fails every request still waiting (`RequestNotSentError`).
  *   - `close()`: stops granting, and releases every request still waiting.
  */
-function connectionGrants(quietSecondsToLift: number) {
+function connectionGrants<TAnswer>(quietSecondsToLift: number) {
     // Each subscriber's waiting requests, oldest first; the map's order is the round robin's.
     const queues = new Map<RunningMachine, Waiting[]>();
     const rate$ = new BehaviorSubject(Infinity);
@@ -135,7 +140,7 @@ function connectionGrants(quietSecondsToLift: number) {
     const resuming = new Subscription();
     const paused = () => Date.now() < pausedUntil;
     // Every request sent, and how it came back, as it came back: turned away ones included, as the endpoint answered.
-    const outcomes = new Subject<RequestOutcome>();
+    const outcomes = new Subject<RequestOutcome<TAnswer>>();
 
     const enqueue = (waiting: Waiting, atFront: boolean) => {
         const queue = queues.get(waiting.subscriber) ?? [];
@@ -248,21 +253,23 @@ function connectionGrants(quietSecondsToLift: number) {
     };
 
     // Requests waiting or in flight, by what they ask: an identical one joins rather than takes its own turn.
-    const sharedByKey = new Map<string, Observable<unknown>>();
+    const sharedByKey = new Map<string, Observable<TAnswer>>();
 
     /**
      * The request, coalesced by `key` when given: while one asking the same
      * waits or is in flight, the same answer is shared, on the turns of the
      * subscriber that asked first.
      */
-    const send$ = <T>(
+    const send$ = <T extends TAnswer>(
         subscriber: RunningMachine,
         request: () => Observable<T>,
-        turnedAway: (outcome: RequestResult<T>) => boolean,
-        retryAfterMs: (outcome: RequestResult<T>) => number | undefined = () => undefined,
+        turnedAway: (outcome: RequestResult<TAnswer>) => boolean,
+        retryAfterMs: (outcome: RequestResult<TAnswer>) => number | undefined = () => undefined,
         key?: string
     ): Observable<T> => {
         if (key === undefined) return sendOnce$(subscriber, request, turnedAway, retryAfterMs);
+        // The same key asks the same, so its answer is the one this caller asks for; the types cannot see that
+        // two callers asking the same expect the same answer.
         const joined = sharedByKey.get(key) as Observable<T> | undefined;
         if (joined !== undefined) return joined;
         const shared = sendOnce$(subscriber, request, turnedAway, retryAfterMs).pipe(
@@ -275,18 +282,18 @@ function connectionGrants(quietSecondsToLift: number) {
         return shared;
     };
 
-    const sendOnce$ = <T>(
+    const sendOnce$ = <T extends TAnswer>(
         subscriber: RunningMachine,
         request: () => Observable<T>,
-        turnedAway: (outcome: RequestResult<T>) => boolean,
-        retryAfterMs: (outcome: RequestResult<T>) => number | undefined
+        turnedAway: (outcome: RequestResult<TAnswer>) => boolean,
+        retryAfterMs: (outcome: RequestResult<TAnswer>) => number | undefined
     ): Observable<T> => {
         const attempt = (turnedAwayBefore: boolean): Observable<T> =>
             turn$(subscriber, turnedAwayBefore).pipe(
                 switchMap(() =>
                     request().pipe(
                         map((answered): RequestResult<T> => ({ answered })),
-                        catchError((failed: unknown) => of<RequestResult<T>>({ failed }))
+                        catchError((failed: unknown) => of({ failed }))
                     )
                 ),
                 switchMap((outcome) => {
@@ -326,32 +333,41 @@ function connectionGrants(quietSecondsToLift: number) {
     };
 }
 
+/** One endpoint's grants, its requests answering with `TAnswer`. */
+type ConnectionGrants<TAnswer> = ReturnType<typeof connectionGrants<TAnswer>>;
+
 /**
  * A request sent through the grants, on the turn of the subscriber its
  * client was made for. With `key` (what it asks: its method and params), an
  * identical request already waiting or in flight at the endpoint is joined
- * rather than sent again.
+ * rather than sent again. Each request answers with what the transport's
+ * requests answer with, or a narrower type its caller names.
+ *
+ * @template TAnswer What the transport's requests answer with.
  */
-export type GrantedSend = <T>(request: () => Observable<T>, key?: string) => Observable<T>;
+export type GrantedSend<TAnswer> = <T extends TAnswer>(request: () => Observable<T>, key?: string) => Observable<T>;
 
 /**
  * What a transport gives for its requests to reach an endpoint: the
  * contract every transport behind a connection fills.
+ *
+ * @template TClient Its client.
+ * @template TAnswer What its requests answer with.
  */
-export interface GrantedTransport<TClient> {
+export interface GrantedTransport<TClient, TAnswer> {
     /** Its client for one URL and the subscriber it is made for, every request of which goes through `send$`. */
-    clientOn: (url: string, send$: GrantedSend, subscriber: RunningMachine) => TClient;
+    clientOn: (url: string, send$: GrantedSend<TAnswer>, subscriber: RunningMachine) => TClient;
     /** Whether the endpoint turned a request away for too many requests, from how it came back. */
-    turnedAway: (outcome: RequestResult<unknown>) => boolean;
+    turnedAway: (outcome: RequestResult<TAnswer>) => boolean;
     /** How long the endpoint asked to be left alone when it turned a request away (its `Retry-After`), if it said. */
-    retryAfterMs?: (outcome: RequestResult<unknown>) => number | undefined;
+    retryAfterMs?: (outcome: RequestResult<TAnswer>) => number | undefined;
     /**
      * Whether a request reached the endpoint, from how it came back: any
      * answer did, an error answer included, and only a request that got none
      * (a transport failure, a timeout) did not (default: whether it was
      * answered at all).
      */
-    reachedEndpoint?: (outcome: RequestResult<unknown>) => boolean;
+    reachedEndpoint?: (outcome: RequestResult<TAnswer>) => boolean;
 }
 
 /**
@@ -376,16 +392,16 @@ export interface GrantedTransport<TClient> {
  *   - `release(url, reason)`: fails every request still waiting at the URL, never sent.
  *   - `close()`: stops granting at every URL, and releases what still waits.
  */
-export function grantedClients<TClient>(
-    transport: GrantedTransport<TClient>,
+export function grantedClients<TClient, TAnswer>(
+    transport: GrantedTransport<TClient, TAnswer>,
     quietSecondsToLift: number = QUIET_SECONDS_TO_LIFT
 ) {
-    const grantsByUrl = new Map<string, ReturnType<typeof connectionGrants>>();
+    const grantsByUrl = new Map<string, ConnectionGrants<TAnswer>>();
     let closed = false;
     const grantsOf = (url: string) => {
         const made = grantsByUrl.get(url);
         if (made !== undefined) return made;
-        const grants = connectionGrants(quietSecondsToLift);
+        const grants: ConnectionGrants<TAnswer> = connectionGrants(quietSecondsToLift);
         grantsByUrl.set(url, grants);
         // Once closed, an endpoint asked for afterwards sends nothing either.
         if (closed) grants.close();
@@ -401,7 +417,7 @@ export function grantedClients<TClient>(
         const grants = grantsOf(url);
         // A client with its own timeout shares only with clients with the same one; one that joins no identical
         // request sends each of its own.
-        const send$: GrantedSend = (request, key) =>
+        const send$: GrantedSend<TAnswer> = (request, key) =>
             grants.send$(
                 subscriber,
                 timeoutMs === undefined ? request : () => request().pipe(timeout(timeoutMs)),
@@ -413,7 +429,7 @@ export function grantedClients<TClient>(
         byUrl.set(subscriber, client);
         return client;
     };
-    const reachedEndpoint = transport.reachedEndpoint ?? ((outcome: RequestResult<unknown>) => 'answered' in outcome);
+    const reachedEndpoint = transport.reachedEndpoint ?? ((outcome: RequestResult<TAnswer>) => 'answered' in outcome);
     const evidenceOf = (url: string) => {
         const outcome$ = grantsOf(url).requestOutcome$;
         return {
@@ -440,4 +456,4 @@ export function grantedClients<TClient>(
 }
 
 /** A connection's grants and its transport's clients over them. */
-export type GrantedClients<TClient> = ReturnType<typeof grantedClients<TClient>>;
+export type GrantedClients<TClient, TAnswer> = ReturnType<typeof grantedClients<TClient, TAnswer>>;

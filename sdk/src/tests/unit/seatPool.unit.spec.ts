@@ -2,10 +2,8 @@ import { jest } from '@jest/globals';
 import { BehaviorSubject, filter, firstValueFrom, map, type Observable, take, toArray } from 'rxjs';
 import { ethereumWebsocket } from '../../rpc/eth/transport/websocket.js';
 import { type JsonRpcSubscription } from '../../rpc/connection/transport/websocket/jsonRpc.js';
-import {
-    type SeatedSubscriptionEvent,
-    type SeatPriority,
-} from '../../rpc/connection/transport/websocket/seatPool.js';
+import { type SeatPriority } from '../../rpc/connection/transport/websocket/seatPool.js';
+import { isExactStructure, isString } from '../../utils/validation/index.js';
 import { EXPECTED_CHAIN_ID, FAST_TIMINGS, testSubscriber, waitForNode } from '../testUtils.js';
 import { networkProbe, online, type Reply, type ServerSocket, websocketServer } from '../websocketServer.js';
 
@@ -19,6 +17,14 @@ const TOO_MANY_SUBSCRIPTIONS: Reply = { error: { code: -32006, message: 'Too man
 
 /** How long the channel has to go without a cut before it counts as not cut recently (the pool's quiet window). */
 const QUIET_WINDOW_MS = 90_000;
+
+/**
+ * A push as this spec's node sends it: the block it is about.
+ *
+ * @param sent A push as the node sent it.
+ * @returns The push, or `undefined` for one of another shape.
+ */
+const decodeTestPush = (sent: unknown) => (isExactStructure(sent, { blockNumber: isString }) ? sent : undefined);
 
 /**
  * One subscription per name, each told apart by its params: a log subscription on the address the name gives.
@@ -54,7 +60,9 @@ function nodeWithLimit(accept: (open: number) => boolean = () => true) {
         if (!accept(open)) return TOO_MANY_SUBSCRIPTIONS;
         openBySocket.set(socket.index, open + 1);
         const id = `0x${(++ids).toString(16)}`;
-        idByName.set((request.params[1] as { address: string }).address, id);
+        // `logsOf` names each subscription by its filter's address.
+        const logsFilter = request.params[1];
+        if (isExactStructure(logsFilter, { address: isString })) idByName.set(logsFilter.address, id);
         return { result: id };
     });
     return { server, idByName };
@@ -90,11 +98,11 @@ function websocketOver(server: ReturnType<typeof websocketServer>, chainPosition
  */
 function asking(websocket: ReturnType<typeof ethereumWebsocket>, name: string, priority: SeatPriority = 'any') {
     const machine = testSubscriber();
-    const events$ = websocket.clientOf(URL, machine).subscription$<unknown>(logsOf(name), priority);
+    const events$ = websocket.clientOf(URL, machine).subscription$(logsOf(name), decodeTestPush, priority);
     const seats$ = new BehaviorSubject<'hasSeat' | 'noSeat' | undefined>(undefined);
     const acknowledgements$ = new BehaviorSubject(0);
     const subscription = events$.subscribe({
-        next: (event: SeatedSubscriptionEvent<unknown>) => {
+        next: (event) => {
             if (event.kind === 'hasSeat' || event.kind === 'noSeat') seats$.next(event.kind);
             if (event.kind === 'acknowledged') acknowledgements$.next(acknowledgements$.value + 1);
         },

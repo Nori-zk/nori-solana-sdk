@@ -59,7 +59,7 @@ export interface WebSocketMessagesPerSecond {
 
 /** Everything outside the graph that a websocket connection reacts to. */
 export interface WebSocketConnectionEnvironment<TNodes extends typeof WebSocketConnectionGraph.nodes>
-    extends Pick<HealthCheckTimings, 'retryBackoff' | 'healthCheckTimeoutMs'> {
+    extends HealthCheckTimings {
     /** How many attempts may fail in a row before giving up (default: no limit). */
     maxFailedAttempts?: number;
     /** The URL the socket connects to, as it changes. */

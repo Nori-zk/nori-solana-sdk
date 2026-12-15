@@ -25,6 +25,7 @@ import {
 import {
     type ApiMethodTransportSupport,
     providedTransportsFor,
+    REQUEST_TRANSPORTS,
     type RequestTransport,
 } from '../rpc/connection/apiMethodTransportSupport.js';
 import { type ConnectionProbeMachine } from '../rpc/connection/probe/connectionProbe.impl.js';
@@ -301,7 +302,7 @@ function dependencyUnavailable$(connections: ChainConnections, need: RpcConnecti
     if (need === 'solana.wallet') return solanaWalletUsable$(connections.solana).pipe(map((usable) => !usable));
     if (need === 'ethereum') {
         const { provided } = connections.ethereum.configuredTransports;
-        const configured = (['http', 'websocket', 'wallet'] as const).filter((transport) => provided[transport]);
+        const configured = REQUEST_TRANSPORTS.filter((transport) => provided[transport]);
         return configured.length === 0
             ? of(true)
             : combineLatest(

@@ -1,8 +1,11 @@
 import { type RunningMachine } from '@yaw-rx/ystate';
 import { defer, filter, map, Observable, throwError } from 'rxjs';
 import { messageOf } from '../../../../utils/messageOf.js';
+import { hasAtLeastStructure, isAnything, isOneOf, isString } from '../../../../utils/validation/index.js';
 import {
+    decodedPush,
     type PooledTransport,
+    type PushDecode,
     type SeatedSubscriptionEvent,
     type SeatPriority,
     type SubscriptionEvent,
@@ -47,6 +50,12 @@ function walletSubscribeFailure(rejection: unknown): unknown {
     return new SubscriptionRefusedError(`The wallet refused eth_subscribe: ${messageOf(rejection)}`, code);
 }
 
+/** A subscription's result as a wallet sends it: EIP-1193's `message` event of type `eth_subscription`. */
+const subscriptionMessageSchema = {
+    type: isOneOf(['eth_subscription']),
+    data: { subscription: isString, result: isAnything },
+};
+
 /**
  * One `eth_subscribe` through a wallet's EIP-1193 provider, for as long as
  * it is subscribed: the wallet answering with the subscription's id is its
@@ -56,35 +65,26 @@ function walletSubscribeFailure(rejection: unknown): unknown {
  *
  * @param provider The wallet's provider.
  * @param params `eth_subscribe`'s params, e.g. `['newHeads']`.
- * @returns The acknowledgement, then each result.
+ * @param decodePush How the subscription reads its pushes; a push of no shape it knows is dropped with a warning.
+ * @returns The acknowledgement, then each result as `decodePush` reads it.
  * @throws WalletSubscriptionUnsupportedError (as an error notification) When the wallet does not serve `eth_subscribe`.
  * @throws SubscriptionRefusedError (as an error notification) When the wallet refuses this subscription, or refuses it
  *   for too many requests (`-32005`).
  * @throws The rejection itself (as an error notification) When the wallet did not refuse it for good: the user
  *   rejected it, the app is not authorised yet, or the wallet is disconnected.
  */
-export function walletSubscriptionEvents$<TResult>(
+export function walletSubscriptionEvents$<TPush>(
     provider: Eip1193EventProvider,
-    params: unknown[]
-): Observable<SubscriptionEvent<TResult>> {
-    return new Observable<SubscriptionEvent<TResult>>((subscriber) => {
+    params: unknown[],
+    decodePush: PushDecode<TPush>
+): Observable<SubscriptionEvent<TPush>> {
+    return new Observable<SubscriptionEvent<TPush>>((subscriber) => {
         let subscriptionId: string | undefined;
         let unsubscribed = false;
         const onMessage = (message: unknown) => {
-            if (
-                typeof message !== 'object' ||
-                message === null ||
-                !('type' in message) ||
-                message.type !== 'eth_subscription' ||
-                !('data' in message) ||
-                typeof message.data !== 'object' ||
-                message.data === null ||
-                !('subscription' in message.data) ||
-                message.data.subscription !== subscriptionId ||
-                !('result' in message.data)
-            )
-                return;
-            subscriber.next({ kind: 'notification', result: message.data.result as TResult });
+            if (!hasAtLeastStructure(message, subscriptionMessageSchema) || message.data.subscription !== subscriptionId) return;
+            const push = decodedPush(message.data.result, decodePush, 'A wallet');
+            if (push !== undefined) subscriber.next({ kind: 'notification', result: push });
         };
         provider.on?.('message', onMessage);
         provider
@@ -115,11 +115,16 @@ export function walletSubscriptionEvents$<TResult>(
  *
  * @param provider The wallet's provider.
  * @param params `eth_subscribe`'s params, e.g. `['newHeads']`.
- * @returns The subscription's results.
+ * @param decodePush How a result as the wallet sent it becomes the push the subscription is for.
+ * @returns The subscription's results; one of no shape `decodePush` knows is dropped with a warning.
  * @throws As `walletSubscriptionEvents$`.
  */
-export function walletSubscription$<TResult>(provider: Eip1193EventProvider, params: unknown[]): Observable<TResult> {
-    return walletSubscriptionEvents$<TResult>(provider, params).pipe(
+export function walletSubscription$<TPush>(
+    provider: Eip1193EventProvider,
+    params: unknown[],
+    decodePush: PushDecode<TPush>
+): Observable<TPush> {
+    return walletSubscriptionEvents$(provider, params, decodePush).pipe(
         filter((event) => event.kind === 'notification'),
         map(({ result }) => result)
     );
@@ -132,10 +137,10 @@ export type WalletSubscription = { params: unknown[]; machine: RunningMachine };
 export interface WalletSubscriptions {
     /**
      * One `eth_subscribe` through the wallet: `hasSeat` or `noSeat` as that changes, and while it has a seat,
-     * `acknowledged` each time the wallet accepts it and each result. It carries on while the wallet stops and starts
-     * serving; it errors when the wallet refuses it.
+     * `acknowledged` each time the wallet accepts it and each result, as `decodePush` reads it. It carries on while the
+     * wallet stops and starts serving; it errors when the wallet refuses it.
      */
-    subscription$<TResult>(params: unknown[], priority: SeatPriority): Observable<SeatedSubscriptionEvent<TResult>>;
+    subscription$<TPush>(params: unknown[], decodePush: PushDecode<TPush>, priority: SeatPriority): Observable<SeatedSubscriptionEvent<TPush>>;
 }
 
 /** The wallet a pool's subscriptions go through: the chosen wallet's provider for a machine, its requests on that machine's turns. */
@@ -155,14 +160,14 @@ export interface WalletChannel {
  */
 export const walletSubscriptionTransport: PooledTransport<WalletChannel, never, WalletSubscriptions, WalletSubscription> = {
     clientOn: (_wallet, _uuid, subscribe$, machine) => ({
-        subscription$: <TResult>(params: unknown[], priority: SeatPriority) => subscribe$<TResult>({ params, machine }, priority),
+        subscription$: (params, decodePush, priority) => subscribe$({ params, machine }, decodePush, priority),
     }),
-    subscriptionOnSession$: (wallet, _sessionNumber, { params, machine }) =>
+    subscriptionOnSession$: (wallet, _sessionNumber, { params, machine }, decodePush) =>
         defer(() => {
             const provider = wallet.providerOf(machine);
             return provider === undefined
                 ? throwError(() => new Error('No wallet is chosen.'))
-                : walletSubscriptionEvents$<unknown>(provider, params);
+                : walletSubscriptionEvents$(provider, params, decodePush);
         }),
     closeIndicatesTooManySubscriptions: () => false,
     refusalIndicatesTooManySubscriptions: (refusal: unknown) =>

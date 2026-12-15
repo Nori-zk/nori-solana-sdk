@@ -28,8 +28,13 @@ import { transportFailureCheckStarted$ } from '../../probe/connectionProbeOutcom
 import { isNode, nodeDataOnEntry$ } from '@yaw-rx/ystate/selectors';
 import { heldAcrossTransitions } from '@yaw-rx/ystate/operators';
 
-/** Everything outside the graph that an HTTP connection reacts to. */
-export interface HttpConnectionEnvironment<TClient> extends HealthCheckTimings {
+/**
+ * Everything outside the graph that an HTTP connection reacts to.
+ *
+ * @template TClient The transport's client.
+ * @template TAnswer What the transport's requests answer with.
+ */
+export interface HttpConnectionEnvironment<TClient, TAnswer> extends HealthCheckTimings {
     /** The endpoint's URLs, in the order they are tried. */
     urls: string[];
     /** The chain the endpoint should be on, as its chain check gives it: a chain id, or a genesis hash. */
@@ -43,7 +48,7 @@ export interface HttpConnectionEnvironment<TClient> extends HealthCheckTimings {
     /** The connection's chain: the chain of the RPC URL it is on. */
     chain$: ConnectionChain;
     /** The transport's clients over the connection's grants, which every request to the endpoint goes through. */
-    granted: GrantedClients<TClient>;
+    granted: GrantedClients<TClient, TAnswer>;
     /** The running machine's states, from `currentNode$`. */
     connection$: Observable<HttpConnectionState>;
 }
@@ -57,7 +62,7 @@ export interface HttpConnectionEnvironment<TClient> extends HealthCheckTimings {
  *   network's signals, the machine's own states and the timings.
  * @returns The implemented YState machine; `.close().start('connecting')` runs it.
  */
-export function createHttpConnectionMachine<TClient>(environment: HttpConnectionEnvironment<TClient>) {
+export function createHttpConnectionMachine<TClient, TAnswer>(environment: HttpConnectionEnvironment<TClient, TAnswer>) {
     const { urls, granted, connectionProbe, chain$, expectedChain } = environment;
     const timings = resolveHealthCheckTimings(environment);
 
@@ -146,9 +151,9 @@ export function createHttpConnectionMachine<TClient>(environment: HttpConnection
  *   - `clientOf(url, subscriber)`: the transport's client for the URL, every request of which takes the subscriber's turn.
  *   - `load$`: each second's count of the requests to the endpoint, and the rate after it.
  */
-export function httpConnection<TClient>(
-    environment: Omit<HttpConnectionEnvironment<TClient>, 'connection$' | 'granted' | 'connectionProbe' | 'chain$'> & {
-        transport: GrantedTransport<TClient>;
+export function httpConnection<TClient, TAnswer>(
+    environment: Omit<HttpConnectionEnvironment<TClient, TAnswer>, 'connection$' | 'granted' | 'connectionProbe' | 'chain$'> & {
+        transport: GrantedTransport<TClient, TAnswer>;
         /** Asks one RPC URL, through the client it is given, for its chain; errors when it cannot be reached. */
         askChain: (client: TClient, url: string) => Observable<string>;
     }
@@ -187,7 +192,7 @@ export function httpConnection<TClient>(
         (url) => askChain(url, timings.healthCheckTimeoutMs)
     );
 
-    const running = createHttpConnectionMachine<TClient>({
+    const running = createHttpConnectionMachine({
         ...environment,
         granted,
         connection$,
@@ -235,4 +240,4 @@ export function httpConnection<TClient>(
 }
 
 /** A running HTTP connection machine, its clients the transport's. */
-export type HttpConnection<TClient> = ReturnType<typeof httpConnection<TClient>>;
+export type HttpConnection<TClient, TAnswer> = ReturnType<typeof httpConnection<TClient, TAnswer>>;

@@ -52,7 +52,7 @@ const getUrl = FetchRequest.createGetUrlFunc();
  * @param send$ Sends a request on its subscriber's turn.
  * @returns The provider.
  */
-function grantedProvider(rpcUrl: string, expectedChainId: bigint, timeoutMs: number, send$: GrantedSend) {
+function grantedProvider(rpcUrl: string, expectedChainId: bigint, timeoutMs: number, send$: GrantedSend<GetUrlResponse>) {
     const fetchRequest = new FetchRequest(parseRpcUrl(rpcUrl));
     fetchRequest.timeout = timeoutMs;
     fetchRequest.getUrlFunc = (request, signal) => {
@@ -126,11 +126,8 @@ function answeredAs(response: GetUrlResponse, id: unknown): GetUrlResponse {
  * @param outcome How the request came back.
  * @returns `true` for HTTP 429.
  */
-const turnedAway = (outcome: RequestResult<unknown>): boolean => {
-    if (!('answered' in outcome)) return false;
-    const response = outcome.answered as GetUrlResponse;
-    return response.statusCode === TOO_MANY_REQUESTS || limitedInBody(response.body);
-};
+const turnedAway = (outcome: RequestResult<GetUrlResponse>): boolean =>
+    'answered' in outcome && (outcome.answered.statusCode === TOO_MANY_REQUESTS || limitedInBody(outcome.answered.body));
 
 /**
  * Whether a JSON-RPC reply says the node turned the call away for too many
@@ -160,8 +157,8 @@ function limitedInBody(body: Uint8Array | null): boolean {
  * @param outcome How the request came back.
  * @returns The wait in ms, or `undefined` when it gave none.
  */
-const retryAfterMs = (outcome: RequestResult<unknown>): number | undefined =>
-    'answered' in outcome ? retryAfterMsOf((outcome.answered as GetUrlResponse).headers['retry-after']) : undefined;
+const retryAfterMs = (outcome: RequestResult<GetUrlResponse>): number | undefined =>
+    'answered' in outcome ? retryAfterMsOf(outcome.answered.headers['retry-after']) : undefined;
 
 /**
  * Opens the Ethereum RPC URLs reads go through and runs their HTTP
@@ -186,7 +183,7 @@ export function ethereumHttp(
     const { expectedChainId, rpcUrls } = options;
     const { requestTimeoutMs } = resolveHealthCheckTimings(options);
 
-    const connection = httpConnection<JsonRpcProvider>({
+    const connection = httpConnection({
         ...options,
         urls: rpcUrls,
         transport: {

@@ -4,7 +4,7 @@ import { SOLANA_NETWORKS, type SolanaNetwork } from '../../../chains/solana.cons
 import { type TransportFailure } from '../../connection/probe/check.js';
 import { type ConnectionProbeMachine } from '../../connection/probe/connectionProbe.impl.js';
 import { resolveHealthCheckTimings } from '../../connection/healthCheckTimings.js';
-import { isAnything, isBigInt, isExactStructure } from '../../../utils/validation/index.js';
+import { hasAtLeastStructure, isAnything, isBigInt } from '../../../utils/validation/index.js';
 import {
     decodeJsonRpc,
     isJsonRpcPush,
@@ -48,7 +48,7 @@ const decodeSolanaJsonRpc = (text: string): JsonRpcReceived | undefined => {
     const message = decodeJsonRpc(text);
     if (message === undefined || !isJsonRpcPush(message)) return message;
     const withBigInts: unknown = parseJsonWithBigInts(text);
-    if (!isExactStructure(withBigInts, pushWithBigIntsSchema)) return message;
+    if (!hasAtLeastStructure(withBigInts, pushWithBigIntsSchema)) return message;
     return { ...message, params: { ...message.params, result: withBigInts.params.result } };
 };
 
@@ -73,7 +73,8 @@ const solanaWebsocketTransport = (
     timeoutMs: number
 ): PooledTransport<JsonRpcSocket, JsonRpcReceived, WebSocketRpc, JsonRpcSubscription> => ({
     clientOn: (socket, _url, subscribe$) => webSocketRpc(socket, timeoutMs, subscribe$),
-    subscriptionOnSession$: (socket, socketNumber, subscription) => jsonRpcSubscriptionOnSocket$(socket, socketNumber, subscription, timeoutMs),
+    subscriptionOnSession$: (socket, socketNumber, subscription, decodePush) =>
+        jsonRpcSubscriptionOnSocket$(socket, socketNumber, subscription, decodePush, timeoutMs),
     closeIndicatesTooManySubscriptions: (failure: TransportFailure) => failure.code === 1013,
     // Agave's `-32603` "Node subscription limit reached", and Helius's `-32006`. `-32603` alone is any internal error,
     // so it counts only with a message naming the limit.
